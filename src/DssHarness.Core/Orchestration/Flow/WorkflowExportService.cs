@@ -362,30 +362,47 @@ public sealed class WorkflowExportService(
 
         return (
         [
-            .. Named(definition, name, fetchedInto).Select(file => (file, (Func<string, Task>)(path => VerifiedFileCopy.CopyAsync(
+            .. Named(definition, name, TextIn, fetchedInto).Select(file => (file, (Func<string, Task>)(path => VerifiedFileCopy.CopyAsync(
                 _fileSystem,
-                Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar)),
+                In(file),
                 path,
                 cancellationToken: cancellationToken)))),
         ], fetchedInto);
+
+        string In(string file) => Path.Combine(directory, file.Replace('/', Path.DirectorySeparatorChar));
+
+        string? TextIn(string file)
+        {
+            try
+            {
+                return _fileSystem.ReadAllText(In(file));
+            }
+            catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"'{In(file)}' could not be read, so which files '{name}' is made of cannot be told: {ex.Message.TrimEnd('.')}. {NothingWritten(fetchedInto)}",
+                    ex);
+            }
+        }
     }
 
     /// <summary>
-    /// The files of the workflow this tool ships, read from this build and held to <see cref="WorkflowValidator"/>'s
+    /// The files of a workflow this tool ships, read from this build and held to <see cref="WorkflowValidator"/>'s
     /// rules (<see cref="WorkflowTemplates.ShippedDefinition"/>), each written as <c>init</c> writes it.
     /// </summary>
     private IReadOnlyList<(string File, Func<string, Task> Write)> Shipped(string name)
     {
-        if (!string.Equals(name, WorkflowTemplates.ShippedWorkflowName, StringComparison.Ordinal))
+        if (!WorkflowTemplates.ShippedWorkflows.Contains(name, StringComparer.Ordinal))
         {
             throw new HarnessException(
                 HarnessExit.UsageError,
-                $"this tool ships one workflow, '{WorkflowTemplates.ShippedWorkflowName}', not '{name}'; "
-                    + $"'{ToolPackage.Command} {CommandName} {WorkflowTemplates.ShippedWorkflowName} --shipped --to <dir>' exports it.");
+                $"this tool ships the workflows {string.Join(" and ", WorkflowTemplates.ShippedWorkflows.Select(shipped => $"'{shipped}'"))}, not '{name}'; "
+                    + $"'{ToolPackage.Command} {CommandName} {WorkflowTemplates.ShippedWorkflowName} --shipped --to <dir>' exports the first.");
         }
 
-        var texts = Named(WorkflowTemplates.ShippedDefinition(), name)
-            .Select(file => (File: file, Text: WorkflowTemplates.TextOf(file)))
+        var texts = Named(WorkflowTemplates.ShippedDefinition(name), name, file => WorkflowTemplates.TextOf(file, name))
+            .Select(file => (File: file, Text: WorkflowTemplates.TextOf(file, name)))
             .ToList();
 
         // Read whole before anything is written, so a build with a broken set writes nothing rather than part of a workflow.
@@ -408,17 +425,18 @@ public sealed class WorkflowExportService(
     }
 
     /// <summary>
-    /// Every file the definition names, each with '/', and the definition last: a folder that has its yml has every
-    /// file it names - a used workflow's own yml among them, and each file under the used workflow's place in the set.
+    /// Every file the definition names, and each one a schema of it takes definitions in from, each with '/', and the
+    /// definition last: a folder that has its yml has every file it is read by - a used workflow's own yml among them,
+    /// and each file under the used workflow's place in the set.
     /// </summary>
     /// <exception cref="HarnessException">
     /// A use names a workflow outside the workflow's folder, or a remote one (<see cref="HarnessExit.Refused"/>): the
     /// folder does not hold it, so a copy of the folder would name a workflow it has not got - said for each, a remote
     /// one with the <c>--from</c> that vendors it, and the workflow cache named where the check fetched into it.
     /// </exception>
-    private static IReadOnlyList<string> Named(WorkflowDefinition definition, string name, string? fetchedInto = null)
+    private static IReadOnlyList<string> Named(WorkflowDefinition definition, string name, Func<string, string?> textOf, string? fetchedInto = null)
     {
-        var placed = WorkflowFiles.AllUnder(definition);
+        var placed = WorkflowFiles.AllUnder(definition, textOf);
 
         if (placed.Beyond.Count > 0)
         {

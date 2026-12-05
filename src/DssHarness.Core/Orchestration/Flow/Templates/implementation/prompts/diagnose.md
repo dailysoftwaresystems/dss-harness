@@ -53,6 +53,13 @@ What the run has checked so far, and every red result it knows of:
 
 {run.red}
 
+The baseline - the tests the plan names that were there already, run before any item was built. Passed:
+{baseline.passed}. Red legs:
+
+{baseline.red}
+
+{text.baseline}
+
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
 ## What to do
@@ -60,13 +67,17 @@ Where a line says that a step left no output, that thing was not read or did not
 1. Start from the digest's `first` - the first thing that went wrong, in the order the tool met it - and read the
    output and logs an entry names where the cause needs more than the digest says: the lines a digest's `log` names
    are those of the entry's own `log` file, numbered as that file numbers them.
-2. Find the cause in the code and the configuration, and reproduce it where the repository's tools let you; say in
-   the evidence whether you did.
+2. Where the baseline shows the same failure, its cause is older than the items' work: look for it there first. It is
+   yours to put right all the same, for the step has to pass, and it is not reported in `preExisting` too.
+   Find the cause in the code and the configuration, and reproduce it where you can - `build_leg` for a build,
+   `measure` for a test, `run_runner` for a runner this run's configuration declares; say in the evidence whether you
+   did.
 3. Decide the course by the cause:
    - **fix**: work items that put it right - at most four, each sized to one builder's cycle, with the paths it owns,
      the tests that show the failure is gone, and its definition of done, by the rule for a definition of done below,
      the run's base commit being `{orient.startCommit}`, of which the first statement is that `{source.step}` would now
-     pass; one whose change no test can show says why in noTests, and is tested on none.
+     pass; one whose change no test can show says why in noTests, and runs only what its changes affect, for a
+     remedy runs both.
      Each item that changes a decision gives its class - its invariant, its one home, its sites, its searches, its
      universe, which answers every axis with its values or why it does not apply - and one that decides none says why
      in noClass; a machine check refuses an item without either. Reuse what the repository has; change only what the

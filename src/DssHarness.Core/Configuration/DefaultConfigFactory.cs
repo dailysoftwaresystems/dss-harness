@@ -142,7 +142,11 @@ public static class DefaultConfigFactory
             "cmake" => new TestInvocation
             {
                 Runner = Ctest.Program,
-                Args = ["--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"],
+
+                // Where the leg was built: started at the tree root with nothing to point it there, ctest finds no test.
+                // Every toolchain seeded generates for Ninja, which builds one configuration in a build directory, so
+                // the directory alone says which is tested.
+                Args = ["--test-dir", "{buildDir}", "--output-on-failure", "--no-tests=error", "--output-junit", "{resultsDir}/junit.xml"],
 
                 // The results the runner writes as data, read where the leg did not pass: ctest's JUnit XML, the
                 // file the digest of a red test run starts from. Written into the run's own results directory, which
@@ -172,14 +176,18 @@ public static class DefaultConfigFactory
             // extension is referenced, xUnit v3's --report-xunit-trx - and every test application of the solution is
             // given the same arguments, so one that does not know the option fails the whole run: none is seeded, the
             // digest of a red run is read from the platform's own summary, and a repository whose test projects share
-            // one adds it with the results it writes. Its results directory is the run's still, where what the
-            // platform writes - a crash's or a hang's dump among it - stays inside the run.
+            // one adds it with the results it writes - xUnit v3's then has them run one at a time, since it names each
+            // application's report by the moment alone (DotnetTest.OneApplicationAtATime). Its results directory is the
+            // run's still, where what the platform writes - a crash's or a hang's dump among it - stays inside the run.
             "dotnet" => new TestInvocation
             {
                 Runner = "dotnet",
+
+                // On the build the leg made, whole: given nothing that names it, dotnet test builds again, in its default
+                // configuration, and tests that.
                 Args = project.TestingPlatform
-                    ? ["test", "--results-directory", "{resultsDir}"]
-                    : ["test", "--logger", "trx", "--results-directory", "{resultsDir}"],
+                    ? ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: true), "--results-directory", "{resultsDir}"]
+                    : ["test", .. DotnetTest.OnTheLegsBuild(project.Path, testingPlatform: false), "--logger", "trx", "--results-directory", "{resultsDir}"],
                 Results = project.TestingPlatform ? null : ["{resultsDir}/*.trx"],
 
                 // Both platforms read --filter as one VSTest filter expression: on Microsoft.Testing.Platform each
@@ -193,8 +201,11 @@ public static class DefaultConfigFactory
                     ["DOTNET_CLI_UI_LANGUAGE"] = "en",
                 },
                 SuccessPattern = "Passed!",
-                // Microsoft.Testing.Platform prints "total: 12"; VSTest pads "Total:     12".
-                CountPattern = @"[Tt]otal:\s+(?<total>\d+)",
+
+                // Microsoft.Testing.Platform prints "total: 12" once, of every project; VSTest "Total:     12" of each.
+                CountPattern = project.TestingPlatform
+                    ? $@"total:\s+(?<{TestService.TotalGroup}>\d+)"
+                    : $@"Total:\s+(?<{TestService.PartGroup}>\d+)",
             },
             "dart" => new TestInvocation
             {

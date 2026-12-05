@@ -1,5 +1,6 @@
 using System.Text.Json.Nodes;
 using DssHarness.Core.Agents;
+using DssHarness.Core.Application.Legs;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -8,7 +9,11 @@ using DssHarness.Core.Orchestration;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
+using DssHarness.Core.Testing.Affected;
+using DssHarness.Core.Testing.Shards;
 using DssHarness.Core.Worktrees;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -63,9 +68,12 @@ public sealed class ImplementationFlowTests
     /// reach answered by <see cref="MachineSteps"/> - the class-closure check among them, save where
     /// <paramref name="closures"/> asks the engine's own - and on <paramref name="clock"/>, where a test gives one: a
     /// clock that holds the bound the test passes (<see cref="TimerClock"/>), so the test moves the run past it, never
-    /// waits it out.
+    /// waits it out. Where it gives <paramref name="legs"/>, the engine's own runners fold, delete, refresh and rebase
+    /// agents and keep shard forms, each form tried on those legs; and where it gives <paramref name="builds"/> as well,
+    /// every test step is the engine's own too, run on those legs and its red legs proved, a leg whose one red test is its
+    /// build built alone on <paramref name="builds"/>.
     /// </summary>
-    private static async Task<Kit> PrepareAsync(TempDirectory temp, Action<Scripted>? script = null, string? keys = null, Ground? ground = null, Action<MachineSteps>? machine = null, Action<HarnessConfig>? adjust = null, IFileSystem? files = null, Func<HarnessFactory, IAgentRunner>? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null)
+    private static async Task<Kit> PrepareAsync(TempDirectory temp, Action<Scripted>? script = null, string? keys = null, Ground? ground = null, Action<MachineSteps>? machine = null, Action<HarnessConfig>? adjust = null, IFileSystem? files = null, Func<HarnessFactory, IAgentRunner>? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null)
     {
         var harness = new HarnessFactory();
         var template = AgentProviderTemplates.Read();
@@ -126,12 +134,17 @@ public sealed class ImplementationFlowTests
         script?.Invoke(agents);
         machine?.Invoke(steps);
 
-        return new Kit(harness, temp, agents, steps, Service(harness, agents, steps, files, walking?.Invoke(harness), commits, updates, closures, clock));
+        return new Kit(harness, temp, agents, steps, Service(harness, agents, steps, files, walking?.Invoke(harness), commits, updates, closures, clock, legs, builds));
     }
 
-    /// <summary>The service over the engine's own runners: every type the flow's head works through for real, the rest answered by the machine script - over <paramref name="files"/> where one is given, so a test stands between the engine and its records, and reasoning worked by <paramref name="walking"/> where one is given, so the engine's own fallback walk runs over a client a test scripts, and its commits worked by the engine's own commit runner where <paramref name="commits"/> says so, and its Claude Code made ready by <paramref name="updates"/> where one is given, on <paramref name="clock"/> where one is given and the system's where none is.</summary>
-    private static FlowService Service(HarnessFactory harness, Scripted agents, MachineSteps machine, IFileSystem? files = null, IAgentRunner? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null)
+    /// <summary>The service over the engine's own runners: every type the flow's head works through for real, the rest answered by the machine script - over <paramref name="files"/> where one is given, so a test stands between the engine and its records, and reasoning worked by <paramref name="walking"/> where one is given, so the engine's own fallback walk runs over a client a test scripts, and its commits worked by the engine's own commit runner where <paramref name="commits"/> says so, and its Claude Code made ready by <paramref name="updates"/> where one is given, on <paramref name="clock"/> where one is given and the system's where none is, and its folds, its agents' deletions, refreshes and rebases and its shard forms worked by the engine's own runners where <paramref name="legs"/> is given, on which each form is tried - and its test steps by the engine's own test runner on those legs, each red leg proved, where <paramref name="builds"/> is given as well, on which a leg whose one red test is its build is built.</summary>
+    private static FlowService Service(HarnessFactory harness, Scripted agents, MachineSteps machine, IFileSystem? files = null, IAgentRunner? walking = null, bool commits = false, DssHarness.Core.Agents.ClaudeCode.ClaudeCodeUpdateService? updates = null, bool closures = false, TimeProvider? clock = null, ITestLegs? legs = null, IBuildLegs? builds = null)
     {
+        if (builds is not null && legs is null)
+        {
+            throw new ArgumentException("a kit whose test steps are the engine's own runs them on its legs: give legs with builds", nameof(builds));
+        }
+
         var fileSystem = files ?? harness.FileSystem;
         var store = files is null ? harness.OrchestrationStore : new OrchestrationStore(fileSystem, harness.Output);
         var keys = new DssHarness.Core.Secrets.AgentKeyStore(fileSystem, harness.FilePermissions, harness.Platform);
@@ -148,12 +161,11 @@ public sealed class ImplementationFlowTests
             harness.Output,
             TimeProvider.System,
             new TestIsolation(),
-            new NoTests(),
-            harness.ChildSessions,
+            new FlowLegTools(fileSystem, harness.Output, harness.ChildSessions, new TestIsolation(), NoLegs.One, NoLegs.One, NoLegs.One),
             harness.GitClient,
             updates);
 
-        var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait fold delete-agent refresh rebase"
+        var machineTypes = "build test run check-mutations anchor-balance anchor-citations ci-read ci-wait"
             .Split(' ')
             .ToList();
 
@@ -171,6 +183,53 @@ public sealed class ImplementationFlowTests
         machineTypes.Add("pull-request");
 
         var own = new List<IFlowStepTypeRunner>();
+
+        if (legs is null)
+        {
+            machineTypes.AddRange(["fold", "delete-agent", "refresh", "rebase", WorkflowStepTypes.ShardForm]);
+        }
+        else
+        {
+            var ledger = new FoldLedger(store, fileSystem, TimeProvider.System);
+
+            // The whole fold family is the engine's own: a fold that writes the main tree for real beside a refresh that
+            // hands an agent nothing would leave every agent on the tree it was made from.
+            own.Add(new FoldStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges));
+            own.Add(new DeleteAgentStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, ledger, harness.GraphSyncs, harness.ItemChanges, harness.RerunTree));
+            own.Add(new RefreshStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, harness.GraphSyncs, harness.ItemChanges));
+            own.Add(new RebaseStepRunner(harness.ContextLoader, harness.Platform, store, harness.AgentService, harness.GraphSyncs, harness.ItemChanges));
+            own.Add(new ShardFormStepRunner(
+                harness.ContextLoader,
+                harness.Platform,
+                store,
+                fileSystem,
+                harness.Output,
+                harness.ChildSessions,
+                legs,
+                new TestIsolation(),
+                harness.GraphSyncs,
+                harness.ConfigStore));
+        }
+
+        if (builds is not null)
+        {
+            // The engine's own test steps: each asks what its work item's changes affect, runs its legs, and proves each red
+            // leg - again in its tree, then in a copy without each item's changes - before it answers.
+            machineTypes.Remove("test");
+            own.Add(new TestStepRunner(
+                harness.ContextLoader,
+                harness.Platform,
+                store,
+                fileSystem,
+                harness.Output,
+                harness.ChildSessions,
+                legs!,
+                new TestIsolation(),
+                harness.GraphSyncs,
+                harness.ItemAffected,
+                builds,
+                harness.RedProof));
+        }
 
         if (closures)
         {
@@ -233,13 +292,6 @@ public sealed class ImplementationFlowTests
             new TestIsolation(),
             clock,
             timings: Quick);
-    }
-
-    /// <summary>The test service these flows' reason steps are given: none of them measures a neighbour, so it is never asked.</summary>
-    private sealed class NoTests : DssHarness.Core.Application.Legs.ITestLegs
-    {
-        public Task<DssHarness.Core.Runs.LegRunResult> RunAsync(DssHarness.Core.Application.Legs.TestLegsRequest request, DssHarness.Core.Execution.RunId run, CancellationToken cancellationToken = default)
-            => throw new NotSupportedException("these flows measure nothing");
     }
 
     /// <summary>The run's own driving: a start over the shipped workflow with its inputs, within the bound.</summary>
@@ -443,12 +495,20 @@ public sealed class ImplementationFlowTests
     /// window is made by ageing the answers' records, never by waiting.
     /// </summary>
     private static string[] WithTenMinutesToChangeAnAnswer(string[] lines)
+        => WithLineInstead(lines, "changedAnswerMinutes: 1", "changedAnswerMinutes: 10");
+
+    /// <summary>
+    /// The workflow's lines with its one line that reads <paramref name="shipped"/>, its indent aside, reading
+    /// <paramref name="instead"/> in its place: a line the shipped workflow does not hold, or holds twice, fails the test -
+    /// an edit of a line that moved would change nothing, or the wrong one.
+    /// </summary>
+    private static string[] WithLineInstead(string[] lines, string shipped, string instead)
     {
-        var at = Array.FindIndex(lines, line => line.Trim() == "changedAnswerMinutes: 1");
+        var at = Array.FindIndex(lines, line => line.Trim() == shipped);
 
-        Assert.True(at >= 0, "the shipped workflow names no changedAnswerMinutes of 1 to widen");
+        Assert.True(at >= 0 && Array.FindLastIndex(lines, line => line.Trim() == shipped) == at, $"the shipped workflow holds no one line '{shipped}' to change");
 
-        return [.. lines[..at], lines[at].Replace("changedAnswerMinutes: 1", "changedAnswerMinutes: 10", StringComparison.Ordinal), .. lines[(at + 1)..]];
+        return [.. lines[..at], lines[at].Replace(shipped, instead, StringComparison.Ordinal), .. lines[(at + 1)..]];
     }
 
     /// <summary>
@@ -1063,16 +1123,31 @@ public sealed class ImplementationFlowTests
         public PathKind KindOf(string path) => inner.KindOf(path);
 
         /// <inheritdoc/>
+        public PathKind KindOf(string path, bool linkKind) => inner.KindOf(path, linkKind);
+
+        /// <inheritdoc/>
         public string ResolveLinks(string path) => inner.ResolveLinks(path);
+
+        /// <inheritdoc/>
+        public string ResolveLinks(string path, Action<string, string> followed) => inner.ResolveLinks(path, followed);
 
         /// <inheritdoc/>
         public void CreateDirectory(string path) => inner.CreateDirectory(path);
 
         /// <inheritdoc/>
+        public string TemporaryDirectory => inner.TemporaryDirectory;
+
+        /// <inheritdoc/>
         public string CopyToTemporaryFile(string path) => inner.CopyToTemporaryFile(path);
 
         /// <inheritdoc/>
+        public string CopyToTemporaryFile(Stream opened) => inner.CopyToTemporaryFile(opened);
+
+        /// <inheritdoc/>
         public void CopyFile(string source, string destination, bool overwrite = false) => inner.CopyFile(source, destination, overwrite);
+
+        /// <inheritdoc/>
+        public void CopyFile(Stream opened, string destination, bool overwrite = false) => inner.CopyFile(opened, destination, overwrite);
 
         /// <inheritdoc/>
         public void DeleteDirectory(string path) => inner.DeleteDirectory(path);
@@ -1087,6 +1162,11 @@ public sealed class ImplementationFlowTests
         /// <inheritdoc/>
         public bool IsLink(string path) => inner.IsLink(path);
 
+        public bool IsHidden(string path) => inner.IsHidden(path);
+
+        /// <inheritdoc/>
+        public string? SymbolicLinkTarget(string path) => inner.SymbolicLinkTarget(path);
+
         /// <inheritdoc/>
         public long DirectorySize(string path) => inner.DirectorySize(path);
 
@@ -1095,6 +1175,9 @@ public sealed class ImplementationFlowTests
 
         /// <inheritdoc/>
         public IEnumerable<string> EnumerateFiles(string path, bool recursive) => inner.EnumerateFiles(path, recursive);
+
+        /// <inheritdoc/>
+        public IEnumerable<string> EnumerateFiles(string path, bool recursive, Action<string> hidden) => inner.EnumerateFiles(path, recursive, hidden);
 
         /// <inheritdoc/>
         public IEnumerable<string> EnumerateReachableFiles(string path, Action<string, Exception> unread) => inner.EnumerateReachableFiles(path, unread);
@@ -1121,7 +1204,7 @@ public sealed class ImplementationFlowTests
         public string FinalPathOf(Stream opened) => inner.FinalPathOf(opened);
 
         /// <inheritdoc/>
-        public string FinalPathOfDirectory(string directory) => inner.FinalPathOfDirectory(directory);
+        public string FinalPathAt(string directory) => inner.FinalPathAt(directory);
 
         /// <inheritdoc/>
         public HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null) => inner.Hold(anchor, directory, make, asked);
@@ -1131,6 +1214,8 @@ public sealed class ImplementationFlowTests
 
         /// <inheritdoc/>
         public DateTime LastWriteTimeUtc(string path) => inner.LastWriteTimeUtc(path);
+
+        public DateTime DirectoryLastWriteTimeUtc(string path) => inner.DirectoryLastWriteTimeUtc(path);
 
         /// <inheritdoc/>
         public FileStanding? StandingOf(string path) => inner.StandingOf(path);
@@ -1323,8 +1408,8 @@ public sealed class ImplementationFlowTests
         };
     }
 
-    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, and its class - introduced, a defect the change made, or reopened with the class id another instance is of.</summary>
-    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string @class = "introduced", string reopens = "")
+    /// <summary>One finding of a review: what goes wrong, where, how much it matters, whether the product ships it, its class - introduced, a defect the change made, or reopened with the class id another instance is of - and the tests it names for the item.</summary>
+    private static JsonObject Finding(string aspect = "correctness", string severity = "medium", string text = "The report ships without its frame, so a week of orders reads as one run", bool production = true, string @class = "introduced", string reopens = "", string[]? tests = null)
         => new()
         {
             ["aspect"] = aspect,
@@ -1334,6 +1419,7 @@ public sealed class ImplementationFlowTests
             ["production"] = production,
             ["class"] = @class,
             ["reopens"] = reopens,
+            ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
         };
 
     /// <summary>The run's own audit: clean or not, with the next round's items where it is not.</summary>
@@ -1409,7 +1495,14 @@ public sealed class ImplementationFlowTests
         };
 
     /// <summary>One machine step a scripted run was asked to run, as it was handed it.</summary>
-    private sealed record MachineRun(string Instance, WorkflowStep Step, FlowStepResult Result);
+    private sealed record MachineRun(string Instance, WorkflowStep Step, FlowStepResult Result)
+    {
+        /// <summary>A test step's units named for its work item, as the engine handed them (<see cref="FlowStepRun.Named"/>).</summary>
+        public IReadOnlyList<AffectedNamed> Named { get; init; } = [];
+
+        /// <summary>A test step's that runs the run's work items together: what they kept, as the engine handed it (<see cref="FlowStepRun.Together"/>).</summary>
+        public FlowAffectedTogether? Together { get; init; }
+    }
 
     /// <summary>
     /// The machine steps of the shipped flow, answered by the script: every run of every type kept as it was handed
@@ -1581,7 +1674,7 @@ public sealed class ImplementationFlowTests
                 lock (script._kept)
                 {
                     result = script.Answer?.Invoke(run) ?? (script._queued.TryGetValue(type, out var queued) && queued.Count > 0 ? queued.Dequeue() : Standing(type, run));
-                    script._runs.Add(new MachineRun(run.Instance, run.Step, result));
+                    script._runs.Add(new MachineRun(run.Instance, run.Step, result) { Named = run.Named, Together = run.Together });
                     held = script._held.FirstOrDefault(entry => string.Equals(entry.Type, type, StringComparison.Ordinal) && entry.When(run)).Hold;
                 }
 
@@ -2980,17 +3073,157 @@ public sealed class ImplementationFlowTests
 
             Assert.Contains(".drop", drop.Instance, StringComparison.Ordinal);
         }
+
+        /// <summary>
+        /// The steps whose prompts read the history with git_history - the review's scope, a reviewer and the round's
+        /// self-audit - read the main tree's history as their own tree holds it, the main tree's HEAD as the step started,
+        /// as their prompts say: each in a tree of its own, its git_history call - on the step's own ground and workspace,
+        /// as its client opens the tool runtime - shows the item's work folded and committed in the main tree, its diff from
+        /// the run's start commit to HEAD and its log from that commit headed by the main tree's HEAD as the step started,
+        /// with the item's checkpoint among it - and none of a commit the main tree moved on to after the step started.
+        /// </summary>
+        [Fact]
+        public async Task TheReviewAndTheSelfAudit_ReadTheHistoryFromTheMainTreesRepository_WhereverTheStepStands()
+        {
+            using var temp = new TempDirectory();
+            using var calls = new TempDirectory();
+            MachineHold itemFold = null!;
+            var kit = await PrepareAsync(
+                temp,
+                commits: true,
+                machine: steps => itemFold = steps.Hold("fold", run => run.Instance == "rounds#1.items[0].fold"));
+            var read = new System.Collections.Concurrent.ConcurrentQueue<(string Definition, string Working, string Head, string Moved, DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)>();
+            var opened = 0;
+
+            // Each step that reads the history, as it works: the main tree moved on by a commit of its own once the step has
+            // started - under the main tree's lock, so no write of the engine's comes between, and moved back after - and the
+            // step's call answered meanwhile by the runtime its client opens over its own ground and workspace.
+            kit.Agents.Events = async (step, _) =>
+            {
+                if (step.AgentDefinition is not ("review-scope" or "reviewer-correctness" or "auditor") || step.Ground is not { } ground)
+                {
+                    return;
+                }
+
+                var start = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Single(instance => instance.Instance == "orient").Output!["startCommit"]!.GetValue<string>();
+                var records = Directory.CreateDirectory(Path.Combine(calls.Path, $"{step.AgentDefinition}-{Interlocked.Increment(ref opened)}")).FullName;
+
+                using (await MainTreeWriteLock.HoldAsync(kit.Tree.Path, Token))
+                {
+                    var head = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
+
+                    await kit.Harness.RunGitAsync(kit.Tree.Path, ["commit", "--quiet", "--allow-empty", "-m", "The main tree moved on"], Token);
+
+                    var moved = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Tree.Path, "HEAD", Token))!;
+
+                    try
+                    {
+                        var (diff, log) = await HistoryAsync(kit, step, ground, records, start);
+
+                        read.Enqueue((step.AgentDefinition!, ground.WorkingDirectory, head, moved, diff, log));
+                    }
+                    finally
+                    {
+                        await kit.Harness.RunGitAsync(kit.Tree.Path, ["reset", "--quiet", "--soft", head], Token);
+                    }
+                }
+            };
+
+            var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
+            var running = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            // The item's fold, held: what it writes is the item's work in the main tree, which the checkpoint after it commits.
+            await WhenAsync(() => kit.Steps.Of("fold").Any(fold => fold.Instance == "rounds#1.items[0].fold"), () => $"the run never reached its item's fold | {Shown(kit)}");
+
+            var entry = await ledger.IntendAsync(
+                kit.RunOf(),
+                kit.Tree.Path,
+                "rounds#1.items[0].fold",
+                attempt: 1,
+                "fold",
+                "a1",
+                new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
+                FlowOwnChanges.None,
+                Token);
+            OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
+            await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, entry);
+            ledger.Settle(kit.RunOf(), entry, 0);
+            itemFold.Open();
+
+            var end = await running;
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {string.Join(" | ", end.Details ?? [])} | {Shown(kit)}");
+
+            foreach (var definition in new[] { "review-scope", "reviewer-correctness", "auditor" })
+            {
+                var reads = read.Where(one => one.Definition == definition).ToList();
+
+                Assert.NotEmpty(reads);
+
+                foreach (var (_, working, head, moved, diff, log) in reads)
+                {
+                    // The step stands in a tree of its own, never the main checkout - and its history is the main tree's, as
+                    // its tree holds it: the main tree's HEAD as the step started, never the commit it moved on to.
+                    Assert.NotEqual(Path.GetFullPath(kit.Tree.Path), Path.GetFullPath(working));
+                    Assert.NotEqual(head, moved);
+                    Assert.True(diff.Ok, $"{definition}: {diff.Text}");
+                    Assert.Contains("+the item's folded work", diff.Text, StringComparison.Ordinal);
+                    Assert.True(log.Ok, $"{definition}: {log.Text}");
+
+                    var commits = log.Text.Split('\n');
+
+                    Assert.StartsWith(head[..12], commits[0], StringComparison.Ordinal);
+                    Assert.DoesNotContain(commits, commit => commit.StartsWith(moved[..12], StringComparison.Ordinal));
+                    Assert.Contains(commits, commit => commit.EndsWith("\tThe report", StringComparison.Ordinal));
+                }
+            }
+        }
+
+        /// <summary>
+        /// What <paramref name="step"/>'s git_history answers, opened as its client opens the tool runtime - over the step's
+        /// own <paramref name="ground"/> and workspace, its calls kept in <paramref name="records"/>: the diff of the item's
+        /// file from <paramref name="start"/> to HEAD, and the log from <paramref name="start"/>.
+        /// </summary>
+        private static async Task<(DssHarness.Core.Agents.Runtime.AgentToolCallResult Diff, DssHarness.Core.Agents.Runtime.AgentToolCallResult Log)> HistoryAsync(
+            Kit kit,
+            AgentStepRequest step,
+            DssHarness.Core.Agents.Policy.AgentPolicyGround ground,
+            string records,
+            string start)
+        {
+            using var fetch = new DssHarness.Core.Web.HarnessFetch(new RunningToolDouble("1.2.3"), WebNamesDouble.AllPublic);
+            var host = new DssHarness.Core.Agents.Runtime.AgentToolHost(
+                kit.Harness.FileSystem,
+                kit.Harness.Platform,
+                kit.Harness.GitClient,
+                new DssHarness.Core.Execution.PhaseRunner(kit.Harness.ProcessRunner, kit.Harness.FileSystem, kit.Harness.Output),
+                kit.Harness.ChildSessions,
+                fetch,
+                new RunningToolDouble("1.2.3"),
+                TimeProvider.System);
+            using var runtime = host.Open(AgentRuns.Of(records, ground.WorkingDirectory, ground: ground) with { Workspace = step.Workspace }, new RecordedEvents());
+            const string Tool = DssHarness.Core.Agents.Runtime.AgentTools.GitHistory;
+
+            var diff = await runtime.RunAsync(
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("diff", Tool, new JsonObject { ["op"] = "diff", ["from"] = start, ["to"] = "HEAD", ["paths"] = new JsonArray("src/one/one.cs") }.ToJsonString()),
+                Token);
+            var log = await runtime.RunAsync(
+                new DssHarness.Core.Agents.Runtime.AgentToolCallRequest("log", Tool, new JsonObject { ["op"] = "log", ["from"] = start }.ToJsonString()),
+                Token);
+
+            return (diff, log);
+        }
     }
 
-    /// <summary>The recovery and the verify loop: handlers, menders, remedies built as items are, and a red baseline told to the prioritiser. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>
+    /// <summary>The recovery and the verify loop: handlers, menders, remedies built as items are, and a red baseline told to each who judges a red test. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>
     public sealed class RecoveryAndVerify
     {
         /// <summary>
-        /// Each work item is tested on the tests its change affects alone: the units its plan names with those its
-        /// builder's answer adds, kept under its name in the run's record of affected tests; an item that names none
-        /// runs no test - its verify skipped, saying the reason - and its review is asked to judge the reason. The round's
-        /// gate runs the units of every item built in the run, each once, where the run's input finalTests is affected,
-        /// its default, and every test where it is all.
+        /// Under affectedFrom named, each work item is tested on the units its plan names with those its builder's answer
+        /// adds, alone, kept under its name in the run's record of affected tests; an item that names none runs no test -
+        /// its verify skipped, saying the reason - and its review is asked to judge the reason. The round's gate runs what
+        /// every item built in the run kept, leg by leg, each unit once, where the run's input finalTests is affected, its
+        /// default, and every test where it is all.
         /// </summary>
         [Theory]
         [InlineData(null)]
@@ -3010,8 +3243,8 @@ public sealed class ImplementationFlowTests
                 });
 
             var end = finalTests is null
-                ? await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes")
-                : await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"finalTests={finalTests}");
+                ? await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named")
+                : await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named", $"finalTests={finalTests}");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
 
@@ -3025,7 +3258,7 @@ public sealed class ImplementationFlowTests
             Assert.Equal("its filter names no test: it carries the report's notes, which no test reads", notes.SkippedBecause);
 
             // Its review is asked to judge the reason, and its scope to keep the review of tests.
-            Assert.Contains(kit.Agents.Of("reviewer-correctness"), step => step.Prompt.Contains("this item runs no tests: it carries the report's notes, which no test reads", StringComparison.Ordinal));
+            Assert.Contains(kit.Agents.Of("reviewer-correctness"), step => step.Prompt.Contains("the reason the item gives: it carries the report's notes, which no test reads", StringComparison.Ordinal));
             Assert.Contains(kit.Agents.Of("review-scope"), step => step.Prompt.Contains("the reason it gives, which the review of tests judges: it carries the report's notes, which no test reads", StringComparison.Ordinal));
 
             // The run's record holds each item's units under its name.
@@ -3033,21 +3266,24 @@ public sealed class ImplementationFlowTests
                 ["notes: ", "one: ReportTests, FrameTests"],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
 
-            // The gate ran the union of every built item's units - or every test, where the run asked for all.
+            // The gate ran what every built item kept, given no filter of its own - or every test, where the run asked for all.
             var gate = Assert.Single(tests, run => run.Step.Name == "gate");
+
+            Assert.Null(gate.Step.Filter);
 
             if (finalTests is null)
             {
-                Assert.Equal(["ReportTests", "FrameTests"], gate.Step.Filter!.Written);
+                Assert.Equal(["ReportTests", "FrameTests"], gate.Together!.Of("local").Named);
+                Assert.Empty(gate.Together.Of("local").Units);
             }
             else
             {
-                Assert.Null(gate.Step.Filter);
+                Assert.Null(gate.Together);
             }
         }
 
         /// <summary>
-        /// A unit the builder's rework adds is tested where the rework is: the reverify after it runs the item's units with
+        /// Under affectedFrom named, a unit the builder's rework adds is tested where the rework is: the reverify after it runs the item's units with
         /// every unit its builder's newest answer names - the rework's, which goes on with the implement step's work from
         /// inside the review loop, read as that step's latest - and the run's record and the gate keep it as well, where a
         /// read of the implement step's own first answer would have left it out of all three.
@@ -3066,7 +3302,7 @@ public sealed class ImplementationFlowTests
                     agents.Queue("reviewer-correctness", Completed(Review(Finding())), Completed(Review()));
                 });
 
-            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
 
@@ -3077,12 +3313,13 @@ public sealed class ImplementationFlowTests
             Assert.Equal(
                 ["one: ReportTests, FrameTests"],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}"));
-            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Step.Filter!.Written);
+            Assert.Equal(["ReportTests", "FrameTests"], Assert.Single(tests, run => run.Step.Name == "gate").Together!.Of("local").Named);
         }
 
         /// <summary>
-        /// A round whose work items all name no test runs none at its gate: the gate ends skipped, saying the shipped
-        /// reason, its runner never asked - and the round goes on as one whose gate held: the mutation sweep runs, its when
+        /// Under affectedFrom named, a round whose work items all name no test runs none, before its work is built or at its gate: the baseline and
+        /// the gate end skipped, each saying its shipped reason, their runner never asked - and the round goes on as one
+        /// whose gate held: the mutation sweep runs, its when
         /// reading a skipped gate's missing passed as no failure (gate.passed ?? true), the self-audit runs, and the run
         /// ends done.
         /// </summary>
@@ -3097,24 +3334,26 @@ public sealed class ImplementationFlowTests
                     "planner",
                     Completed(Plan(One(noTests: "it writes the report's prose, which no test reads"), One("notes", "docs/notes/**", noTests: "it carries the report's notes, which no test reads")))));
 
-            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
 
-            // No test ran but the baseline the run starts from - neither item's verify nor the gate - and each item kept no
-            // unit under its name.
-            Assert.Equal(["baseline"], kit.Steps.Of("test").Select(run => run.Instance));
+            // No test ran - neither the baseline, which has no unit to run, nor an item's verify nor the gate - and each
+            // item kept no unit under its name.
+            Assert.Empty(kit.Steps.Of("test"));
             Assert.Equal(
                 ["notes: ", "one: "],
                 kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
 
             var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
-            var gate = Assert.Single(flow, step => step.Step == "rounds.gate");
 
             Assert.Equal(
-                (nameof(FlowInstanceState.Skipped), "its filter names no test: no work item built in this run names a test its change affects"),
-                (gate.State, gate.SkippedBecause));
+                [
+                    ("baseline", nameof(FlowInstanceState.Skipped), "its filter names no test: the plan names no test that is there before its work is built"),
+                    ("rounds.gate", nameof(FlowInstanceState.Skipped), "the run's work items kept no test: no work item built in this run kept a test its change affects"),
+                ],
+                flow.Where(step => step.Step is "baseline" or "rounds.gate").Select(step => (step.Step, step.State, step.SkippedBecause ?? string.Empty)).Order());
 
             // The round went on past it, as past a gate that held: the round's sweep and the self-audit ran - beside the
             // items' own sweeps, each on the commit its fold landed as.
@@ -3127,9 +3366,11 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
-        /// A remedy keeps its units under a key of its own - its name, the step whose failure it puts right and the
-        /// recovery's visit - so two remedies of one diagnosis keep theirs side by side, and the round's item keeps its own
-        /// under its name beside them: none replaces another, and the gate runs the units of every entry.
+        /// A remedy runs both - what its changes affect, and the units its diagnosis names for it, handed its test step as
+        /// named for it - and keeps what it chooses under itself, as it began: so two remedies of one diagnosis keep theirs
+        /// side by side, and the round's item, the run's affectedFrom named, keeps its own under its name beside them; none
+        /// replaces another. The gate gives every leg every unit named, and runs whole a leg a remedy owes a choice on - its
+        /// test runner here answers none.
         /// </summary>
         [Fact]
         public async Task EachRemedy_KeepsItsUnitsUnderAKeyOfItsOwn_BesideTheRoundsItem()
@@ -3146,15 +3387,116 @@ public sealed class ImplementationFlowTests
                         summary: "The build is red: the tool names a type that is gone"))),
                 machine: steps => steps.Queue("build", MachineSteps.Red(HarnessExit.CommandFailed, "the build is red: Tool.Frame is not defined")));
 
-            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=named");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+
+            // Each remedy's verify was handed its units named for it beside its changes; its test runner here answers no
+            // choice, so what each keeps is what its step kept as it began - under the remedy, owed on every leg.
             Assert.Equal(
-                ["one: ReportTests", "remedy frame for build, visit 1: FrameTests", "remedy name for build, visit 1: NameTests"],
-                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => $"{entry.Key}: {string.Join(", ", entry.Units)}").Order(StringComparer.Ordinal));
+                ["one: ReportTests", "recover.remedies[0]: , owed", "recover.remedies[1]: , owed"],
+                entries.Select(entry => $"{entry.Name ?? entry.Key}: {string.Join(", ", entry.Units.Concat(entry.Named.Select(named => $"{named.Unit} by {named.By}")))}{(entry.Legs is [] ? ", owed" : string.Empty)}").Order(StringComparer.Ordinal));
             Assert.Equal(
-                ["FrameTests", "NameTests", "ReportTests"],
-                Assert.Single(kit.Steps.Of("test"), run => run.Step.Name == "gate").Step.Filter!.Written.Order(StringComparer.Ordinal));
+                [("FrameTests", AffectedNamers.Plan), ("NameTests", AffectedNamers.Plan)],
+                kit.Steps.Of("test").Where(run => run.Instance.StartsWith("recover.remedies[", StringComparison.Ordinal)).SelectMany(run => run.Named).Select(named => (named.Unit, named.By)).Distinct().Order());
+
+            var gate = Assert.Single(kit.Steps.Of("test"), run => run.Step.Name == "gate").Together!.Of("local");
+
+            Assert.Empty(gate.Units);
+            Assert.Equal(
+                string.Join("; ", entries.Where(entry => entry.Legs is []).Select(entry => $"{entry.Said} kept no choice of units on it, so what it needs there is not known")),
+                gate.WholeBecause);
+        }
+
+        /// <summary>
+        /// By default each work item is tested on what its own changes affect: its verify asks, handed no filter and no unit
+        /// named for it, and what each leg chose is kept under the item; an item whose changes reach no test and leave none
+        /// in doubt ends its verify skipped with the engine's sentence and its noTests, and its review is told which change
+        /// reached no test and what it reached; a test a review's finding names is kept for the item, run by its reverify
+        /// beside what its changes affect, and given every leg at the gate, which runs what every item kept, leg by leg.
+        /// </summary>
+        [Fact]
+        public async Task ByDefault_EachItemRunsWhatItsChangesAffect_ATestAReviewNamesRunsInItsReverifyAndAtTheGate()
+        {
+            using var temp = new TempDirectory();
+            var notesChange = new AffectedUntested(new ChangeAsked("docs/notes/a.md"), [new AffectedStep("markdown:docs/notes/a.md", "a.md", "was changed")]);
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One(tests: ["ReportTests"]), One("notes", "docs/notes/**", noTests: "it carries the report's notes, which no test reads"))));
+                    agents.Answer = step => step.AgentDefinition == "reviewer-correctness" && step.Prompt.Contains("src/one/**", StringComparison.Ordinal)
+                        ? Completed(step.Prompt.Contains("This is round 1 of the review", StringComparison.Ordinal) ? Review(Finding(tests: ["FrameTests"])) : Review())
+                        : null;
+                },
+                machine: steps => steps.Answer = run =>
+                {
+                    if (run.Step is not { Type: "test", FiltersByChanges: true })
+                    {
+                        return null;
+                    }
+
+                    // The ask as a test step's runner answers it: the notes reach no test; the report's changes reach
+                    // ReportTests on the one leg, and each unit named for the item runs beside them.
+                    var item = FlowInstanceId.ItemOrNone(run.Instance)!;
+                    var entry = new FlowAffectedTests(item, [], run.Instance, default) { Item = item, Name = run.Step.Affected, Named = run.Named };
+
+                    return run.Step.Affected == "notes"
+                        ? FlowStepResult.SkippedFor(FlowStepResult.NoTestsReason(AffectedAsk.SelectsNone, run.Step.NoTests), entry with { Untested = [notesChange] })
+                        : MachineSteps.Green() with
+                        {
+                            Affected = entry with
+                            {
+                                Legs = [new AffectedLeg("local", 4, [new AffectedUnit("ReportTests", AffectedSources.Changes, [], [], []), .. run.Named.Select(named => new AffectedUnit(named.Unit, AffectedSources.Named, [], [], []))], [], Whole: false, [])],
+                            },
+                        };
+                });
+
+            var end = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
+
+            // Each item's verify asked, given no filter and nothing named: under changes a plan's tests run in the baseline.
+            var tests = kit.Steps.Of("test");
+            var verifies = tests.Where(run => run.Step.Name == "verify").ToList();
+
+            Assert.Equal(2, verifies.Count);
+            Assert.All(verifies, verify => Assert.Equal((WorkflowStep.FilterFromChanges, (FlowList?)null, 0), (verify.Step.FilterFrom, verify.Step.Filter, verify.Named.Count)));
+
+            var notes = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.EndsWith(".verify", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Skipped));
+            Assert.Equal("its work item's changes reach no test and leave none in doubt, and no unit is named for it: it carries the report's notes, which no test reads", notes.SkippedBecause);
+
+            // The notes' review is told the change that reached no test, and what it reached.
+            Assert.Contains(
+                kit.Agents.Of("review-scope"),
+                step => step.Prompt.Contains("work item 'notes' (rounds#1.items[1]): no leg owes it a choice: its changes reach no test and leave none in doubt; docs/notes/a.md reaches no test: it reached a.md", StringComparison.Ordinal));
+
+            // The review's test ran in the reverify beside what the changes affect, named by a check.
+            var reverify = Assert.Single(tests, run => run.Step.Name == "reverify");
+
+            Assert.Equal([new AffectedNamed("FrameTests", AffectedNamers.Check)], reverify.Named);
+
+            var entries = kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries;
+
+            Assert.Equal(
+                [
+                    "notes: legs none, untested docs/notes/a.md",
+                    "one: legs local ReportTests FrameTests, named FrameTests by check",
+                ],
+                entries.Select(entry => $"{entry.Name}: legs {(entry.Legs is { } legs ? string.Join("; ", legs.Select(leg => $"{leg.Leg} {string.Join(" ", leg.Names)}")) : "none")}"
+                    + string.Concat(entry.Named.Select(named => $", named {named.Unit} by {named.By}"))
+                    + string.Concat(entry.Untested.Select(untested => $", untested {untested.Change.Path}"))).Order(StringComparer.Ordinal));
+
+            // The gate ran what the items kept, leg by leg: what the changes chose, and apart from it the check's unit, given
+            // every leg as a name.
+            var gate = Assert.Single(tests, run => run.Step.Name == "gate");
+
+            Assert.Equal((WorkflowStep.FilterFromItems, (FlowList?)null), (gate.Step.FilterFrom, gate.Step.Filter));
+            Assert.Equal(["ReportTests"], gate.Together!.Of("local").Units);
+            Assert.Equal(["FrameTests"], gate.Together.Of("local").Named);
         }
 
         /// <summary>
@@ -3555,11 +3897,14 @@ public sealed class ImplementationFlowTests
         /// <summary>
         /// A verify that stays red past its mender's three visits is left to the recovery: no fourth mend is raised, the
         /// diagnostician reads the failure, and what stands in its way is put to the person - answered retry, the verify
-        /// runs again as it is and comes back green, the run reaching its end.
+        /// runs again as it is and comes back green, the run reaching its end. The diagnosis is told the baseline's red
+        /// legs whole, and what they can say.
         /// </summary>
         [Fact]
         public async Task AVerifyRedPastItsMendersThreeVisits_ReachesThePersonByTheRecovery_AndIsRetriedGreen()
         {
+            const string Old = "the baseline test of the report is red";
+
             using var temp = new TempDirectory();
             var red = MachineSteps.Red(HarnessExit.CommandFailed, "the report test still fails on its frame");
             var kit = await PrepareAsync(
@@ -3571,7 +3916,7 @@ public sealed class ImplementationFlowTests
                         course: "person",
                         summary: "The verify is still red after the mender ran three times",
                         choices: [Choice("Retry the verify", "the step runs again as it is")]))),
-                machine: steps => steps.Queue("test", MachineSteps.Green(), red, red, red, red, MachineSteps.Green()));
+                machine: steps => steps.Queue("test", MachineSteps.RedHeld(Old), red, red, red, red, MachineSteps.Green()));
 
             var paused = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
@@ -3586,6 +3931,10 @@ public sealed class ImplementationFlowTests
 
             Assert.True(diagnoses.Count == 1, Shown(kit));
             Assert.Contains("verify", diagnoses[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains("Passed:\nfalse. Red legs:", diagnoses[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains($"\"detail\":\"{Old}\"", diagnoses[0].Prompt.Replace("\": ", "\":", StringComparison.Ordinal), StringComparison.Ordinal);
+            Assert.Contains("The baseline ran the tests the approved plan named", diagnoses[0].Prompt, StringComparison.Ordinal);
+
             var direction = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
 
             Assert.True(direction.RaisedBy?.Step?.Contains("direction", StringComparison.Ordinal) == true, Shown(kit));
@@ -3747,35 +4096,1018 @@ public sealed class ImplementationFlowTests
         }
 
         /// <summary>
-        /// A red baseline stops nothing: the step holds its red under failOn never, the prioritizer is told it in the
-        /// prompt that chooses the work, its blocker reaches the planner, and the run builds its two items to its end.
+        /// The baseline runs once the plan is made and before any item is built, on the tests the plan names that are
+        /// there already - each once, none an item has still to write. Red, it stops nothing, for it holds its red under
+        /// failOn never: the planning is told nothing of it, for it has not run, and it is told to each who judges a red
+        /// test after it - the builder's repair of its item's red tests, and the self-audit - and to nobody's recovery.
         /// </summary>
         [Fact]
-        public async Task ARedBaseline_IsToldToThePrioritiser_AsItsBlocker_AndStopsNothing()
+        public async Task ARedBaseline_OfThePlansTestsThatAreThere_IsToldToEachWhoJudgesARedTest_AndStopsNothing()
+        {
+            const string Old = "the baseline test of the report is red";
+
+            using var temp = new TempDirectory();
+            var one = One(tests: ["ReportTests", "NewTests", "FrameTests"]);
+            one["newTests"] = new JsonArray("NewTests");
+
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(one, One(name: "two", owned: "src/two/**", tests: ["NewTests", "FrameTests"]))));
+                    agents.Queue("implementer", Completed(Implement()), Completed(Implement()), Completed(Implement()));
+                },
+                machine: steps => steps.Queue("test", MachineSteps.RedHeld(Old), MachineSteps.Red(HarnessExit.CommandFailed, "the item's tests are red")));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+
+            // The first test of the run, after the plan and before the items.
+            var tests = kit.Steps.Of("test");
+            var baseline = tests[0];
+
+            Assert.Equal("baseline", baseline.Step.Name);
+            Assert.Equal(["ReportTests", "FrameTests"], baseline.Step.Filter!.Written);
+            Assert.True(baseline.Result.Passed);
+
+            var steps = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var held = Assert.Single(steps, step => step.Step == "baseline");
+
+            Assert.Equal(nameof(FlowInstanceState.Done), held.State);
+            Assert.Null(held.HandledBy);
+            Assert.DoesNotContain(steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+
+            // Its units are no item's: the run's record of affected tests, which the gate reads, keeps the items' alone -
+            // each under the item, as its verify began, for the test runner here answers no choice.
+            Assert.Equal(
+                [("rounds#1.items[0]", true), ("rounds#1.items[1]", true)],
+                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Name ?? entry.Key, entry.Item is not null)).Order());
+
+            // Nothing before it is told of it, and each who judges a red test after it is.
+            Assert.All(kit.Agents.Of("planner"), planned => Assert.DoesNotContain(Old, planned.Prompt, StringComparison.Ordinal));
+
+            var mended = Assert.Single(
+                kit.Agents.Of("implementer"),
+                run => run.Prompt.StartsWith("The engine built your work and ran its tests, and the result is red.", StringComparison.Ordinal));
+
+            // Told whole beside the red results the run knows of, which name each red leg alone.
+            Assert.Contains("Passed:\nfalse. Red legs:", mended.Prompt, StringComparison.Ordinal);
+            Assert.Contains($"\"detail\":\"{Old}\"", mended.Prompt.Replace("\": ", "\":", StringComparison.Ordinal), StringComparison.Ordinal);
+            Assert.Contains($"\"detail\":\"{Old}\"", kit.Agents.Of("auditor")[0].Prompt.Replace("\": ", "\":", StringComparison.Ordinal), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The approval changed to 'revise' while the baseline it set going still runs: the planning is reopened, and no
+        /// round opens on the plan being changed once the baseline ends - only once the plan is approved again, when the
+        /// item is built.
+        /// </summary>
+        [Fact]
+        public async Task AnApprovalChangedWhileTheBaselineRuns_OpensNoRound_UntilThePlanIsApprovedAgain()
+        {
+            const string Again = "The same item ships the report; the words change nothing to build.";
+
+            using var temp = new TempDirectory();
+            MachineHold baseline = null!;
+
+            var replanned = Plan(One());
+            replanned["summary"] = Again;
+
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents => agents.Queue("planner", Completed(Plan(One())), Completed(replanned)),
+                machine: steps => baseline = steps.Hold("test", run => run.Instance == "baseline"));
+
+            await EditWorkflowAsync(kit, "implementation.yml", WithTenMinutesToChangeAnAnswer);
+
+            var paused = await StartAsync(kit, "request=Ship the orders report.");
+
+            Assert.Equal(FlowExit.Paused, paused.ExitCode);
+
+            var drive = AnswerAsync(kit, "approve");
+
+            string? StateOf(string step) => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps.LastOrDefault(entry => entry.Step == step)?.State;
+
+            await WhenAsync(() => StateOf("baseline") == nameof(FlowInstanceState.Running), () => $"{Shown(kit)}");
+
+            var changed = await ChangeAsync(kit, "revise", "Only the words of the summary change; nothing to build.");
+
+            Assert.True(HarnessExit.Success == changed.ExitCode, $"{changed.ExitCode}: {changed.Message} | {Shown(kit)}");
+
+            // Nothing starts beside the baseline, the planner included: its end is what the reopened planning waits for.
+            await WhenAsync(() => StateOf("planning") == nameof(FlowInstanceState.Running), () => $"{Shown(kit)}");
+
+            baseline.Open();
+
+            var again = await WhenOpenAsync(
+                kit,
+                question => question.ProblemShown?.Happened?.Contains(Again, StringComparison.Ordinal) == true,
+                () => $"{Shown(kit)}");
+
+            // With the baseline done, the session has nothing left but that question, and pauses on it.
+            var held = await drive;
+
+            Assert.True(FlowExit.Paused == held.ExitCode, $"{held.Message} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowInstanceState.Done), StateOf("baseline"));
+            Assert.DoesNotContain(
+                kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps,
+                step => step.Step == "rounds" || step.Step.StartsWith("rounds.", StringComparison.Ordinal));
+            Assert.Empty(kit.Agents.Of("implementer"));
+
+            var end = await AnswerOneAsync(kit, again.Id, "approve");
+
+            Assert.True(HarnessExit.Success == end.ExitCode, $"{end.Message} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+            Assert.Single(kit.Agents.Of("implementer"));
+            Assert.DoesNotContain(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// A red test a builder's repair claims was there before the run, which the triage cannot reproduce on the base
+        /// commit, is the builder's: its next repair is told so of the claim, once, and not to make it again.
+        /// </summary>
+        [Fact]
+        public async Task ARepairWhoseClaimTheTriageMarkedUnproven_IsToldSo_Once_AndThatTheTestIsItsOwn()
+        {
+            const string Claim = "ReportTests was red before the run";
+
+            using var temp = new TempDirectory();
+            MachineHold second = null!;
+            var claiming = Implement();
+            claiming["preExisting"] = new JsonArray(new JsonObject
+            {
+                ["title"] = Claim,
+                ["description"] = "the baseline shows it red",
+                ["where"] = new JsonArray("tests/ReportTests.cs"),
+                ["evidence"] = "the baseline's red leg",
+                ["blocks"] = true,
+            });
+
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents =>
+                {
+                    agents.Queue("implementer", Completed(Implement()), Completed(claiming), Completed(Implement()));
+                    agents.Queue("pre-existing-triage", Completed(new JsonObject
+                    {
+                        ["course"] = "unproven",
+                        ["title"] = Claim,
+                        ["description"] = "not reproduced on the base commit",
+                        ["where"] = new JsonArray("tests/ReportTests.cs"),
+                        ["size"] = new JsonObject { ["files"] = new JsonArray(), ["build"] = "", ["measureFirst"] = new JsonArray() },
+                        ["blocks"] = true,
+                        ["related"] = false,
+                        ["critical"] = false,
+                        ["why"] = "the test is green on the base commit",
+                        ["duplicates"] = "",
+                        ["joins"] = "",
+                        ["proof"] = new JsonObject
+                        {
+                            ["kind"] = "none",
+                            ["at"] = "",
+                            ["file"] = "",
+                            ["lines"] = "",
+                            ["quote"] = "",
+                            ["command"] = "",
+                            ["output"] = "",
+                        },
+                    }));
+                },
+                machine: steps =>
+                {
+                    var red = MachineSteps.Red(HarnessExit.CommandFailed, "the item's tests are red");
+
+                    // Held until the claim is triaged, then red, so the next repair starts with the triage's answer.
+                    second = steps.Hold("test", run => run.Step.Name == "verify" && run.Instance.EndsWith("verify+2", StringComparison.Ordinal));
+                    steps.Answer = run => run.Step.Name == "verify" && !run.Instance.EndsWith("verify+3", StringComparison.Ordinal) ? red : null;
+                });
+
+            var drive = StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            await WhenAsync(
+                () => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())?.Steps
+                    .Any(step => step.Step == "triage-pre-existing-issue" && step.State == nameof(FlowInstanceState.Done)) == true,
+                () => Shown(kit));
+
+            second.Open();
+
+            var done = await drive;
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            var mends = kit.Agents.Of("implementer")
+                .Where(run => run.Prompt.StartsWith("The engine built your work and ran its tests, and the result is red.", StringComparison.Ordinal))
+                .ToList();
+
+            Assert.Equal(2, mends.Count);
+            Assert.DoesNotContain(Claim, mends[0].Prompt, StringComparison.Ordinal);
+            Assert.Equal(2, mends[1].Prompt.Split($"unproven - {Claim} (tests/ReportTests.cs)").Length);
+            Assert.Equal(2, mends[1].Prompt.Split($"unproven - {Claim}").Length);
+            Assert.Contains("do not report that one again, even where it stops your work.", Prose.Words(mends[1].Prompt), StringComparison.Ordinal);
+            Assert.Single(kit.Agents.Of("pre-existing-triage"));
+        }
+
+        /// <summary>
+        /// A remedy the recovery builds before anything is planned, so before any baseline, is repaired as an item is: its
+        /// builder is told that the baseline has not run, and the run goes on to its end.
+        /// </summary>
+        [Fact]
+        public async Task ARemedyRedBeforeAnyBaseline_IsRepaired_ToldNoneHasRun()
         {
             using var temp = new TempDirectory();
             var kit = await PrepareAsync(
                 temp,
                 ground: new Ground(Legs: true),
-                script: agents => agents.Queue("planner", Completed(Plan(One(), One(name: "two", owned: "src/two/**")))));
+                script: agents =>
+                {
+                    agents.Queue("diagnostician", Completed(Diagnosis(course: "fix", items: [Remedy("frame", "src/frame/**")])));
+                    agents.Queue("implementer", Completed(Implement()), Completed(Implement()));
+                },
+                machine: steps =>
+                {
+                    steps.Queue("build", MachineSteps.Red(HarnessExit.CommandFailed, "the build is red: Tool.Frame is not defined"));
+                    steps.Queue("test", MachineSteps.Red(HarnessExit.CommandFailed, "the remedy's tests are red"));
+                });
 
-            kit.Steps.Queue("test", MachineSteps.RedHeld("the baseline test of the report is red"));
-            kit.Agents.Queue("prioritizer", Completed(Priority(blockers: ["the baseline test of the report is red (the leg local, src/one/**)"])));
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
 
-            var done = await StartAsync(kit, "preapproved=yes");
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // The remedy's tests ran first, red and then repaired, before the baseline.
+            Assert.Equal(["verify", "verify", "baseline"], kit.Steps.Of("test").Take(3).Select(run => run.Step.Name));
+
+            var mended = Assert.Single(
+                kit.Agents.Of("implementer"),
+                run => run.Prompt.StartsWith("The engine built your work and ran its tests, and the result is red.", StringComparison.Ordinal));
+
+            Assert.Contains("Passed:\nnull. Red legs:\n\nnull\n\nThe baseline ran the tests the approved plan named", mended.Prompt, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A baseline that could not run - its legs had no verdict - is passed over, never recovered or asked: the run
+        /// goes on to its end, and what the baseline would have said reads as not known to each who judges a red test - the
+        /// builder's repair, handed it through the item's pipeline, among them.
+        /// </summary>
+        [Fact]
+        public async Task ABaselineThatCouldNotRun_IsPassedOver_AndTheRunGoesOn()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                script: agents => agents.Queue("implementer", Completed(Implement()), Completed(Implement())),
+                machine: steps => steps.Queue(
+                    "test",
+                    FlowStepResult.Ended(passed: false, LegExit.Unwitnessed, "no leg gave a verdict"),
+                    MachineSteps.Red(HarnessExit.CommandFailed, "the item's tests are red")));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            var steps = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+
+            Assert.Equal((nameof(FlowInstanceState.Failed), LegExit.Unwitnessed), Assert.Single(steps.Where(step => step.Step == "baseline").Select(step => (step.State, step.Exit ?? 0))));
+            Assert.DoesNotContain(steps, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Contains("The baseline: the tests the plan names", kit.Agents.Of("auditor")[0].Prompt, StringComparison.Ordinal);
+            Assert.Contains(
+                "Passed:\n  (step 'baseline' left no output: it failed and was passed over: no leg gave a verdict). Red legs:",
+                kit.Agents.Of("auditor")[0].Prompt,
+                StringComparison.Ordinal);
+            Assert.Contains(
+                "Passed:\nnull. Red legs:\n\nnull\n\nThe baseline ran the tests the approved plan named",
+                kit.Agents.Of("implementer")[1].Prompt,
+                StringComparison.Ordinal);
+            Assert.Contains("or its\nresult is null, it did not run or did not finish:", kit.Agents.Of("implementer")[1].Prompt, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// An arm's repair whose fold conflicts with what the main tree moved is settled by the item's own builder, as a
+        /// rework's is, never sent to the run's recovery: the item's sweep finds an arm survived, the builder repairs it on
+        /// the rearm prompt, and the repair is tested, checked and folded - the fold, refused for a conflicting merge, is
+        /// answered fail by the pipeline's own line and raises rearm-reconcile: the agent caught up with the main tree, then
+        /// the builder settling the conflict on the reconcile prompt. The settled work is tested and checked again before the
+        /// fold runs again and folds, the checkpoint commits it, and the sweep runs again on what landed.
+        /// </summary>
+        [Fact]
+        public async Task ARearmFoldThatConflicts_IsSettledByItsBuilder_ThenTestedAndFoldedAgain()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true, Mutations: true),
+                machine: steps => steps.Answer = run =>
+                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                        ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
+                        : run.Instance.EndsWith(".rearm-fold", StringComparison.Ordinal)
+                            ? FlowStepResult.Standing(new FlowDryRun(RequestStanding.Refused, [], [], [RefusalKind.Conflict], "paths both trees changed conflict in their three-way merge") { Conflicting = ["src/one/one.cs"], Agent = "a1" })
+                            : null);
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // The conflicting fold went to the arm's own reconciler, answered fail by the pipeline's line, never to the
+            // recovery; the agent was caught up, and the fold that ran after folded.
+            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var folds = flow.Where(step => step.Step.EndsWith(".rearm-fold", StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, folds.Count);
+            Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.Refused, "foldConflicts", "rearm-reconcile"), (folds[0].State, folds[0].Exit, folds[0].EndedByQuestion, folds[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), folds[1].State);
+            Assert.Contains(flow, step => step.Step.EndsWith(".rearm-catch-up", StringComparison.Ordinal) && step.State == nameof(FlowInstanceState.Done));
+            Assert.DoesNotContain(flow, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Empty(kit.Agents.Of("diagnostician"));
+
+            var failedBy = Assert.Single(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Questions, question => question.Kind == "foldConflicts");
+
+            Assert.Equal(("fail", "configuration"), (failedBy.Answers[0].Answer, failedBy.Answers[0].By?.Who));
+
+            // The builder repaired the arm, then settled the conflict, in its own conversation.
+            var builder = kit.Agents.Of("implementer");
+
+            Assert.Equal(3, builder.Count);
+            Assert.StartsWith("Your work was folded, and the sweep of the item's own arms drove each on the bytes your fold landed as", builder[1].Prompt, StringComparison.Ordinal);
+            Assert.Contains("the arm DS-1 survived on local", builder[1].Prompt, StringComparison.Ordinal);
+            Assert.StartsWith("The engine tried to fold your work into the main tree, and the fold was refused.", builder[2].Prompt, StringComparison.Ordinal);
+
+            // The settled work was tested and checked again before the fold ran again; the checkpoint committed what folded,
+            // and the sweep ran again on the bytes it landed as.
+            Assert.Equal(
+                ["rearm-verify", "rearm-closure", "rearm-fold", "rearm-catch-up", "rearm-verify", "rearm-closure", "rearm-fold", "rearm-checkpoint"],
+                [.. kit.Steps.Runs.Where(run => run.Step.Name.StartsWith("rearm-", StringComparison.Ordinal)).Select(run => run.Step.Name)]);
+            Assert.Equal(2, kit.Steps.Runs.Count(run => run.Step.Name == "item-arms"));
+        }
+
+        /// <summary>
+        /// A red test of an arm's repair goes to the item's own builder, as a red reverify does, never to the run's recovery:
+        /// the repair's rearm-verify ends red, rearm-mend resumes the builder on the mend prompt with the red result, and the
+        /// test runs again, green, before the record is checked and anything is folded; the sweep then runs again on what
+        /// landed.
+        /// </summary>
+        [Fact]
+        public async Task ARearmVerifyThatIsRed_GoesToItsMend_NotTheRecovery()
+        {
+            using var temp = new TempDirectory();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true, Mutations: true),
+                machine: steps => steps.Answer = run =>
+                    run.Instance.EndsWith(".item-arms", StringComparison.Ordinal)
+                        ? MachineSteps.Red(LegExit.Survived, "the arm DS-1 survived on local: the tests pass with its mutant")
+                        : run.Instance.EndsWith(".rearm-verify", StringComparison.Ordinal)
+                            ? MachineSteps.Red(HarnessExit.CommandFailed, "the pin test of the arm fails on its frame")
+                            : null);
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // The red test went to the arm's own mender, never to the recovery, and ran again green.
+            var flow = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps;
+            var verify = flow.Where(step => step.Step.EndsWith(".rearm-verify", StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, verify.Count);
+            Assert.Equal((nameof(FlowInstanceState.Failed), HarnessExit.CommandFailed, "rearm-mend"), (verify[0].State, verify[0].Exit, verify[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), verify[1].State);
+            Assert.DoesNotContain(flow, step => step.Step.StartsWith("recover", StringComparison.Ordinal));
+            Assert.Empty(kit.Agents.Of("diagnostician"));
+
+            // The builder repaired the arm, then mended its red test, in its own conversation.
+            var builder = kit.Agents.Of("implementer");
+
+            Assert.Equal(3, builder.Count);
+            Assert.StartsWith("The engine built your work and ran its tests, and the result is red.", builder[2].Prompt, StringComparison.Ordinal);
+            Assert.Contains("the pin test of the arm fails on its frame", builder[2].Prompt, StringComparison.Ordinal);
+
+            // Nothing was checked or folded before the mended work was tested again.
+            Assert.Equal(
+                ["rearm-verify", "rearm-verify", "rearm-closure", "rearm-fold", "rearm-checkpoint"],
+                [.. kit.Steps.Runs.Where(run => run.Step.Name.StartsWith("rearm-", StringComparison.Ordinal)).Select(run => run.Step.Name)]);
+            Assert.Equal(2, kit.Steps.Runs.Count(run => run.Step.Name == "item-arms"));
+        }
+
+        /// <summary>
+        /// A step the recovery runs again in an item's agent runs on what the recovery put right in the main tree: the item's
+        /// verify stays red past its mender's three visits for a file its tree lacks, the diagnosis builds a remedy whose
+        /// fold writes that file into the main tree, and the recovery's last step takes it into the item's own worktree -
+        /// that agent's alone - before the verify runs there again, green, and the run goes on to its end. Without it the
+        /// verify would run again on the tree that failed, red after the fix as before it, until the recovery's bound asked
+        /// a person.
+        /// </summary>
+        [Fact]
+        public async Task AStepTheRecoveryRunsAgainInAnItemsAgent_RunsOnTheFixItsRemediesFolded()
+        {
+            const string Frame = "namespace Tool;\npublic static class Frame { }\n";
+
+            using var temp = new TempDirectory();
+            string? itemTree = null;
+            string? itemAgent = null;
+            var seen = new List<bool>();
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: NoLegs.One,
+                script: agents =>
+                {
+                    agents.Queue(
+                        "diagnostician",
+                        Completed(Diagnosis(course: "fix", items: [Remedy("frame", "src/frame/**")], summary: "The report test needs the frame, which the tree lacks")));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        // The remedy writes the frame in its own worktree, for its fold to carry; every other turn of the
+                        // builder is the item's, in the one worktree its verify runs in.
+                        if (step.Prompt.StartsWith("Build this work item. It puts right a failure of this run", StringComparison.Ordinal))
+                        {
+                            OrchestrationKit.Write(tree, Path.Combine("src", "frame", "frame.cs"), Frame);
+                        }
+                        else
+                        {
+                            itemTree ??= tree;
+                        }
+
+                        return null;
+                    };
+                },
+                machine: steps => steps.Answer = run =>
+                {
+                    if (run.Step.Name != "verify" || run.Instance.Contains(".remedies", StringComparison.Ordinal))
+                    {
+                        return null;
+                    }
+
+                    // The item's verify is green exactly where its own tree holds the frame.
+                    itemAgent ??= run.WorksIn;
+                    var holds = itemTree is { } tree && System.IO.File.Exists(Path.Combine(tree, "src", "frame", "frame.cs"));
+                    seen.Add(holds);
+
+                    return holds ? MachineSteps.Green() : MachineSteps.Red(HarnessExit.CommandFailed, "the report test fails: Tool.Frame is not defined");
+                });
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+
+            // Red on the tree that failed, three mends and the recovery's first look; then green on the tree the recovery
+            // brought the remedy's fold into - no second diagnosis.
+            Assert.Equal([false, false, false, false, true], seen);
+            Assert.Single(kit.Agents.Of("diagnostician"));
+            Assert.Equal(Frame, System.IO.File.ReadAllText(Path.Combine(temp.Path, "src", "frame", "frame.cs")));
+
+            // The recovery's last step took it into the item's own agent, and that one alone.
+            var takeIn = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Step == "recover.take-in");
+
+            Assert.Equal(nameof(FlowInstanceState.Done), takeIn.State);
+            Assert.Equal([new FlowTargetRecord(itemAgent!, FlowTargetRecord.Done, 1, HarnessExit.Success)], takeIn.Targets);
+        }
+    }
+
+    /// <summary>
+    /// Who broke a red test, told by the engine's own test steps over legs that read the tree each run is given: a test two
+    /// other items' folds broke together, one the item broke itself, and one red only with two items' changes together - each work
+    /// item tested on the units its plan names beside what its changes affect (affectedFrom both), every fold, commit and
+    /// deletion of an agent the engine's own. A class of its own, so the shards spread the flow's batteries: each test runs
+    /// a whole run for minutes on the slow runners.
+    /// </summary>
+    public sealed class RedTestOwners
+    {
+        /// <summary>The one leg of the kit's ground.</summary>
+        private const string Leg = "local";
+
+        /// <summary>The unit the work items break, and its one test as the legs name it.</summary>
+        private const string Rates = "RateTests";
+
+        private const string RatesTest = "RateTests.Holds";
+
+        /// <summary>A unit no work item breaks.</summary>
+        private const string Prices = "PriceTests";
+
+        /// <summary>How the mend prompt begins: what the item's builder is resumed on when its own test is red.</summary>
+        private const string Mend = "The engine built your work and ran its tests, and the result is red.";
+
+        /// <summary>The first work item of each run's plan, as the run's records keep it, and as it is said.</summary>
+        private const string A = "rounds#1.items[0]";
+
+        private const string ASaid = "work item 'a' (rounds#1.items[0])";
+
+        /// <summary>The file each work item writes, as a view of a tree names a path it took out.</summary>
+        private const string AWrites = "src/a/a.txt";
+
+        private const string BWrites = "src/b/b.txt";
+
+        private const string CWrites = "src/c/c.txt";
+
+        /// <summary>
+        /// A test two other items' folds broke together is held red-before by the item that meets it - never mended there -
+        /// and both are named together, never one alone, by the item and by the gate. The items are built one at a time - the
+        /// run's agents narrowed to one open at once - so each is made from a main tree that holds every fold before it: a,
+        /// then c, then b. Item a's file turns RateTests red only beside item c's, and c runs PriceTests alone, so a's verify
+        /// and c's are green; b, made from a tree that holds both, finds RateTests red. Its proof runs it again in b's tree,
+        /// red; twice without b's own changes, red - so it was red before them - and twice without the folded changes of a,
+        /// the one other item that selected it, green: a is needed. With a's changes alone - b's own and c's taken out - it
+        /// passes too, so it needs another's as well: c, whose record selected nothing of it, is tried, twice without its
+        /// folded changes, green. It is red only with a's and c's changes together, and neither is named alone. B's verify
+        /// holds its red, as failOn never holds one: no mend, and the item goes on to its fold. The gate meets it red again
+        /// in the main tree, selected by a, which passed it in its own run, and by b, red there before: taking out a's
+        /// changes alone makes it pass and b's does not; with a's alone it passes, and taking out c's makes it pass, so the
+        /// gate names a and c together too. The rounds end at the first, their bound accepted, as a red gate leaves them.
+        /// </summary>
+        [Fact]
+        public async Task WhoBrokeATestTwoFoldsBrokeTogether_TheItemThatMeetsItHoldsItRedBefore_UnMended_AndBothAreNamedNeverOneAlone()
+        {
+            const string B = "rounds#1.items[2]";
+            const string BSaid = "work item 'b' (rounds#1.items[2])";
+            const string C = "rounds#1.items[1]";
+            const string CSaid = "work item 'c' (rounds#1.items[1])";
+            const string Together = $"it is red only with {ASaid}'s and {CSaid}'s changes together: taking out either made it pass, so neither is blamed alone";
+
+            using var temp = new TempDirectory();
+            var legs = new TreeLegs([Prices, Rates], (tree, unit) => unit == Rates && Holds(tree, AWrites) && Holds(tree, CWrites));
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("c", "src/c/**", tests: [Prices]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step => Writes(step, ("src/a/**", AWrites, "a\n"), ("src/c/**", CWrites, "c\n"), ("src/b/**", BWrites, "b\n"));
+                });
+
+            await EditWorkflowAsync(kit, lines => WithLineInstead(WithLineInstead(lines, "maxOpenAgents: 4", "maxOpenAgents: 1"), "maxIterations: 2", "maxIterations: 1"));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
 
             Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
 
-            // The baseline held its red - no failure, no question - and the prioritizer and the planner were told it.
-            var baseline = kit.Steps.Of("test").Single(run => run.Step.Name == "baseline");
-            var priority = kit.Agents.Of("prioritizer").Single().Prompt;
+            // The items were built one at a time, in the plan's order, and no builder was resumed to mend.
+            Assert.Equal(["src/a/**", "src/c/**", "src/b/**"], kit.Agents.Of("implementer").Select(OwnedBy));
 
-            Assert.True(baseline.Result.Passed);
-            Assert.True(priority.Contains("the baseline test of the report is red", StringComparison.Ordinal), priority);
-            Assert.Contains("the baseline test of the report is red", kit.Agents.Of("planner").Single().Prompt, StringComparison.Ordinal);
-            Assert.Equal(2, kit.Agents.Of("implementer").Count);
-            Assert.Empty(kit.Harness.OrchestrationStore.ReadFlowQuestions(kit.RunOf())!.Open);
+            // a's verify and c's were green, and proved nothing; b's ran once, held red.
+            Assert.Null(ProofOf(kit, Done(kit, $"{A}.verify")));
+            Assert.Null(ProofOf(kit, Done(kit, "rounds#1.items[1].verify")));
+
+            var verify = Done(kit, $"{B}.verify");
+
+            Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal));
+            Assert.Equal(
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, false, $"red without {BSaid}'s own changes too: it was red without them, twice; {Together}; also selected by {ASaid} (named; passed in its own run)")],
+                Told(verify));
+
+            var proof = ProofOf(kit, verify)!;
+            var test = Assert.Single(Assert.Single(proof.Legs, leg => leg.Leg == Leg).Tests);
+
+            Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
+            Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Before, (string?)null, $"it was red without them, twice; {Together}", false), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why, test.CombinedOnly));
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Red), test.Runs);
+            Assert.Equal([(A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify")], test.Evidence.Select(Reached));
+            Assert.Equal(
+                [
+                    new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                    new FlowProofCandidate(C, CSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {CSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                ],
+                test.Candidates);
+            Assert.Equal([A], test.Alone!.Items);
+            Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (test.Alone.Without, test.Alone.WithoutAgain, test.Alone.Untold));
+
+            // Again in b's own tree, on its build; then twice in its copy without b's own changes, twice without a's, twice
+            // with a's alone - b's own and c's taken out at once - and twice without c's.
+            Assert.Equal(
+                [
+                    (B, string.Empty, BWrites, 0, (string?)null),
+                    (A, string.Empty, AWrites, 0, (string?)null),
+                    (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
+                    (C, string.Empty, CWrites, 0, (string?)null),
+                ],
+                proof.Views.Select(Viewed));
+            Assert.Equal(
+                [
+                    ("run again in the step's own tree, on the build its run made", true),
+                    ($"without {BSaid}'s own changes, built there", false),
+                    ($"without {BSaid}'s own changes, once more on that build", true),
+                    ($"without {ASaid}'s folded changes, built there", false),
+                    ($"without {ASaid}'s folded changes, once more on that build", true),
+                    ($"with {ASaid}'s changes alone, every other work item's taken out, built there", false),
+                    ($"with {ASaid}'s changes alone, every other work item's taken out, once more on that build", true),
+                    ($"without {CSaid}'s folded changes, built there", false),
+                    ($"without {CSaid}'s folded changes, once more on that build", true),
+                ],
+                proof.Runs.Select(run => (run.Why, run.SkipBuild)));
+            Assert.Equal([proof.Views[0].Copy], proof.Runs.Skip(1).Select(run => run.Tree).Distinct());
+            Assert.NotEqual(proof.Views[0].Copy, proof.Runs[0].Tree);
+
+            // The gate met it red again, and named a and c together: taking out a's folded changes made it pass, and so,
+            // with a's alone passing too, did taking out c's.
+            var gate = Done(kit, "rounds#1.gate");
+            var atGate = ProofOf(kit, gate)!;
+            var red = Assert.Single(Assert.Single(atGate.Legs, leg => leg.Leg == Leg).Tests);
+            const string GateWhy = $"it was red when run again in the same tree; {Together}";
+
+            Assert.Equal(
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, false, $"red: {GateWhy}; selected by {ASaid} (named; passed in its own run), {BSaid} (named; red in its own run (before))")],
+                Told(gate));
+            Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
+            Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, false), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), red.Runs);
+            Assert.Equal(
+                [
+                    (A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)"rounds#1.items[0].verify"),
+                    (B, BSaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Red, (string?)FlowProofVerdicts.Before, (string?)$"{B}.verify"),
+                ],
+                red.Evidence.Select(Reached));
+            Assert.Equal(
+                [
+                    new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                    new FlowProofCandidate(B, BSaid, FlowProofCandidateVerdicts.NotNeeded, $"it was red without {BSaid}'s changes too, twice", Known: true, AgainOutcomes.Red, AgainOutcomes.Red),
+                    new FlowProofCandidate(C, CSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {CSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                ],
+                red.Candidates);
+            Assert.Equal([A], red.Alone!.Items);
+            Assert.Equal((AgainOutcomes.Passed, AgainOutcomes.Passed, (string?)null), (red.Alone.Without, red.Alone.WithoutAgain, red.Alone.Untold));
+            Assert.Equal(
+                [
+                    (A, string.Empty, AWrites, 0, (string?)null),
+                    (B, string.Empty, BWrites, 0, (string?)null),
+                    (B, C, $"{BWrites}, {CWrites}", 0, (string?)null),
+                    (C, string.Empty, CWrites, 0, (string?)null),
+                ],
+                atGate.Views.Select(Viewed));
+        }
+
+        /// <summary>
+        /// A test the item's own changes broke is proved its own, and its mender mends it: item b's file, as its builder
+        /// first writes it, turns RateTests red - item a's test, which b names too. B's verify finds it red; its proof runs
+        /// it again in b's tree, red, and twice in a copy without b's own changes, green: b's own, b the owner. The verify
+        /// fails, its mend resumes b's builder on the mend prompt, and the builder's repair turns it green: the verify runs
+        /// again green, proving nothing, and so does the gate.
+        /// </summary>
+        [Fact]
+        public async Task WhoBrokeATestTheItemsOwnChangesBroke_ItsVerifyProvesItItsOwn_AndItsMenderMendsIt()
+        {
+            const string B = "rounds#1.items[1]";
+            const string BSaid = "work item 'b' (rounds#1.items[1])";
+            const string Broken = "broken\n";
+
+            using var temp = new TempDirectory();
+            var legs = new TreeLegs([Rates], (tree, unit) => unit == Rates && Holds(tree, BWrites, Broken));
+            string? bTree = null;
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step =>
+                    {
+                        if (step.AgentDefinition != "implementer" || step.Workspace.Worktree is not { } tree)
+                        {
+                            return null;
+                        }
+
+                        // b's builder breaks its file, and mends it on the mend prompt, in the one worktree its verify runs in.
+                        if (step.Prompt.StartsWith(Mend, StringComparison.Ordinal))
+                        {
+                            if (tree == bTree)
+                            {
+                                OrchestrationKit.Write(tree, BWrites, "mended\n");
+                            }
+
+                            return null;
+                        }
+
+                        if (OwnedBy(step) == "src/b/**")
+                        {
+                            bTree = tree;
+                        }
+
+                        return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, Broken));
+                    };
+                });
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", "affectedFrom=both");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+
+            // b's builder was resumed once, on the mend prompt, in b's own worktree; a's was asked once.
+            var builders = kit.Agents.Of("implementer");
+            var mended = Assert.Single(builders, step => step.Prompt.StartsWith(Mend, StringComparison.Ordinal));
+
+            Assert.Equal(3, builders.Count);
+            Assert.Equal(bTree, mended.Workspace.Worktree);
+
+            // b's verify was red, its own, and went to its mender; it ran again green, proving nothing.
+            var verify = kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps.Where(step => step.Instance.StartsWith($"{B}.verify", StringComparison.Ordinal)).ToList();
+
+            Assert.Equal(2, verify.Count);
+            Assert.Equal((nameof(FlowInstanceState.Failed), (int?)HarnessExit.CommandFailed, "mend"), (verify[0].State, verify[0].Exit, verify[0].HandledBy));
+            Assert.Equal(nameof(FlowInstanceState.Done), verify[1].State);
+            Assert.Null(ProofOf(kit, verify[1]));
+            Assert.Equal([(RatesTest, (string?)Rates, FlowProofVerdicts.Own, (string?)B, false, $"{BSaid}'s own: it passed without its changes, twice")], Told(verify[0]));
+
+            var proof = ProofOf(kit, verify[0])!;
+            var test = Assert.Single(Assert.Single(proof.Legs, leg => leg.Leg == Leg).Tests);
+
+            Assert.Equal((B, BSaid, true), (proof.Item, proof.ItemSaid, proof.Ended));
+            Assert.Equal((RatesTest, (string?)Rates, FlowProofVerdicts.Own, (string?)B, "it passed without its changes, twice"), (test.Test, test.Unit, test.Verdict, test.Owner, test.Why));
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, AgainOutcomes.Passed, AgainOutcomes.Passed), test.Runs);
+            Assert.Empty(test.Evidence);
+            Assert.Empty(test.Candidates);
+            Assert.Equal([(B, string.Empty, BWrites, 0, (string?)null)], proof.Views.Select(Viewed));
+            Assert.Equal(
+                [
+                    ("run again in the step's own tree, on the build its run made", true),
+                    ($"without {BSaid}'s own changes, built there", false),
+                    ($"without {BSaid}'s own changes, once more on that build", true),
+                ],
+                proof.Runs.Select(run => (run.Why, run.SkipBuild)));
+
+            // a's verify and the gate were green, and proved nothing.
+            Assert.Null(ProofOf(kit, Done(kit, "rounds#1.items[0].verify")));
+
+            var gate = Done(kit, "rounds#1.gate");
+
+            Assert.True(gate.Output!["passed"]!.GetValue<bool>());
+            Assert.Null(ProofOf(kit, gate));
+        }
+
+        /// <summary>
+        /// A test red only with two items' changes together leaves each item green, and the gate says so, naming nobody.
+        /// RateTests is red where a tree holds both item a's file and item b's; both items name it. They are built side by
+        /// side, each from the main tree as it was before either folded: a's check of its classes - the step before its
+        /// fold - waits until b's builder is asked, so b's worktree is made first, and b's builder ends only once a's verify
+        /// runs, so the run's record keeps a's choice first. Each verify is green. The gate meets RateTests red in the main
+        /// tree, which holds both folds: selected by both items, each green in its own run, it is red only in the combined
+        /// code; taking out either item's folded changes makes it pass, so both are needed, and neither is named. Alike where
+        /// each item's verify chooses by its changes and the units its plan names, keeping its choice under the item, and
+        /// where it is given those units alone, keeping them and how they came out under the item's name: the gate finds
+        /// each item, names it, and reads its own result, from either.
+        /// </summary>
+        /// <param name="affectedFrom">Where each item's verify takes its units from.</param>
+        [Theory]
+        [InlineData("both")]
+        [InlineData("named")]
+        public async Task WhoBrokeATestRedOnlyWithTwoItemsChangesTogether_EachItemIsGreen_TheGateSaysCombinedOnly_AndNamesNobody(string affectedFrom)
+        {
+            const string B = "rounds#1.items[1]";
+            const string BSaid = "work item 'b' (rounds#1.items[1])";
+            const string GateWhy = $"it was red when run again in the same tree; it is red only with {ASaid}'s and {BSaid}'s changes together: taking out either made it pass, so neither is blamed alone";
+
+            using var temp = new TempDirectory();
+            var aVerifies = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+            MachineHold? aChecks = null;
+            var legs = new TreeLegs([Rates], (tree, unit) => unit == Rates && Holds(tree, AWrites) && Holds(tree, BWrites))
+            {
+                Running = request =>
+                {
+                    // a's verify runs in a's worktree, which holds a's file and not b's.
+                    if (Holds(request.Directory, AWrites) && !Holds(request.Directory, BWrites))
+                    {
+                        aVerifies.TrySetResult();
+                    }
+                },
+            };
+            var kit = await PrepareAsync(
+                temp,
+                ground: new Ground(Legs: true),
+                commits: true,
+                legs: legs,
+                builds: legs,
+                script: agents =>
+                {
+                    agents.Queue("planner", Completed(Plan(One("a", "src/a/**", tests: [Rates]), One("b", "src/b/**", tests: [Rates]))));
+                    agents.Answer = step =>
+                    {
+                        // b's builder is asked in b's worktree, made already: a may fold now.
+                        if (step.AgentDefinition == "implementer" && OwnedBy(step) == "src/b/**")
+                        {
+                            aChecks!.Open();
+                        }
+
+                        return Writes(step, ("src/a/**", AWrites, "a\n"), ("src/b/**", BWrites, "b\n"));
+                    };
+
+                    // b's builder ends - and its verify starts - only once a's verify runs.
+                    agents.Events = async (step, _) =>
+                    {
+                        if (step.AgentDefinition == "implementer" && OwnedBy(step) == "src/b/**")
+                        {
+                            await aVerifies.Task.WaitAsync(Token);
+                        }
+                    };
+                },
+                machine: steps => aChecks = steps.Hold("class-closure", run => run.Instance.StartsWith($"{A}.", StringComparison.Ordinal)));
+
+            await EditWorkflowAsync(kit, lines => WithLineInstead(lines, "maxIterations: 2", "maxIterations: 1"));
+
+            var done = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes", $"affectedFrom={affectedFrom}");
+
+            Assert.True(HarnessExit.Success == done.ExitCode, $"{done.Message} | {string.Join(" | ", done.Details ?? [])} | {Shown(kit)}");
+            Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
+
+            // Each item's units are kept under the item where it chose by its changes, and under its name where it was given them.
+            Assert.Equal(
+                affectedFrom == "named" ? [("a", (string?)A), ("b", B)] : [(A, (string?)A), (B, B)],
+                kit.Harness.OrchestrationStore.ReadAffectedTests(kit.RunOf())!.Entries.Select(entry => (entry.Key, entry.Item)));
+
+            // Each item was built once and its verify was green: nothing proved, nothing mended.
+            Assert.Equal(["src/a/**", "src/b/**"], kit.Agents.Of("implementer").Select(OwnedBy).Order(StringComparer.Ordinal));
+            Assert.Null(ProofOf(kit, Done(kit, $"{A}.verify")));
+            Assert.Null(ProofOf(kit, Done(kit, $"{B}.verify")));
+
+            // The gate met it red in the combined code, and named nobody: both items' changes are needed to make it red.
+            var gate = Done(kit, "rounds#1.gate");
+            var atGate = ProofOf(kit, gate)!;
+            var red = Assert.Single(Assert.Single(atGate.Legs, leg => leg.Leg == Leg).Tests);
+
+            Assert.Equal(
+                [(RatesTest, (string?)Rates, FlowProofVerdicts.Red, (string?)null, true, $"red only in the combined code: {ASaid} (named), {BSaid} (named), each green in its own run; {GateWhy}")],
+                Told(gate));
+            Assert.Equal(((string?)null, (string?)null, true), (atGate.Item, atGate.ItemSaid, atGate.Ended));
+            Assert.Equal((FlowProofVerdicts.Red, (string?)null, GateWhy, true), (red.Verdict, red.Owner, red.Why, red.CombinedOnly));
+            Assert.Equal(new FlowProofRuns(AgainOutcomes.Red, AgainOutcomes.Red, null, null), red.Runs);
+            Assert.Equal(
+                [
+                    (A, ASaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)$"{A}.verify"),
+                    (B, BSaid, AffectedSources.Named, 0, (string?)AgainOutcomes.Passed, (string?)null, (string?)$"{B}.verify"),
+                ],
+                red.Evidence.Select(Reached));
+            Assert.Equal(
+                [
+                    new FlowProofCandidate(A, ASaid, FlowProofCandidateVerdicts.Needed, $"it passed without {ASaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                    new FlowProofCandidate(B, BSaid, FlowProofCandidateVerdicts.Needed, $"it passed without {BSaid}'s changes, twice", Known: true, AgainOutcomes.Passed, AgainOutcomes.Passed),
+                ],
+                red.Candidates);
+            Assert.Equal([(A, string.Empty, AWrites, 0, (string?)null), (B, string.Empty, BWrites, 0, (string?)null)], atGate.Views.Select(Viewed));
+        }
+
+        /// <summary>The paths each work item of these runs owns.</summary>
+        private static readonly string[] OwnedPaths = ["src/a/**", "src/b/**", "src/c/**"];
+
+        /// <summary>The owned paths of the work item whose builder <paramref name="step"/> asks, as its prompt gives them; null where it gives none of these runs' items'.</summary>
+        private static string? OwnedBy(AgentStepRequest step)
+            => OwnedPaths.SingleOrDefault(owned => step.Prompt.Contains(owned, StringComparison.Ordinal));
+
+        /// <summary>
+        /// The builder of the work item <paramref name="step"/> asks writing that item's one file in its own worktree, by the
+        /// owned paths its prompt gives; null for every step, which answers as it stands.
+        /// </summary>
+        private static AgentRunResult? Writes(AgentStepRequest step, params (string Owned, string File, string Text)[] items)
+        {
+            if (step.AgentDefinition == "implementer" && step.Workspace.Worktree is { } tree && OwnedBy(step) is { } owned)
+            {
+                var (_, file, text) = items.Single(item => item.Owned == owned);
+
+                OrchestrationKit.Write(tree, file, text);
+            }
+
+            return null;
+        }
+
+        /// <summary>Whether <paramref name="tree"/> holds <paramref name="file"/> - reading <paramref name="text"/>, its line ends aside, where one is given.</summary>
+        private static bool Holds(string tree, string file, string? text = null)
+        {
+            var path = Path.Combine(tree, file);
+
+            return System.IO.File.Exists(path) && (text is null || System.IO.File.ReadAllText(path).ReplaceLineEndings("\n") == text);
+        }
+
+        /// <summary>The run's record of <paramref name="instance"/>, which ended done.</summary>
+        private static FlowStepRecord Done(Kit kit, string instance)
+        {
+            var step = Assert.Single(kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Steps, step => step.Instance == instance);
+
+            Assert.Equal(nameof(FlowInstanceState.Done), step.State);
+            return step;
+        }
+
+        /// <summary>
+        /// The proof <paramref name="step"/>, a test step, keeps in its directory, read as the run's report reads it; null
+        /// where it keeps none - and the step's output names a record exactly where it keeps one.
+        /// </summary>
+        private static FlowProof? ProofOf(Kit kit, FlowStepRecord step)
+        {
+            var (proof, why) = kit.Harness.OrchestrationStore.ReadProofOrWhy(Path.Combine(kit.RunOf().InstanceDirectory(step.Instance, step.Agent), OrchestratorLayout.ProofFileName));
+
+            Assert.Null(why);
+            Assert.Equal(proof is not null, step.Output?["proof"]?["record"] is not null);
+
+            return proof;
+        }
+
+        /// <summary>What <paramref name="step"/>'s output tells of each red test of its one red leg: the test, its unit, its verdict, its owner, whether it is red only in the combined code, and what the run's red results say of it.</summary>
+        private static IReadOnlyList<(string Test, string? Unit, string Verdict, string? Owner, bool CombinedOnly, string Said)> Told(FlowStepRecord step)
+        {
+            var leg = Assert.Single(step.Output!["red"]!.AsArray())!;
+
+            Assert.Equal(Leg, leg["leg"]!.GetValue<string>());
+
+            return [.. leg["tests"]!.AsArray().Select(test => (
+                test!["test"]!.GetValue<string>(),
+                test["unit"]?.GetValue<string>(),
+                test["verdict"]!.GetValue<string>(),
+                test["owner"]?.GetValue<string>(),
+                test["combinedOnly"]!.GetValue<bool>(),
+                test["said"]!.GetValue<string>()))];
+        }
+
+        /// <summary>A reach as a test compares it: its list of steps by how many it holds.</summary>
+        private static (string Item, string Name, string Source, int Path, string? Came, string? Verdict, string? By) Reached(FlowProofReach reach)
+            => (reach.Item, reach.Name, reach.Source, reach.Path.Count, reach.Came, reach.Verdict, reach.By);
+
+        /// <summary>A view as a test compares it: whose changes it took out, and whose with them, the paths it took them out of, how many it could not, and what it could not tell.</summary>
+        private static (string Without, string Also, string TakenOut, int Untaken, string? Untold) Viewed(FlowProofView view)
+            => (view.Without, string.Join(", ", view.Also), string.Join(", ", view.TakenOut), view.Untaken.Count, view.Untold);
+
+        /// <summary>
+        /// Legs that run no tool and read the tree each run is given: every unit they list holds one test,
+        /// <c>{unit}.Holds</c>, red where <paramref name="red"/> says so of the tree's root and the unit, and passed
+        /// elsewhere. A run takes what the engine hands it as the leg service does: the red tests it is asked to run again,
+        /// by name; else what the run's work items kept, at the gate - the units they chose on it and the units given every
+        /// leg, here one language, or every unit it lists where an item left it whole; else the units named for the work
+        /// item whose ask it is given, which its line keeps as its choice; else
+        /// the units its filter names; else every unit it lists. Its one departure from the service: an item's changes
+        /// choose no unit here, nor leave the leg whole for a doubt - these units hold no test the codebase graph knows -
+        /// so only the units named for the item run, as they do for a runner whose tests the graph knows and the changes
+        /// reach none of. A leg built alone builds.
+        /// </summary>
+        /// <param name="listed">The units the legs list.</param>
+        /// <param name="red">Whether a unit's test is red in a tree, by the tree's root and the unit.</param>
+        private sealed class TreeLegs(IReadOnlyList<string> listed, Func<string, string, bool> red) : ITestLegs, IBuildLegs
+        {
+            /// <summary>Told of each run of tests as it starts, where a test orders the run's work by it.</summary>
+            public Action<TestLegsRequest>? Running { get; init; }
+
+            /// <inheritdoc/>
+            public Task<LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default)
+            {
+                Running?.Invoke(request);
+
+                var leg = request.LegNames is [{ } named, ..] ? named : Leg;
+                var again = request.Again?.Invoke(leg);
+                IReadOnlyList<string> units;
+
+                if (again is not null)
+                {
+                    units = [];
+                }
+                else if (request.Together?.Invoke(leg) is { } together)
+                {
+                    units = together.Whole ? listed : [.. together.Units.Concat(together.Named).Distinct(StringComparer.Ordinal)];
+                }
+                else if (request.Affected is { } ask)
+                {
+                    units = [.. ask.Named.Select(one => one.Unit).Distinct(StringComparer.Ordinal)];
+                }
+                else
+                {
+                    units = request.Filters.Count > 0 ? request.Filters : listed;
+                }
+
+                IReadOnlyList<DssHarness.Core.Testing.LegRedTest> tests = again?.Tests ?? [.. units.Select(unit => new DssHarness.Core.Testing.LegRedTest($"{unit}.Holds", unit))];
+                var reds = tests.Where(test => red(request.Directory, test.Unit!)).ToList();
+
+                return Task.FromResult(Ran(
+                    "test",
+                    run,
+                    request,
+                    new LegEntry
+                    {
+                        Leg = leg,
+                        Verdict = reds.Count == 0 ? LegVerdict.Passed : LegVerdict.Failed,
+                        Detail = reds.Count == 0 ? "every test passed" : $"{reds.Count} of {tests.Count} tests red",
+                        TailPhase = reds.Count == 0 ? null : "test",
+                        Affected = again is null && request.Affected is not null
+                            ? new AffectedLeg(leg, listed.Count, [.. units.Select(unit => new AffectedUnit(unit, AffectedSources.Named, [], [], []))], [], Whole: false, [])
+                            : null,
+                        Red = reds.Count == 0 ? null : new DssHarness.Core.Testing.LegRed(reds),
+                        Again = again is null ? null : [.. tests.Select(test => new LegAgainTest(test.Name, test.Unit, reds.Contains(test) ? AgainOutcomes.Red : AgainOutcomes.Passed))],
+                    }));
+            }
+
+            /// <inheritdoc/>
+            public Task<LegRunResult> RunAsync(BuildLegsRequest request, RunId run, CancellationToken cancellationToken = default)
+                => Task.FromResult(Ran("build", run, request, new LegEntry { Leg = request.LegNames is [{ } named, ..] ? named : Leg, Verdict = LegVerdict.Passed, Detail = "built" }));
+
+            /// <summary>The run of <paramref name="command"/> that kept <paramref name="line"/>, its code the line's.</summary>
+            private static LegRunResult Ran(string command, RunId run, LegCommandRequest request, LegEntry line)
+                => new(command, run, request.Directory, LedgerReport.From([line], 0), line.Verdict == LegVerdict.Passed ? HarnessExit.Success : HarnessExit.CommandFailed, line.Detail, Cancelled: false, Unfinished: [], Details: []);
         }
     }
 
@@ -3875,6 +5207,7 @@ public sealed class ImplementationFlowTests
                     "fold",
                     "a1",
                     new AgentPlanned([], [], [], [], null) { Written = ["src/one/one.cs"] },
+                    FlowOwnChanges.None,
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("src", "one", "one.cs"), "the item's folded work\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, itemEntry);
@@ -3895,6 +5228,7 @@ public sealed class ImplementationFlowTests
                     "fold",
                     "notes",
                     new AgentPlanned([], [], [], [], null) { Written = ["docs/handoff.md"] },
+                    FlowOwnChanges.None,
                     Token);
                 OrchestrationKit.Write(kit.Tree.Path, Path.Combine("docs", "handoff.md"), "# Handoff\n");
                 await OrchestrationKit.WrittenAsync(ledger, kit.RunOf(), kit.Tree.Path, notesEntry);
@@ -7968,6 +9302,285 @@ public sealed class ImplementationFlowTests
             Assert.Equal(nameof(FlowInstanceState.Done), again.State);
             Assert.Equal(nameof(FlowRunStatus.Done), kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf())!.Status);
             Assert.True(models.Count == 3, $"the implementer was asked {models.Count} times: {string.Join(", ", models)}");
+        }
+    }
+
+    /// <summary>A way to split tests that nothing says how to split: found, built and kept once it is shown to hold, before a run tests anything in shards, and by the workflow that does nothing else. A class of its own, so the shards spread the flow's batteries: each test runs a whole run for minutes on the slow runners.</summary>
+    public sealed class ShardWays
+    {
+        /// <summary>The CI job that runs the tests, and the tests' entry point: what the items of a way change.</summary>
+        private const string Job = ".github/workflows/test.yml";
+
+        private const string Entry = "src/tool.cs";
+
+        /// <summary>What those items make of them, and what each is asked to do.</summary>
+        private const string Matrix = "on: push\njobs:\n  test:\n    strategy: {matrix: {shard: [1, 2]}}\n    steps:\n      - run: ownrunner --part ${{ matrix.shard }}\n";
+
+        private const string Reading = "namespace Tool;\n\n// Runs what the file --only names holds.\n";
+
+        private const string MakeMatrix = "Run the job as a matrix of two.";
+
+        private const string ReadUnits = "Have the entry point run what a file names.";
+
+        /// <summary>A test the first form's shards missed.</summary>
+        private const string Missed = "Tool.Never_listed";
+
+        /// <summary>
+        /// Where a step of the flow runs tests in shards, and the runner is one nothing knows how to split, the run has a
+        /// way built before it plans or tests anything. Its items - the tests' entry point, and the CI job as a matrix -
+        /// are built in agents of their own, folded and committed, and only then is its form tried, over the tree they
+        /// left. One whose shards missed a test is taken back, and the agent that gave it is told which; the one that held
+        /// is folded and committed by itself. The next run finds it there, and builds none.
+        /// </summary>
+        [Fact]
+        public async Task TestsNothingSaysHowToSplit_AreGivenAWayThatHolds_BeforeTheRunTestsAny_AndTheNextRunBuildsNone()
+        {
+            using var temp = new TempDirectory();
+            var legs = new Tried(
+                Line(LegVerdict.Failed, new LegWhole(3, 1, "failed", Missed: [Missed])),
+                Line(LegVerdict.Passed, new LegWhole(3, 1, "passed")));
+            var kit = await PreparedAsync(
+                temp,
+                legs,
+                agents =>
+                {
+                    agents.Queue(
+                        "shard-builder",
+                        Completed(Way("--some", Item("entry", Entry, ReadUnits), Item("job", Job, MakeMatrix, "only CI runs its job"))),
+                        Completed(Way("--all")));
+                    agents.Answer = Built;
+                });
+
+            await EditWorkflowAsync(kit, lines => [.. lines.SelectMany(line => line.Trim() == "type: test" ? (string[])[line, line.Replace("type: test", "shards: 2", StringComparison.Ordinal)] : [line])]);
+
+            var first = await StartAsync(kit, "request=Ship the orders report.", "preapproved=yes");
+
+            Assert.True(HarnessExit.Success == first.ExitCode, $"{first.Message} | {Shown(kit)}");
+            Assert.Equal("""[{"leg":"local","legs":["local"],"program":"ownrunner","shards":2}]""", Unsharded(kit, "r1"));
+
+            // Both forms were tried over what the items made, each on every shard and the whole command.
+            Assert.Equal(
+                [("local", new ShardSplit(2, Proves: true), "--some", Reading, Matrix), ("local", new ShardSplit(2, Proves: true), "--all", Reading, Matrix)],
+                legs.Asked);
+
+            // All of it came before the run read its request, and none of it after.
+            var asked = kit.Agents.Asked.Select(step => step.AgentDefinition).ToList();
+            var before = asked.TakeWhile(agent => agent != "triage").ToList();
+
+            Assert.Equal((2, 2), (before.Count(agent => agent == "shard-builder"), before.Count(agent => agent == "implementer")));
+            Assert.Equal(2, asked.Count(agent => agent == "shard-builder"));
+            Assert.Contains(Missed, kit.Agents.Of("shard-builder")[1].Prompt, StringComparison.Ordinal);
+
+            // The run's branch holds it: each item's change, and the form alone in a commit that says so.
+            Assert.Equal(("--all", Reading, Matrix), (ListIn(temp.Path), TextIn(temp.Path, Entry), TextIn(temp.Path, Job)));
+            Assert.Equal(
+                [$"{ReadUnits}: {Entry}", $"{MakeMatrix}: {Job}", "Say how the tests of local are split: .harness-config/config.json"],
+                await CommittedAsync(kit, ReadUnits, MakeMatrix, "Say how the tests of local are split"));
+
+            var second = await kit.Service.RunAsync(
+                temp.Path,
+                WorkflowTemplates.ShippedWorkflowName,
+                run: null,
+                ["request=Ship the ledger too.", "preapproved=yes"],
+                json: false,
+                cancellationToken: Token).WaitAsync(Bound, Token);
+
+            Assert.True(HarnessExit.Success == second.ExitCode, $"{second.Message} | {Shown(kit)}");
+            Assert.Equal("[]", Unsharded(kit, "r2"));
+            Assert.All(
+                kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf("r2"))!.Steps.Where(step => step.Step.StartsWith("shard-ways", StringComparison.Ordinal)),
+                step => Assert.Equal(nameof(FlowInstanceState.Skipped), step.State));
+            Assert.Equal((2, 2), (kit.Agents.Of("shard-builder").Count, legs.Asked.Count));
+        }
+
+        /// <summary>
+        /// The workflow that builds one way and does nothing else asks a person what it cannot settle. Where its agent
+        /// finds no way, that agent is given what they answer; and where a step failed - a form that nothing shows to hold
+        /// among them, though no leg failed - it runs again once they answer, and keeps the form where it holds.
+        /// </summary>
+        [Fact]
+        public async Task TheWorkflowThatOnlyBuildsAWay_AsksAPersonWhatItCannotSettle_AndKeepsTheFormThatHolds()
+        {
+            using var temp = new TempDirectory();
+            var legs = new Tried(Line(LegVerdict.Passed, whole: null), Line(LegVerdict.Passed, new LegWhole(3, 1, "passed")));
+            var kit = await PreparedAsync(temp, legs, agents => agents.Queue("shard-builder", Completed(Way(null)), Completed(Way("--all"))));
+
+            var none = await kit.Service.RunAsync(
+                temp.Path,
+                UnshardedLegs.Workflow,
+                run: null,
+                [$"{UnshardedLegs.LegInput}=local", $"{UnshardedLegs.ShardsInput}=2"],
+                json: false,
+                cancellationToken: Token).WaitAsync(Bound, Token);
+
+            Assert.True(FlowExit.Paused == none.ExitCode, $"{none.Message} | {Shown(kit)}");
+
+            var lacking = Assert.Single(Questions(kit).Open);
+
+            Assert.Equal(("pause", "split.ways#1.no-way"), (lacking.Kind, lacking.RaisedBy?.Step));
+            Assert.Contains("No way was found to run the tests of 'local' in 2 shards.", lacking.ProblemShown!.Happened, StringComparison.Ordinal);
+
+            var unproved = await AnswerAsync(kit, "continue", "Its --only option takes a file.");
+
+            Assert.True(FlowExit.Paused == unproved.ExitCode, $"{unproved.Message} | {Shown(kit)}");
+            Assert.Contains("Its --only option takes a file.", kit.Agents.Of("shard-builder")[1].Prompt, StringComparison.Ordinal);
+            Assert.Null(ListIn(temp.Path));
+
+            var failed = Assert.Single(Questions(kit).Open);
+
+            Assert.Equal("pause", failed.Kind);
+            Assert.EndsWith(".put-right", failed.RaisedBy?.Step, StringComparison.Ordinal);
+            Assert.Contains("none of 'local' failed, and not each was shown to run in its shards what its whole command does.", failed.ProblemShown!.Happened, StringComparison.Ordinal);
+
+            var kept = await AnswerAsync(kit, "retry");
+
+            Assert.True(HarnessExit.Success == kept.ExitCode, $"{kept.Message} | {Shown(kit)}");
+            Assert.Equal(["--all", "--all"], legs.Asked.Select(tried => tried.List));
+            Assert.Equal("--all", ListIn(temp.Path));
+            Assert.Equal(
+                ["Say how the tests of local are split: .harness-config/config.json"],
+                await CommittedAsync(kit, "Say how the tests of local are split"));
+            Assert.Equal((2, 0), (kit.Agents.Of("shard-builder").Count, kit.Steps.Of("build").Count));
+        }
+
+        /// <summary>
+        /// A repository of one project, whose tests a runner nothing knows how to split runs, with the CI job that runs
+        /// them. Both workflows that build a way are declared, every commit and fold is the engine's own, and each form is
+        /// tried on <paramref name="legs"/>.
+        /// </summary>
+        private static async Task<Kit> PreparedAsync(TempDirectory temp, Tried legs, Action<Scripted> script)
+        {
+            var kit = await PrepareAsync(
+                temp,
+                script,
+                ground: new Ground(Legs: true),
+                adjust: config =>
+                {
+                    config.Workflows!.Add(UnshardedLegs.Workflow);
+                    config.Projects.Add(new ProjectConfig
+                    {
+                        Name = "tool",
+                        Type = "dotnet",
+                        Path = "Tool.csproj",
+                        Test = new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" } },
+                    });
+                },
+                commits: true,
+                legs: legs);
+
+            // init wrote the workflows of the configuration it seeds; the one this configuration adds is written as init
+            // writes it where the configuration declares it.
+            WorkflowTemplates.EnsureShipped(
+                Path.Combine(temp.Path, HarnessLayout.DirectoryName, HarnessLayout.WorkflowsDirectoryName),
+                kit.Harness.FileSystem,
+                kit.Harness.Platform.PathComparison,
+                UnshardedLegs.Workflow);
+            OrchestrationKit.Write(temp.Path, Job, "on: push\njobs:\n  test:\n    steps:\n      - run: ownrunner\n");
+            await kit.Harness.CommitAllAsync(temp.Path, "a job that runs the tests", Token);
+
+            return kit;
+        }
+
+        /// <summary>The answer an agent gives of a way: a form whose list is <paramref name="list"/>, none where it found none, and the items it needs.</summary>
+        private static JsonObject Way(string? list, params JsonObject[] items)
+            => new()
+            {
+                ["summary"] = "Its runner names its tests, and runs those a file holds.",
+                ["form"] = list is null
+                    ? null
+                    : new JsonObject
+                    {
+                        ["list"] = new JsonArray(list),
+                        ["run"] = new JsonArray("--only={units}"),
+                        ["env"] = new JsonArray(),
+                        ["report"] = new JsonArray("--report={resultsDir}"),
+                    },
+                ["items"] = new JsonArray([.. items]),
+                ["preExisting"] = new JsonArray(),
+            };
+
+        /// <summary>An item of a way, which changes the one file it owns.</summary>
+        private static JsonObject Item(string name, string file, string asked, string? noTests = null)
+        {
+            var item = One(name, file, reuses: file, noTests: noTests);
+
+            item["title"] = asked;
+            item["instructions"] = asked;
+
+            return item;
+        }
+
+        /// <summary>Builds, in its agent's worktree, the item of a way its prompt holds; null for every other step.</summary>
+        private static AgentRunResult? Built(AgentStepRequest step)
+        {
+            (string File, string Text)? made = step.AgentDefinition != "implementer" ? null
+                : step.Prompt.Contains(ReadUnits, StringComparison.Ordinal) ? (Entry, Reading)
+                : step.Prompt.Contains(MakeMatrix, StringComparison.Ordinal) ? (Job, Matrix)
+                : null;
+
+            if (made is not { } item)
+            {
+                return null;
+            }
+
+            OrchestrationKit.Write(step.Workspace.Worktree!, item.File, item.Text);
+
+            return Completed(Implement());
+        }
+
+        /// <summary>The line of the leg, its two shards passed and its whole command, where it was run, as <paramref name="whole"/>.</summary>
+        private static LegEntry Line(LegVerdict verdict, LegWhole? whole)
+            => new()
+            {
+                Leg = "local",
+                Verdict = verdict,
+                Shards = new LegShards(2, null, 2, [new LegShard(1, 2, 1, 1, 1, "passed"), new LegShard(2, 2, 1, 1, 1, "passed")], "94631fb7167375ad", Whole: whole),
+            };
+
+        /// <summary>The ways to split tests that the run was missing as it began.</summary>
+        private static string Unsharded(Kit kit, string run)
+            => kit.Harness.OrchestrationStore.ReadFlow(kit.RunOf(run))!.Steps.Single(step => step.Instance == "orient").Output!["unsharded"]!.ToJsonString();
+
+        /// <summary>The list of the form <paramref name="tree"/>'s configuration holds for the project's tests on this system; null where it holds none.</summary>
+        private static string? ListIn(string tree)
+            => JsonNode.Parse(TextIn(tree, HarnessLayout.ConfigFileRelative))!["projects"]![0]!["test"]![new DssHarness.Core.Platform.HostPlatform().PlatformKey]?["shard"]!["list"]![0]!.GetValue<string>();
+
+        /// <summary>A file of <paramref name="tree"/>, its lines ended as they were written, however git checked them out.</summary>
+        private static string TextIn(string tree, string file) => OrchestrationKit.Read(tree, file).ReplaceLineEndings("\n");
+
+        /// <summary>Each of <paramref name="titles"/> with the files of the one commit it begins the message of.</summary>
+        private static async Task<IReadOnlyList<string>> CommittedAsync(Kit kit, params string[] titles)
+        {
+            var committed = new List<string>();
+
+            foreach (var title in titles)
+            {
+                var shown = await kit.Harness.RunGitAsync(kit.Tree.Path, ["log", "--format=%s", "--name-only", $"--grep=^{title}$"], Token);
+
+                committed.Add(string.Join(": ", shown.StandardOutput.Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries)));
+            }
+
+            return committed;
+        }
+
+        /// <summary>
+        /// The legs forms are tried on, none of which runs anything: what each would have run by is kept - the form's list,
+        /// the tests' entry point and the CI job of its tree - and each is answered by the next of <paramref name="lines"/>.
+        /// </summary>
+        private sealed class Tried(params LegEntry[] lines) : ITestLegs
+        {
+            /// <summary>Each run asked for, in order.</summary>
+            public List<(string Legs, ShardSplit? Split, string? List, string Entry, string Job)> Asked { get; } = [];
+
+            public Task<LegRunResult> RunAsync(TestLegsRequest request, RunId run, CancellationToken cancellationToken = default)
+            {
+                var line = lines[Asked.Count];
+                var exit = line.Verdict == LegVerdict.Passed ? HarnessExit.Success : HarnessExit.CommandFailed;
+
+                Asked.Add((string.Join(", ", request.LegNames ?? []), request.Split, ListIn(request.Directory), TextIn(request.Directory, Entry), TextIn(request.Directory, Job)));
+
+                return Task.FromResult(new LegRunResult("test", run, request.Directory, LedgerReport.From([line], 0), exit, "its tests ran", Cancelled: false, Unfinished: [], Details: []));
+            }
         }
     }
 }

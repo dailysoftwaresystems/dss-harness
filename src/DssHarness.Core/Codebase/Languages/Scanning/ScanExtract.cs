@@ -20,6 +20,7 @@ internal sealed class ScanExtract
     private readonly List<ExtractReference> _references = [];
     private readonly List<ExtractDynamic> _dynamic = [];
     private readonly ExtractLiterals _literals = new();
+    private readonly List<ExtractPath> _paths = [];
 
     /// <summary>The key of the node of what the file's top does outside its declarations, where the reader made one.</summary>
     private QualifiedName? _top;
@@ -39,6 +40,9 @@ internal sealed class ScanExtract
     /// <summary>Whether what the file publishes holds what its own imports that take a file's published names take (<see cref="FileExtract.PublishesTaken"/>).</summary>
     public bool PublishesTaken { get; set; }
 
+    /// <summary>The roots a test runner's configuration gives that the reader reads (<see cref="FileExtract.LoadRoots"/>); <see langword="null"/> where it gives none.</summary>
+    public IReadOnlyList<string>? LoadRoots { get; set; }
+
     /// <summary>
     /// Whether the references added now are made around their node rather than in its body (<see cref="ExtractReference.Around"/>):
     /// set while a reader reads a declaration's header - a Python function's decorators, annotations and defaults, a class's decorators,
@@ -50,13 +54,18 @@ internal sealed class ScanExtract
     /// One string literal of the file, decoded, on <paramref name="line"/>, written in the code of the node of the key
     /// <paramref name="from"/> - none where it is written at the file's top, outside every declaration, whose node it is
     /// once the reader makes one (<see cref="Top"/>) - kept by the one rule every reader keeps them by
-    /// (<see cref="ExtractLiterals"/>).
+    /// (<see cref="ExtractLiterals"/>); <paramref name="joined"/> where its text is part of a path the code makes there
+    /// (<see cref="ScanPaths"/>).
     /// </summary>
-    public void Literal(string value, int line, QualifiedName? from) => _literals.Add(value, line, from);
+    public void Literal(string value, int line, QualifiedName? from, bool joined = false) => _literals.Add(value, line, from, joined);
+
+    /// <summary>Adds a path the file's code makes, by the node of the key it names, as <see cref="Literal"/> takes one.</summary>
+    public void Path(ExtractPath path) => _paths.Add(path);
 
     /// <summary>
     /// Says the node of the key <paramref name="key"/> is what the file's top does outside its declarations - a module's,
-    /// a script's - the node of every literal written there, made the first time a reference needs it.
+    /// a script's - the node of every literal written there, made the first time a reference needs it, which the extract
+    /// says it is (<see cref="ExtractNode.Top"/>).
     /// </summary>
     public void Top(QualifiedName key) => _top = key;
 
@@ -120,13 +129,14 @@ internal sealed class ScanExtract
     /// <summary>
     /// Adds a reference made from the node of the key <paramref name="from"/>; answers its place among the file's
     /// references - what a reference made for the next name of a chain links its qualifier to
-    /// (<see cref="ExtractQualifier.Link"/>) - or -1 where it names nothing and is not added. A <paramref name="probe"/> asks
-    /// whether a declaration is there (<see cref="ExtractReference.Probe"/>): where none is, no doubt is counted. One added while
-    /// <see cref="Around"/> is set is made around its node (<see cref="ExtractReference.Around"/>).
+    /// (<see cref="ExtractQualifier.Link"/>) - or -1 where it names nothing, as a blank text does, and is not added. A
+    /// <paramref name="probe"/> asks whether a declaration is there (<see cref="ExtractReference.Probe"/>): where none is, no
+    /// doubt is counted. One added while <see cref="Around"/> is set is made around its node
+    /// (<see cref="ExtractReference.Around"/>).
     /// </summary>
     public int Reference(QualifiedName from, string kind, string name, int line, int? arity = null, ExtractQualifier? qualifier = null, bool probe = false)
     {
-        if (name.Length == 0)
+        if (string.IsNullOrWhiteSpace(name))
         {
             return -1;
         }
@@ -140,9 +150,14 @@ internal sealed class ScanExtract
 
     /// <summary>
     /// Marks <paramref name="line"/> dynamic, with why, of the <paramref name="kind"/> its implementation's help tells the limit that
-    /// says it by (<see cref="CodeGraphLimit.Signs"/>), so an answer says of the file that limit in full.
+    /// says it by (<see cref="CodeGraphLimit.Signs"/>), so an answer says of the file that limit in full:
+    /// <paramref name="reflects"/> where the code there finds or makes declarations while it runs
+    /// (<see cref="ExtractDynamic.Reflects"/>), <paramref name="unread"/> where code there is no part of the extract
+    /// (<see cref="ExtractDynamic.Unread"/>), <paramref name="projectWide"/> where what it loads or runs may be any file of
+    /// its file's projects (<see cref="ExtractDynamic.ProjectWide"/>).
     /// </summary>
-    public void Dynamic(int line, string why, string kind) => _dynamic.Add(new ExtractDynamic(line, why, kind));
+    public void Dynamic(int line, string why, string kind, bool reflects = false, bool unread = false, bool projectWide = false)
+        => _dynamic.Add(new ExtractDynamic(line, why, kind) { Reflects = reflects, Unread = unread, ProjectWide = projectWide });
 
     /// <summary>The extract, every node given its id: those with a body first, in the order they were added, then those without.</summary>
     public FileExtract Build()
@@ -161,7 +176,7 @@ internal sealed class ScanExtract
             }
         }
 
-        return new FileExtract(_nodes)
+        return new FileExtract([.. _nodes.Select(node => node.Id == _top ? node with { Top = true } : node)])
         {
             Scopes = [.. _scopes.Values],
             Imports = _imports,
@@ -169,10 +184,12 @@ internal sealed class ScanExtract
             Generated = Generated,
             Dynamic = _dynamic,
             Literals = _literals.Kept(from => from ?? _top),
+            Paths = _paths.Count > 0 ? [.. _paths.Select(path => path with { Node = path.Node ?? _top })] : null,
             Published = Published,
             BoundWithin = BoundWithin,
             FolderUnit = FolderUnit,
             PublishesTaken = PublishesTaken,
+            LoadRoots = LoadRoots,
         }.Renamed(key => given[key]);
     }
 

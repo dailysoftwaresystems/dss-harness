@@ -6,6 +6,7 @@ using DssHarness.Core.Anchors;
 using DssHarness.Core.Json;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Core.Orchestration.Flow;
 
@@ -159,6 +160,16 @@ public static class WorkflowValidator
     /// files of the repository, which leaves every <c>{skill.&lt;name&gt;}</c> unlooked-for - a check that reads no file
     /// cannot say one is missing.
     /// </param>
+    /// <param name="runners">
+    /// What the configuration says of the runners the definition's <c>run</c> steps name - whether each writes the tree -
+    /// the one fact the engine gives a step write on a tree by (<see cref="FlowClaims.Of"/>); or <see langword="null"/>
+    /// where the configuration cannot be given, and every such step is taken to write, so no definition is refused for a
+    /// writer it may have.
+    /// </param>
+    /// <param name="reading">
+    /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+    /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+    /// </param>
     public static IReadOnlyList<string> Validate(
         WorkflowDefinition definition,
         bool hasCommitTemplate,
@@ -166,73 +177,92 @@ public static class WorkflowValidator
         DssHarness.Core.Agents.AgentProviders? providers = null,
         IReadOnlyList<string>? languages = null,
         Web.Search.WebSearchSources? search = null,
-        AgentSkills? skills = null)
+        AgentSkills? skills = null,
+        IFlowRunnerFacts? runners = null,
+        Func<string?, DefinitionReading>? reading = null)
     {
         ArgumentNullException.ThrowIfNull(definition);
 
-        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills);
+        var check = new Check(definition, hasCommitTemplate, files, providers, languages, search, skills, runners, reading);
         return check.Problems;
     }
 
         /// <summary>
         /// What each agent of the definition runs at, one line apiece - for a definition that holds, said by
-        /// <c>validate-workflow</c>: each reason step, the advisor and the reporter, with each model it may run on and the
-        /// level it resolves to (its own default, where the step gives it none) - the step's keys over its agent
-        /// definition's, each resolved on its own. Nothing where the caller gave no providers, which is no configuration
+        /// <c>validate-workflow</c>: each reason step a run can start, the advisor and the reporter, with each model it may
+        /// run on and the level it resolves to (its own default, where the step gives it none) - the step's keys over its
+        /// agent definition's, each resolved on its own. Nothing where the caller gave no providers, which is no configuration
         /// to resolve against; agent definitions are read only where the caller gave files.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyList<string> ModelLevels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).Levels();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Levels();
         }
 
         /// <summary>
-        /// Every model an agent of the definition may run on - each reason step, the advisor and the reporter, on the model
-        /// it names or every model of its tier, its agent definition's below its own - each once, in the order first met:
-        /// what <c>validate-workflow</c> says the prices of. Resolved as the definition's check resolves them; nothing
-        /// where what an agent names resolves to none, and no agent definitions are read where the caller gave no files.
+        /// Every model an agent of the definition may run on - each reason step a run can start, the advisor and the
+        /// reporter, on the model it names or every model of its tier, its agent definition's below its own - each once, in
+        /// the order first met: what <c>validate-workflow</c> says the prices of. Resolved as the definition's check
+        /// resolves them; nothing where what an agent names resolves to none, and no agent definitions are read where the
+        /// caller gave no files.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyList<(DssHarness.Core.Configuration.AgentProviderConfig Provider, DssHarness.Core.Configuration.AgentModelConfig Model)> ModelsRunOn(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).Models();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).Models();
         }
 
         /// <summary>The model each create-agent step makes its agent for, by its path: the first model of the first reason
         /// step that works in it (<c>in</c>), as that step resolves it - its agent definition's tier or model below its
         /// own, where files are given to read them by - or - where no reason step works in it - the first model of the
-        /// configuration's default tier (part 04, "What a create-agent step hands the service"). A step whose model
+        /// configuration's default tier (part 04, "What a create-agent step hands the service"), or, where that gives none,
+        /// of the first reason step of its workflow that names the agent definition it is made with. A step whose model
         /// resolves to none is not among them; the definition's check refuses it.
         /// </summary>
         /// <param name="definition">A workflow's parsed definition.</param>
         /// <param name="providers">The configuration's providers and tiers, resolved.</param>
         /// <param name="files">The named files of the workflow's directory, by the path a definition names them with; null where the caller reads none.</param>
+        /// <param name="reading">
+        /// How the agent files of the workflow a file is read in are read (<see cref="DefinitionReading"/>), by that workflow -
+        /// the run's own where it is <see langword="null"/>; every file as a person edits it where none is given.
+        /// </param>
         public static IReadOnlyDictionary<string, string> AgentModels(
             WorkflowDefinition definition,
             DssHarness.Core.Agents.AgentProviders providers,
-            Func<string, string?, string?>? files = null)
+            Func<string, string?, string?>? files = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             ArgumentNullException.ThrowIfNull(definition);
             ArgumentNullException.ThrowIfNull(providers);
 
-            return new Check(definition, hasCommitTemplate: false, files, providers).AgentModels();
+            return new Check(definition, hasCommitTemplate: false, files, providers, reading: reading).AgentModels();
         }
 
     /// <summary>
@@ -251,7 +281,8 @@ public static class WorkflowValidator
     /// its agent (<see cref="DssHarness.Core.Agents.AgentNotStartedBecause.KeyMissing"/>). A step would read a provider's keys where
     /// one of its models is the provider's and the client that reaches it signs each request with the provider's key
     /// (<see cref="DssHarness.Core.Agents.AgentProviders.KeysRead"/>, the one place that says it); the advisor and the
-    /// reporter are asked the same. Every name the slot lacks is said, one beside a name it holds among them.
+    /// reporter are asked the same; a step of a used workflow whose gate its use closes never starts, and reads none. Every
+    /// name the slot lacks is said, one beside a name it holds among them.
     /// </summary>
     /// <param name="definition">A workflow's parsed definition.</param>
     /// <param name="providers">The configuration's providers and tiers, resolved.</param>
@@ -307,11 +338,15 @@ public static class WorkflowValidator
             DssHarness.Core.Agents.AgentProviders? providers = null,
             IReadOnlyList<string>? languages = null,
             Web.Search.WebSearchSources? search = null,
-            AgentSkills? skills = null)
+            AgentSkills? skills = null,
+            IFlowRunnerFacts? runners = null,
+            Func<string?, DefinitionReading>? reading = null)
         {
             _definition = definition;
             _hasCommitTemplate = hasCommitTemplate;
+            _runners = runners ?? EveryRunnerWrites.Facts;
             _files = files;
+            _reading = reading ?? (_ => DefinitionReading.Edited);
             _providers = providers;
             _languages = languages;
             _search = search;
@@ -701,6 +736,7 @@ public static class WorkflowValidator
                     case "run":
                     case "check-mutations":
                     case "graphify-codebase":
+                    case WorkflowStepTypes.ShardForm:
                         if (entry.Step.In is not null)
                         {
                             WorksIn(entry, entry.Step.In);
@@ -719,7 +755,7 @@ public static class WorkflowValidator
 
                             // A base written empty is refused as every empty template is; 'item' is the work item of the
                             // nearest forEach around the step, the forEach of a workflow that uses this one among them, as
-                            // the run's ledger attributes an item's commits (FlowInstanceId.ItemOf): a sweep no forEach
+                            // the run's ledger attributes an item's commits (FlowItems): a sweep no forEach
                             // holds has no item whose commit it could sweep.
                             if (string.Equals(entry.Step.Base?.Trim(), SweepStepRunner.ItemBase, StringComparison.Ordinal)
                                 && Nearest(entry, group => group.ForEach is not null) is null)
@@ -731,6 +767,15 @@ public static class WorkflowValidator
                         if (type.Type == "test")
                         {
                             TestRules(entry, where);
+                        }
+
+                        // Each is read where the step starts, as an expression the engine resolves: the leg and the count
+                        // a form is for, and the form an agent answered.
+                        if (type.Type == WorkflowStepTypes.ShardForm)
+                        {
+                            Expression(entry, entry.Step.Leg ?? string.Empty, ShardFormStepRunner.LegKey);
+                            Expression(entry, entry.Step.ShardsYielded ?? string.Empty, ShardSplit.ShardsKey);
+                            Expression(entry, entry.Step.Form ?? string.Empty, ShardFormStepRunner.FormKey);
                         }
 
                         break;
@@ -1864,12 +1909,68 @@ public static class WorkflowValidator
         /// <summary>
         /// What a test step's keys say of its filter: given as an expression, it is read as when is, with the same reads
         /// and refusals, and yields a list (V16-V19); its filterWhen is an expression that yields a boolean; and
-        /// filterWhen, affected and noTests each say what becomes of the filter, so a step that gives none takes none of
-        /// them - a key that loads is a key that is read.
+        /// filterWhen, affected and noTests each say what becomes of the units the step is given, so a step that gives no
+        /// filter and says no filterFrom other than named takes none of them - a key that loads is a key that is read. A
+        /// filterFrom written as a word is one of its words (<see cref="WorkflowStep.FilterFromWords"/>): changes and both
+        /// work in the tree of an agent a step of the flow writes (<see cref="WritesTheTreeOf"/>), in a flow that graphs a
+        /// codebase; items keeps nothing and gives no filter, for it runs what the run's work items kept. A filter that
+        /// reads <c>run.affectedTests</c>, which names units alone, is refused where a step may choose by its item's
+        /// changes, whose legs may run whole: such a leg would run fewer at that filter, and filterFrom items runs it whole.
         /// </summary>
         private void TestRules(Entry entry, string where)
         {
             var step = entry.Step;
+            var from = step.FilterFrom is { } written && WorkflowExpressions.TemplateReads(written).Count == 0 ? written : null;
+
+            if (from is not null && !WorkflowStep.FilterFromWords.Contains(from, StringComparer.Ordinal))
+            {
+                _problems.Add($"{where}: filterFrom must be {string.Join(", ", WorkflowStep.FilterFromWords.Take(WorkflowStep.FilterFromWords.Count - 1))} or {WorkflowStep.FilterFromWords[^1]}, found '{from}'");
+            }
+
+            if (from is WorkflowStep.FilterFromChanges or WorkflowStep.FilterFromBoth)
+            {
+                if (step.In is not { } named || Scope(entry, named) is not { Step.Type: "create-agent" } create)
+                {
+                    // A step that names no agent, or one that is no create-agent, is refused for that by its own rule.
+                    if (step.In is null)
+                    {
+                        _problems.Add($"{where} says filterFrom: {from} and gives no in: a step's own changes are a work item's, made in an agent's worktree");
+                    }
+                }
+                else if (!WritesTheTreeOf(create))
+                {
+                    _problems.Add($"{where} says filterFrom: {from} and its in names '{named}', whose agent no step of the flow writes: a step's own changes are a work item's, made in an agent's worktree");
+                }
+
+                if (!_entries.Any(other => other.Step.Type == "graphify-codebase"))
+                {
+                    _problems.Add($"{where} says filterFrom: {from} and the workflow graphs no codebase: what a work item's changes affect is found from the run's codebase graph; add a graphify-codebase step, as the shipped workflow has it");
+                }
+
+                if (from == WorkflowStep.FilterFromChanges && step.Filter is not null)
+                {
+                    _problems.Add($"{where} says filterFrom: changes and gives a filter: changes runs what the item's changes affect and never its filter; say filterFrom: both to run the two together");
+                }
+            }
+
+            if (from == WorkflowStep.FilterFromItems)
+            {
+                foreach (var (key, given) in new[] { ("filter", step.Filter is not null), ("affected", step.Affected is not null) })
+                {
+                    if (given)
+                    {
+                        _problems.Add($"{where} says filterFrom: items and gives {key}: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own");
+                    }
+                }
+            }
+
+            if (step.Filter?.Expression is { } reads
+                && FlowExpression.GrammarProblem(reads) is null
+                && FlowExpression.Parse(reads).Reads().Any(read => read.Names is ["run", WorkflowExpressions.AffectedTests, ..])
+                && _entries.FirstOrDefault(other => other.Step.Type == "test" && MayChooseByChanges(other.Step)) is { } choosing)
+            {
+                _problems.Add($"{where} reads run.{WorkflowExpressions.AffectedTests} in its filter, which names units alone, and step '{choosing.Path}' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole");
+            }
 
             if (step.Filter?.Expression is { } filter)
             {
@@ -1881,7 +1982,20 @@ public static class WorkflowValidator
                 Expression(entry, filterWhen, "filterWhen");
             }
 
-            if (step.Filter is null)
+            if (step.Shards is { } shards && !ShardDealer.Holds(shards))
+            {
+                _problems.Add($"{where}: {ShardSplit.ShardsKey} must be {ShardSplit.CountAllowed}, found {shards.ToString(System.Globalization.CultureInfo.InvariantCulture)}");
+            }
+
+            // Refused whatever it says: a key that loads is a key that is read.
+            if (step.IsolatedShards is not null)
+            {
+                _problems.Add(step.Shards is null
+                    ? $"{where} says {ShardSplit.IsolatedKey} and gives no {ShardSplit.ShardsKey}: it says how a step's shards share their leg's set-ups"
+                    : $"{where}: {ShardSplit.IsolatedKey} {ShardSplit.IsolatedUnsupported}");
+            }
+
+            if (step.Filter is null && (step.FilterFrom is null || from == WorkflowStep.FilterFromNamed))
             {
                 foreach (var (key, given) in new[] { ("filterWhen", step.FilterWhen), ("affected", step.Affected), ("noTests", step.NoTests) })
                 {
@@ -1892,6 +2006,21 @@ public static class WorkflowValidator
                 }
             }
         }
+
+        /// <summary>
+        /// Whether a step of the flow writes the tree of the agent <paramref name="create"/> makes: one that works in it or
+        /// acts on it (<c>in</c>, <c>of</c>) and holds write on its tree, by the one rule the engine gives a step write on a
+        /// tree by (<see cref="FlowClaims.Of"/>) - a reason step whatever its access, a fold, a run whose runner writes.
+        /// </summary>
+        /// <param name="create">A create-agent step.</param>
+        private bool WritesTheTreeOf(Entry create)
+            => _entries.Any(other => other.Step.AgentStep is { } named
+                && ReferenceEquals(Scope(other, named), create)
+                && FlowClaims.Of(other.Step, _runners).Any(claim => claim.Kind == FlowClaimKind.Write && string.Equals(claim.Tree, named, StringComparison.Ordinal)));
+
+        /// <summary>Whether <paramref name="step"/>, a test step, may choose its units by its work item's changes: it says changes or both, or a template that may fill to either.</summary>
+        private static bool MayChooseByChanges(WorkflowStep step)
+            => step.FiltersByChanges || (step.FilterFrom is { } written && WorkflowExpressions.TemplateReads(written).Count > 0);
 
         private void FoldRules(Entry entry)
         {
@@ -1908,7 +2037,40 @@ public static class WorkflowValidator
                 _problems.Add($"{where} names neither 'of' nor 'others'; it works on one agent, or on every live one but the agent 'others' names");
             }
 
-            foreach (var (key, named) in new[] { ("of", step.Of), ("others", step.Others) })
+            if (step.Of == WorkflowStep.OfSource)
+            {
+                // The recovery's source names no step: a refresh or a rebase of the recovery's own works on the agent of
+                // each step its visit sends the run back to, and no other step has a visit to read it from.
+                if (step.Type is not ("refresh" or "rebase"))
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a {step.Type} works on one agent a create-agent step made");
+                }
+                else if (!InOwnRecovery(entry))
+                {
+                    _problems.Add(InRecovery(entry)
+                        ? $"{where} names '{WorkflowStep.OfSource}' as its of, and the recovery whose source that is is beyond the workflow it is declared in: a step of a used workflow works on what its own recovery sends back"
+                        : $"{where} names '{WorkflowStep.OfSource}' as its of, and is no step of the recovery: '{WorkflowStep.OfSource}' is the agent of each step a visit of the recovery sends the run back to");
+                }
+
+                // Raised by each step a visit sends back, at that moment, as a triage is by an issue: nothing schedules it,
+                // so nothing it waits for, nothing that waits for it, and no when - every step sent back takes in.
+                if (step.DependsOn is [var first, ..])
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and also depends on '{first}'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else");
+                }
+
+                if (_entries.FirstOrDefault(other => other.Step.DependsOn.Any(name => ReferenceEquals(Sibling(other, name), entry))) is { } waiting)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of, and '{waiting.Path}' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it");
+                }
+
+                if (step.When is not null)
+                {
+                    _problems.Add($"{where} names '{WorkflowStep.OfSource}' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds");
+                }
+            }
+
+            foreach (var (key, named) in new[] { ("of", step.Of == WorkflowStep.OfSource ? null : step.Of), ("others", step.Others) })
             {
                 if (named is null)
                 {
@@ -3389,12 +3551,12 @@ public static class WorkflowValidator
                     var (root, definition) = WorksAs(entry);
                     AgentRules(providers, root.Tier, root.Model, entry.Step.Effort, entry.Step.EffortByModel, root.Client, definition, runBudget: true, $"workflow '{_definition.Name}' step '{entry.Path}'");
                 }
-                else if (entry.Step.Type == "create-agent" && WorkedInBy(entry) is null && DefaultTierProblem(providers) is { } problem)
+                else if (entry.Step.Type == "create-agent" && MadeFor(entry, providers) is null && DefaultTierProblem(providers) is { } problem)
                 {
-                    // A reason step that works in the agent says its model, and is checked as one; an agent no reason
-                    // step works in is made for the default tier's first model, which must then be there.
+                    // The reason step an agent is made for says its model, and is checked as one; an agent no reason step
+                    // says one for is made for the default tier's first, which must then be there.
                     _problems.Add(
-                        $"workflow '{_definition.Name}' step '{entry.Path}' makes an agent no reason step works in, which is made for the first model of the default tier, and "
+                        $"workflow '{_definition.Name}' step '{entry.Path}' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and "
                         + problem + (providers.DefaultTier is null ? "; name the tier there" : string.Empty));
                 }
             }
@@ -3456,7 +3618,9 @@ public static class WorkflowValidator
                 return _agents[key] = null;
             }
 
-            var (definition, problems) = AgentDefinitionParser.Parse(text, agent);
+            // A file an earlier release kept drops what this build retired, and the check says nothing of it: the session
+            // that goes on with the run says it (WorkflowCheck.Dropped).
+            var (definition, problems) = AgentDefinitionParser.Parse(text, agent, _reading(workflow));
 
             foreach (var problem in problems)
             {
@@ -3493,7 +3657,7 @@ public static class WorkflowValidator
 
             foreach (var entry in _entries.Where(entry => entry.Step.Type == "create-agent"))
             {
-                (string? Tier, string? Model) picked = WorkedInBy(entry) is { } reasonStep && WorksAs(reasonStep) is var (root, definition)
+                (string? Tier, string? Model) picked = MadeFor(entry, providers) is { } reasonStep && WorksAs(reasonStep) is var (root, definition)
                     ? DssHarness.Core.Agents.AgentResolution.Picked(root.Tier, root.Model, definition)
                     : (null, null);
 
@@ -3520,9 +3684,20 @@ public static class WorkflowValidator
             return models;
         }
 
-        /// <summary>The first reason step, in the order declared, that works in the agent the create-agent step <paramref name="create"/> makes; null where none does.</summary>
-        private Entry? WorkedInBy(Entry create)
-            => _entries.FirstOrDefault(entry => entry.Step.Type == "reason" && entry.Step.In is { } name && ReferenceEquals(Scope(entry, name), create));
+        /// <summary>
+        /// The reason step whose model the agent the create-agent step <paramref name="create"/> makes is made for: the first,
+        /// in the order declared, that works in it; where none does and the default tier gives no model, the first of its
+        /// workflow that names the definition it is made with, so a workflow that names a tier on each of its reason steps
+        /// asks nothing more of a configuration. Null where the default tier's model is the agent's, or none is.
+        /// </summary>
+        private Entry? MadeFor(Entry create, DssHarness.Core.Agents.AgentProviders providers)
+            => _entries.FirstOrDefault(entry => entry.Step.Type == "reason" && entry.Step.In is { } name && ReferenceEquals(Scope(entry, name), create))
+                ?? (DefaultTierProblem(providers) is null
+                    ? null
+                    : _entries.FirstOrDefault(entry => entry.Step.Type == "reason"
+                        && entry.Step.Agent is { } agent
+                        && string.Equals(agent, create.Step.Agent, StringComparison.Ordinal)
+                        && string.Equals(entry.Step.WorkflowOf, create.Step.WorkflowOf, StringComparison.Ordinal)));
 
         /// <summary>
         /// What a reason step works as, as its run resolves it: the step at the root of its chain of resumes
@@ -3549,6 +3724,15 @@ public static class WorkflowValidator
                     : null;
 
         /// <summary>
+        /// Each reason step a run of the definition can start, in the order declared: one of a used workflow whose gate its
+        /// use closes (<see cref="HeldOffByItsUse"/>) never starts, so it runs on no model and reads no key - what each
+        /// step runs at, the keys the steps would read and the models priced count it nowhere. Its own rules hold it still,
+        /// for the file is the same wherever a use opens the gate.
+        /// </summary>
+        private IEnumerable<Entry> ReasonStepsThatStart()
+            => _entries.Where(entry => entry.Step.Type == "reason" && !HeldOffByItsUse(entry));
+
+        /// <summary>
         /// One line for each agent of the definition that names a model, a tier or an effort: each model it may run on
         /// and the level it resolves to, so a person reads what every step will run at.
         /// </summary>
@@ -3561,7 +3745,7 @@ public static class WorkflowValidator
 
             var lines = new List<string>();
 
-            foreach (var entry in _entries.Where(entry => entry.Step.Type == "reason"))
+            foreach (var entry in ReasonStepsThatStart())
             {
                 var (root, definition) = WorksAs(entry);
                 AddLevels($"step '{entry.Path}'", root.Tier, root.Model, entry.Step.Effort, entry.Step.EffortByModel, definition, providers, lines);
@@ -3633,7 +3817,7 @@ public static class WorkflowValidator
                 Need(where, picked.Tier, picked.Model, client ?? definition?.Client);
             }
 
-            foreach (var entry in _entries.Where(entry => entry.Step.Type == "reason"))
+            foreach (var entry in ReasonStepsThatStart())
             {
                 var (root, definition) = WorksAs(entry);
                 NeedOf($"step '{entry.Path}'", root.Tier, root.Model, root.Client, definition);
@@ -3663,8 +3847,7 @@ public static class WorkflowValidator
                 return [];
             }
 
-            IEnumerable<(string? Tier, string? Model)> agents = _entries
-                .Where(entry => entry.Step.Type == "reason")
+            IEnumerable<(string? Tier, string? Model)> agents = ReasonStepsThatStart()
                 .Select(WorksAs)
                 .Select(agent => DssHarness.Core.Agents.AgentResolution.Picked(agent.Root.Tier, agent.Root.Model, agent.Definition))
                 .Concat(Advisors().Select(advisor => DssHarness.Core.Agents.AgentResolution.Picked(advisor.Advisor.Tier, advisor.Advisor.Model, DefinitionOf(advisor.Advisor.Agent, advisor.Workflow))))
@@ -3860,15 +4043,21 @@ public static class WorkflowValidator
         /// V46: <c>piece</c> is the part of a plan update one instance of the work-item group carries, so only a step of
         /// that group reads it; outside it, and in a workflow with no such group, no piece is there to read. A step of a
         /// used workflow whose gate this use closes (<see cref="HeldOffByItsUse"/>) never runs, so nothing it would read
-        /// is read; one whose gate the use opens runs, and is held to the rule as any step is.
+        /// is read, whether the workflow has a work-item group or not; one whose gate the use opens runs, and is held to
+        /// the rule as any step is.
         /// </summary>
         private void PieceRead(Entry entry, WorkflowExpressions.Read read, string what)
         {
+            if (HeldOffByItsUse(entry))
+            {
+                return;
+            }
+
             if (WorkItemGroup() is not { } group)
             {
                 _problems.Add($"'{what}' reads '{read.Whole}', whose 'piece' is the part of a plan update a work item carries, and the workflow has no work-item group: amend.whenAddScope names the step of a forEach group that builds one");
             }
-            else if (!group.Owns(entry) && !HeldOffByItsUse(entry))
+            else if (!group.Owns(entry))
             {
                 _problems.Add($"'{what}' reads '{read.Whole}', whose 'piece' is the part of a plan update a work item carries, and '{entry.Path}' is no step of the work-item group '{group.Path}'");
             }
@@ -4224,6 +4413,28 @@ public static class WorkflowValidator
 
         /// <summary>The text of a file the definition names, by the path it names it with; <see langword="null"/> where no files are given.</summary>
         private readonly Func<string, string?, string?>? _files;
+
+        /// <summary>How the agent files of a workflow are read, by the workflow: as a person edits them, or as an earlier release kept them.</summary>
+        private readonly Func<string?, DefinitionReading> _reading;
+
+        /// <summary>
+        /// What the configuration says of the runners the definition's <c>run</c> steps name, where the caller gave it; else
+        /// that every one writes the tree (<see cref="EveryRunnerWrites"/>).
+        /// </summary>
+        private readonly IFlowRunnerFacts _runners;
+
+        /// <summary>
+        /// The runner facts of a check that was given no configuration: every runner writes the tree, so the check never
+        /// refuses a step for a writer the configuration may give it.
+        /// </summary>
+        private sealed class EveryRunnerWrites : IFlowRunnerFacts
+        {
+            /// <summary>The one instance.</summary>
+            public static readonly EveryRunnerWrites Facts = new();
+
+            /// <inheritdoc/>
+            public bool WritesTree(string runner) => true;
+        }
 
         /// <summary>The configuration's providers and tiers, where the caller gave them: V38's config half is checked only under a configuration the caller chose.</summary>
         private readonly DssHarness.Core.Agents.AgentProviders? _providers;

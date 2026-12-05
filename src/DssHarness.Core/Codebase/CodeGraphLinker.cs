@@ -71,12 +71,13 @@ namespace DssHarness.Core.Codebase;
 /// </para>
 /// <para>
 /// <c>dispatches</c>, <c>declares</c>, <c>tests</c> and <c>partOf</c> are derived after, from the <c>implements</c> edges and
-/// the marks every extract may set, and so is the keys' join - the <c>uses</c> a configuration key gains from the literals
-/// and the values that name it. The extracts keep names and not targets, so linking again after a file changed binds a name it
-/// added to callers in files that did not change: each reference keeps what its finding read - the names it looked up,
-/// the scopes it climbed, the types whose bases it went through, the imports and paths it followed - and linking again
-/// (<see cref="Relink"/>) finds again only the references of the files that changed and those that read something a
-/// change altered, every other one keeping what it found.
+/// the marks every extract may set, and so are the keys' join - the <c>uses</c> a configuration key gains from the literals
+/// and the values that name it - and the files' join, the <c>reads</c> of the files code names and the <c>includes</c> of
+/// those a project takes in (<see cref="CodeFileJoin"/>). The extracts keep names and not targets, so linking again after
+/// a file changed binds a name it added to callers in files that did not change: each reference keeps what its finding
+/// read - the names it looked up, the scopes it climbed, the types whose bases it went through, the imports and paths it
+/// followed - and linking again (<see cref="Relink"/>) finds again only the references of the files that changed and
+/// those that read something a change altered, every other one keeping what it found.
 /// </para>
 /// </remarks>
 public static class CodeGraphLinker
@@ -86,7 +87,7 @@ public static class CodeGraphLinker
     /// revision that made it (<see cref="CodeGraphSymbolsFile.Linker"/>), so a graph linked by another one is linked again
     /// though no file changed, and no file is read again.
     /// </summary>
-    public const int Revision = 12;
+    public const int Revision = 14;
 
     /// <summary>
     /// Links <paramref name="files"/>, one tree's every file, into its symbols and edges. The keys of the configuration
@@ -108,7 +109,8 @@ public static class CodeGraphLinker
     /// object that link was given is unchanged, and only the references a change could have changed are found again -
     /// those of the files that changed, and those whose finding read something a change altered. What it gives is what
     /// <see cref="Link"/> gives for the same files; <see cref="CodeGraphLinked.References"/> counts what it found again.
-    /// The keys' join is made again whole, for it is derived and not found.
+    /// The keys' join and the files' join are made again whole, for they are derived and not found: what a path names
+    /// follows from every file the tree holds.
     /// </summary>
     /// <param name="previous">What an earlier link of the tree gave.</param>
     /// <param name="files">Every file the graph keeps now, each once.</param>
@@ -182,15 +184,111 @@ public static class CodeGraphLinker
         return found;
     }
 
+    /// <summary>
+    /// The declarations of <paramref name="nodes"/> that are tests by the macro they are written by
+    /// (<see cref="ExtractNode.TestByMacro"/>), by id, as <paramref name="edges"/> - a link's - say: each so marked that calls a
+    /// macro its own file marks a test - one whose text writes a framework's test - or a macro whose text calls one of those,
+    /// any number of macros up, wherever another file defines it, and the link found it through what the file includes; with
+    /// those macros, and each of them their text calls in turn, whose tests are their uses. The one owner of which
+    /// those are: the link's <c>tests</c> edges are made from them, and a view lists each as a test, each other so marked as
+    /// the code it is, and each of those macros as none (<see cref="CodebaseGraphQueries"/>).
+    /// </summary>
+    /// <param name="nodes">Every declaration the link holds, each as its extract says it.</param>
+    /// <param name="edges">The link's edges: its <c>calls</c> among them.</param>
+    internal static (HashSet<string> Tests, HashSet<string> Macros) TestsByMacro(IEnumerable<ExtractNode> nodes, IEnumerable<CodeEdge> edges)
+    {
+        var all = nodes.ToList();
+        var marked = all.Where(node => node.TestByMacro).Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        var tests = new HashSet<string>(StringComparer.Ordinal);
+        var used = new HashSet<string>(StringComparer.Ordinal);
+
+        if (marked.Count == 0)
+        {
+            return (tests, used);
+        }
+
+        // A macro whose text writes a framework's test, and each whose text calls one of those, any number of macros up -
+        // through what each file includes, wherever each is defined.
+        // A set of candidates a call names (CodeCandidateSet) stands between the call and each macro it may be: it is gone
+        // through as a macro would be, and is never one.
+        var defined = all.Where(node => node.SubKind == "macro").Select(node => node.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+        var calls = edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls).ToList();
+        var between = calls.Where(edge => (defined.Contains(edge.From) || CodeCandidateSet.IsId(edge.From)) && (defined.Contains(edge.To) || CodeCandidateSet.IsId(edge.To))).ToList();
+        var callers = between.ToLookup(edge => edge.To, edge => edge.From, StringComparer.Ordinal);
+        var macros = Walk.Visit(all.Where(node => node is { Test: true, SubKind: "macro" }).Select(node => node.Id.Whole()), id => id, id => callers[id], comparer: StringComparer.Ordinal)
+            .ToHashSet(StringComparer.Ordinal);
+
+        foreach (var edge in calls.Where(edge => marked.Contains(edge.From) && macros.Contains(edge.To)))
+        {
+            tests.Add(edge.From);
+            used.Add(edge.To);
+        }
+
+        // A macro a used one's text calls, of those, is what its uses are made of too.
+        var called = between.ToLookup(edge => edge.From, edge => edge.To, StringComparer.Ordinal);
+        used.UnionWith(Walk.Visit([.. used], id => id, id => called[id].Where(macros.Contains), comparer: StringComparer.Ordinal));
+        used.RemoveWhere(CodeCandidateSet.IsId);
+
+        return (tests, used);
+    }
+
     /// <summary>One declaration of one file, placed.</summary>
     /// <param name="Node">What its extract says of it.</param>
     /// <param name="File">The file that declares it.</param>
     /// <param name="ScopeKey">The scope it is declared in, by key.</param>
     /// <param name="FileOnly">Whether it is its file's alone: declared in a closed scope, or a type or scope whose own scope is closed.</param>
     /// <param name="SeenKey">The scope whose declarations alone see it, by key; <see langword="null"/> where it is kept to none.</param>
-    private sealed record Declaration(ExtractNode Node, CodeGraphFile File, ScopeKey? ScopeKey, bool FileOnly, ScopeKey? SeenKey)
+    /// <param name="Linked">Its id as the link writes it: the one text every edge from or to it names (<see cref="LinkedId"/>).</param>
+    private sealed record Declaration(ExtractNode Node, CodeGraphFile File, ScopeKey? ScopeKey, bool FileOnly, ScopeKey? SeenKey, LinkedId Linked)
     {
         public QualifiedName Id => Node.Id;
+
+        /// <summary>Its id's text: the very string each edge from or to it names.</summary>
+        public string Text => Linked.Text;
+    }
+
+    /// <summary>
+    /// A node's id as one link writes it: its text, one string for the id however many edges name it, and its rank among
+    /// the ids of the link's declarations in ordinal order - what a set of candidates is told apart by while it is made.
+    /// </summary>
+    /// <param name="text">The id's text.</param>
+    internal sealed class LinkedId(string text)
+    {
+        /// <summary>The id's text: the very string each edge from or to the node names.</summary>
+        public string Text { get; } = text;
+
+        /// <summary>Its rank among the ids of the link's declarations in ordinal order, from 0; -1 for any other node's.</summary>
+        public int Rank { get; set; } = -1;
+    }
+
+    /// <summary>A set of candidates as it is being made: its kind and the ranks of its members' ids, in order (<see cref="LinkedId.Rank"/>).</summary>
+    private sealed class MembersKey(string kind, int[] ranks) : IEquatable<MembersKey>
+    {
+        private readonly int _hash = Hashed(kind, ranks);
+
+        public string Kind { get; } = kind;
+
+        public int[] Ranks { get; } = ranks;
+
+        public bool Equals(MembersKey? other)
+            => other is not null && _hash == other._hash && string.Equals(Kind, other.Kind, StringComparison.Ordinal) && Ranks.AsSpan().SequenceEqual(other.Ranks);
+
+        public override bool Equals(object? obj) => Equals(obj as MembersKey);
+
+        public override int GetHashCode() => _hash;
+
+        private static int Hashed(string kind, int[] ranks)
+        {
+            var hash = new HashCode();
+            hash.Add(kind, StringComparer.Ordinal);
+
+            foreach (var rank in ranks)
+            {
+                hash.Add(rank);
+            }
+
+            return hash.ToHashCode();
+        }
     }
 
     /// <summary>
@@ -217,6 +315,49 @@ public static class CodeGraphLinker
     {
         /// <summary>Whether it gives its meaning to an address the file at <paramref name="path"/> imports.</summary>
         public bool Reaches(string path) => Under is not { } under || under.Length == 0 || path.StartsWith(under + "/", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// One place in the tree of every whole address (<c>Linking._addresses</c>): the segment it ends with, the place
+    /// above it, the places below it by their segments, and the whole roots whose address ends here. Each address is split
+    /// into the tree once, when the link is made, and two addresses are the same where they come to one place - so a place is
+    /// reached from another by one step a segment, never by a whole address made again.
+    /// </summary>
+    /// <param name="Name">Its segment: the scheme, the empty one after <c>//</c>, the host, then the path's names - the last empty where the address is a directory's.</param>
+    /// <param name="Parent">The place above it; <see langword="null"/> for the tree's root.</param>
+    private sealed class AddressNode(string Name, AddressNode? Parent)
+    {
+        /// <summary>How deep the host is: the scheme, the empty one, the host. A climb stops there, as <see cref="Uri"/> stops at the root of a path.</summary>
+        public const int Host = 3;
+
+        public string Name { get; } = Name;
+
+        public AddressNode? Parent { get; } = Parent;
+
+        /// <summary>How many segments it is from the tree's root.</summary>
+        public int Depth { get; } = Parent is { } parent ? parent.Depth + 1 : 0;
+
+        private Dictionary<string, AddressNode>? _below;
+
+        /// <summary>The whole roots whose address ends here, in their order (<see cref="AddressRoot.Order"/>).</summary>
+        public List<AddressRoot>? Whole { get; private set; }
+
+        /// <summary>The place the segment <paramref name="name"/> below this goes to, made where it is not yet.</summary>
+        /// <param name="name">The segment.</param>
+        public AddressNode Of(string name)
+        {
+            _below ??= new(StringComparer.Ordinal);
+
+            return _below.TryGetValue(name, out var below) ? below : _below[name] = new(name, this);
+        }
+
+        /// <summary>The place the segment <paramref name="name"/> below this goes to, where it has one.</summary>
+        /// <param name="name">The segment.</param>
+        public AddressNode? Down(string name) => _below?.GetValueOrDefault(name);
+
+        /// <summary>Holds the whole root <paramref name="root"/>, whose address ends here, after every one held before it.</summary>
+        /// <param name="root">The root.</param>
+        public void Holds(AddressRoot root) => (Whole ??= []).Add(root);
     }
 
     /// <summary>What a finding may read, each kind of key in a table of its own.</summary>
@@ -306,7 +447,11 @@ public static class CodeGraphLinker
     /// nothing, or why it left candidates, where the linker knows; <see langword="null"/> where it gives none.
     /// </param>
     /// <param name="Reads">Every key its finding read.</param>
-    internal sealed record Finding(IReadOnlyList<CodeEdge> Edges, bool External, string? Sign, KeptReads Reads);
+    internal sealed record Finding(IReadOnlyList<CodeEdge> Edges, bool External, string? Sign, KeptReads Reads)
+    {
+        /// <summary>The sets of candidates its edges name (<see cref="CodeCandidateSet"/>): one for each kind it left several of.</summary>
+        public IReadOnlyList<CodeCandidateSet> Sets { get; init; } = [];
+    }
 
     /// <summary>
     /// What a finding read, kept so that a part many findings read is kept once: the keys read directly, as
@@ -493,14 +638,22 @@ public static class CodeGraphLinker
     /// <summary>What a link keeps for the next to be made from it: the files it was given, what each reference found, and each type's bases after each round.</summary>
     internal sealed class LinkMemory
     {
-        internal LinkMemory(LinkKeys keys, IReadOnlyDictionary<string, CodeGraphFile> files, IReadOnlyDictionary<string, FileFound> found, IReadOnlyList<Dictionary<QualifiedName, List<string[]>>> rounds, IReadOnlyDictionary<string, FolderRead> folders)
+        internal LinkMemory(LinkKeys keys, IReadOnlyDictionary<string, CodeGraphFile> files, IReadOnlyDictionary<string, FileFound> found, IReadOnlyList<Dictionary<QualifiedName, List<string[]>>> rounds, IReadOnlyDictionary<string, FolderRead> folders, IReadOnlyDictionary<string, LinkedId> ids, IReadOnlyDictionary<string, CodeCandidateSet> candidates)
         {
             Keys = keys;
             Files = files;
             Found = found;
             Rounds = rounds;
             Folders = folders;
+            Ids = ids;
+            Candidates = candidates;
         }
+
+        /// <summary>Each node's id as the link wrote it, by its text: a link made from it names an id it held by the very same string, so what it keeps of this one's findings shares their ids.</summary>
+        internal IReadOnlyDictionary<string, LinkedId> Ids { get; }
+
+        /// <summary>Each set of candidates the link held, by id: a link made from it that makes one of them again holds this one, which what it keeps of this link's findings names.</summary>
+        internal IReadOnlyDictionary<string, CodeCandidateSet> Candidates { get; }
 
         internal LinkKeys Keys { get; }
 
@@ -522,6 +675,46 @@ public static class CodeGraphLinker
     /// <param name="Read">The file as the link reads it: its extract's names of its directory's scope in that one, its ids kept.</param>
     internal sealed record FolderRead(CodeGraphFile Given, string Scope, CodeGraphFile Read);
 
+    /// <summary>A directory of the tree: the directories it holds and its files, each by its name, a file with its path.</summary>
+    private sealed class TreeFolder
+    {
+        public Dictionary<string, TreeFolder> Folders { get; } = new(StringComparer.Ordinal);
+
+        public Dictionary<string, string> Files { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>Holds the file at <paramref name="path"/>, from the tree's root, below this, its directories made where they are not yet.</summary>
+        public void Add(string path)
+        {
+            var names = path.Split('/');
+            var folder = this;
+
+            foreach (var name in names.AsSpan(0, names.Length - 1))
+            {
+                folder = folder.Folders.TryGetValue(name, out var next) ? next : folder.Folders[name] = new TreeFolder();
+            }
+
+            folder.Files[names[^1]] = path;
+        }
+
+        /// <summary>The path of the file <paramref name="parts"/> - a path's names, the last a file's - name from this; <see langword="null"/> where it holds none.</summary>
+        public string? Find(string[] parts)
+        {
+            var folder = this;
+
+            foreach (var name in parts.AsSpan(0, parts.Length - 1))
+            {
+                if (!folder.Folders.TryGetValue(name, out var next))
+                {
+                    return null;
+                }
+
+                folder = next;
+            }
+
+            return folder.Files.TryGetValue(parts[^1], out var path) ? path : null;
+        }
+    }
+
     private sealed class Linking
     {
         private readonly IReadOnlyList<CodeGraphFile> _files;
@@ -529,6 +722,12 @@ public static class CodeGraphLinker
         /// <summary>Each file read in the scope a directory above it names, by its path (<see cref="Folded"/>).</summary>
         private readonly Dictionary<string, FolderRead> _folders = new(StringComparer.Ordinal);
         private readonly HashSet<string> _paths;
+
+        /// <summary>The tree's directories from its root, each with those it holds and its files, by their names: where a name looked for in a directory and in those above it is found by one walk down to it.</summary>
+        private readonly TreeFolder _tree = new();
+
+        /// <summary>Each folder a file's imports name a file under (<see cref="ExtractImport.Under"/>), by the file and the folder's names beside it: its place in <see cref="_tree"/>, found once.</summary>
+        private readonly Dictionary<(string Path, string Under), TreeFolder?> _foldersUnder = [];
 
         /// <summary>The directories a file of the tree says are a unit of their language's layout (<see cref="FileExtract.FolderUnit"/>): what an import of a layout's place in one is passed over by (<see cref="IsUnit"/>).</summary>
         private readonly HashSet<string> _units = new(StringComparer.Ordinal);
@@ -544,6 +743,21 @@ public static class CodeGraphLinker
 
         /// <summary>Each file's node's id by its path, made once a file: every edge from or to a file names that one text.</summary>
         private readonly Dictionary<string, string> _fileIds = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Each node's id as the link writes it, by its text (<see cref="Linked(string)"/>): one string an id, which every edge
+        /// from or to the node names, so an edge costs a reference an end and never the id's text again.
+        /// </summary>
+        private readonly Dictionary<string, LinkedId> _ids = new(StringComparer.Ordinal);
+
+        /// <summary>Each set of candidates made, by its kind and its members (<see cref="SetOf"/>): made once a link, however many findings leave the same.</summary>
+        private readonly Dictionary<MembersKey, CodeCandidateSet> _setsMade = [];
+
+        /// <summary>Each set of candidates the link holds, by id: those its edges name, each one's edges to its members made once (<see cref="Hold"/>).</summary>
+        private readonly Dictionary<string, CodeCandidateSet> _candidates = new(StringComparer.Ordinal);
+
+        /// <summary>The set of <c>tests</c> of each set of <c>calls</c> a test makes, by the latter's id.</summary>
+        private readonly Dictionary<string, CodeCandidateSet> _testsOf = new(StringComparer.Ordinal);
 
         /// <summary>The naming policies a key's last segment is joined to a member's name by, in the order declared.</summary>
         private readonly IReadOnlyList<string> _keyNaming;
@@ -588,6 +802,27 @@ public static class CodeGraphLinker
 
         /// <summary>The roots that are prefixes, in their order.</summary>
         private readonly List<AddressRoot> _prefixRoots = [];
+
+        /// <summary>
+        /// Every whole root's address as a tree of its segments (<see cref="AddressNode"/>), each address split into it once. A
+        /// reference read from a file's own address (<see cref="CodeImportForms.RelativeAddress"/>) is walked from that
+        /// address's place by its own segments alone - one place up per <c>..</c>, one down per name - so no whole address is
+        /// made for a reference, and the file's address is not walked again however many it reads (<see cref="FromOwn"/>).
+        /// </summary>
+        private readonly AddressNode _addresses = new(string.Empty, null);
+
+        /// <summary>Each whole root's place in <see cref="_addresses"/>.</summary>
+        private readonly Dictionary<AddressRoot, AddressNode> _places = [];
+
+        /// <summary>The whole roots by the file whose own address each is, in their order: what a reference of that file is read from.</summary>
+        private readonly Dictionary<string, List<AddressRoot>> _ownRoots = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// The prefix roots whose prefix could begin an address read from a web one - one that begins with <c>http</c>, as a
+        /// project file's path mapping alone might say. Where there are any, every such reference is read by <see cref="Uri"/>
+        /// from the whole address (<see cref="Whole(AddressRoot, string, string)"/>), today's way, that the prefix roots may be tried.
+        /// </summary>
+        private readonly List<AddressRoot> _webPrefixRoots = [];
 
         /// <summary>Each file's declarations at its top - in no node and no scope - by name: what a file imported by path makes visible of its own.</summary>
         private readonly Dictionary<CodeGraphFile, Dictionary<string, List<Declaration>>> _topByFile = new(ReferenceEqualityComparer.Instance);
@@ -770,7 +1005,8 @@ public static class CodeGraphLinker
                 }
 
                 _byPath[file.Path] = file;
-                _fileIds[file.Path] = CodeGraphIds.FileId(file.Path);
+                _fileIds[file.Path] = Linked(CodeGraphIds.FileId(file.Path)).Text;
+                _tree.Add(file.Path);
                 Add(_byFileName, CodeGraphIds.FileName(file.Path), file.Path);
 
                 if (file.Extract is not { } extract)
@@ -815,7 +1051,7 @@ public static class CodeGraphLinker
                 // The file that says its directory is a unit of its language's layout: the files in it look a bare name up from above it.
                 if (extract.FolderUnit)
                 {
-                    _units.Add(DirectoryOf(file.Path));
+                    _units.Add(CodeGraphIds.DirectoryOf(file.Path));
                 }
 
                 // A root a project file declares that climbs out of the tree stands for nothing in it.
@@ -831,7 +1067,7 @@ public static class CodeGraphLinker
                 {
                     _mostExports = Math.Max(_mostExports, node.Exports?.Count ?? 0);
                     var (scopeKey, fileOnly, seenKey, local) = Placed(file, node, closed, bodies);
-                    var declaration = new Declaration(node, file, scopeKey, fileOnly, seenKey);
+                    var declaration = new Declaration(node, file, scopeKey, fileOnly, seenKey, Linked(node.Id.Whole()));
                     _declarations.Add(declaration);
                     Add(_byId, node.Id, declaration);
                     owners.TryAdd(node.Id, declaration);
@@ -921,10 +1157,27 @@ public static class CodeGraphLinker
                 if (root.Whole)
                 {
                     Add(_wholeRoots, root.Prefix, root);
+                    Add(_ownRoots, root.Directory, root);
+
+                    // Its address into the tree, once: the place every reference read from it is walked from.
+                    var at = _addresses;
+
+                    foreach (var segment in root.Prefix.Split('/'))
+                    {
+                        at = at.Of(segment);
+                    }
+
+                    _places[root] = at;
+                    at.Holds(root);
                 }
                 else
                 {
                     _prefixRoots.Add(root);
+
+                    if (BeginsWeb(root.Prefix))
+                    {
+                        _webPrefixRoots.Add(root);
+                    }
                 }
             }
 
@@ -942,7 +1195,102 @@ public static class CodeGraphLinker
                     }
                 }
             }
+
+            // Each declaration's id ranked once, in ordinal order: a set of candidates is told apart by its members' ranks.
+            var rank = 0;
+
+            foreach (var id in _ids.Values.OrderBy(id => id.Text, StringComparer.Ordinal))
+            {
+                id.Rank = rank++;
+            }
         }
+
+        /// <summary>
+        /// The id <paramref name="text"/> as the link writes it: the one made for it before, else the very string the link this
+        /// is made from wrote it by, else <paramref name="text"/> - so each id is one string, shared by every edge that names it
+        /// and by what this link keeps of the one before.
+        /// </summary>
+        private LinkedId Linked(string text)
+        {
+            if (_ids.TryGetValue(text, out var known))
+            {
+                return known;
+            }
+
+            var written = _previous is { } previous && previous.Ids.TryGetValue(text, out var before) ? before.Text : text;
+            return _ids[written] = new LinkedId(written);
+        }
+
+        /// <summary>The id <paramref name="name"/> names, as the link writes it (<see cref="Linked(string)"/>).</summary>
+        private string IdOf(QualifiedName name) => Linked(name.Whole()).Text;
+
+        /// <summary>
+        /// The set of candidates of <paramref name="kind"/> whose members are <paramref name="found"/> - each id once - made
+        /// once a link, from the ranks of its members' ids; <see langword="null"/> where they are fewer than two ids, which are
+        /// no set.
+        /// </summary>
+        private CodeCandidateSet? SetOf(string kind, IEnumerable<Declaration> found)
+        {
+            LinkedId[] members = [.. found.Select(declaration => declaration.Linked).Distinct().OrderBy(id => id.Rank)];
+
+            if (members.Length < 2)
+            {
+                return null;
+            }
+
+            var key = new MembersKey(kind, [.. members.Select(id => id.Rank)]);
+
+            if (_setsMade.TryGetValue(key, out var made))
+            {
+                return made;
+            }
+
+            return _setsMade[key] = Known(new CodeCandidateSet(kind, [.. members.Select(id => id.Text)]));
+        }
+
+        /// <summary>
+        /// <paramref name="set"/> as the link holds it: the one of its id the link holds, else the one the link it is made from
+        /// held, else <paramref name="set"/> - one set, and one string of its id, whether a finding that names it is kept or
+        /// made again.
+        /// </summary>
+        private CodeCandidateSet Known(CodeCandidateSet set)
+            => _candidates.GetValueOrDefault(set.Id) ?? _previous?.Candidates.GetValueOrDefault(set.Id) ?? set;
+
+        /// <summary>
+        /// Holds <paramref name="set"/> among the link's sets of candidates, and makes its edge to each member - of the set's
+        /// kind, <c>exact</c>, for each is one of them, at line 0, for a set is in no file - once, however many edges name it.
+        /// </summary>
+        private void Hold(CodeCandidateSet set)
+        {
+            if (!_candidates.TryAdd(set.Id, set))
+            {
+                return;
+            }
+
+            foreach (var member in set.Members)
+            {
+                _edges.Add(new CodeEdge(set.Id, member, set.Kind, 0, CodeConfidences.Exact));
+            }
+        }
+
+        /// <summary>The set of <c>tests</c> whose members are those of <paramref name="calls"/>, a set of <c>calls</c> a test makes: made and held once.</summary>
+        private CodeCandidateSet TestsOf(CodeCandidateSet calls)
+        {
+            if (!_testsOf.TryGetValue(calls.Id, out var tests))
+            {
+                _testsOf[calls.Id] = tests = Known(new CodeCandidateSet(CodeEdgeKinds.Tests, calls.Members));
+            }
+
+            Hold(tests);
+            return tests;
+        }
+
+        /// <summary>
+        /// <paramref name="edge"/>, or - where it names a set of candidates the link holds - an edge like it to each member of
+        /// the set: what an edge stands for where each declaration it may be is asked of.
+        /// </summary>
+        private IEnumerable<CodeEdge> Members(CodeEdge edge)
+            => _candidates.TryGetValue(edge.To, out var set) ? set.Members.Select(member => edge with { To = member }) : [edge];
 
         /// <summary>
         /// <paramref name="files"/> as the link reads them: each whose extract says the scope its directory's path gave what it
@@ -1081,20 +1429,47 @@ public static class CodeGraphLinker
             Parts();
             Keys();
 
-            // Every edge once: one found more than one way is as sure as its surest finding.
-            var edges = _edges.GroupBy(edge => (edge.From, edge.To, edge.Kind, edge.Line))
-                .Select(alike => alike.First() with { Confidence = alike.Select(edge => edge.Confidence).Aggregate(CodeConfidences.Surer) })
-                .ToList();
-            var symbols = _files.Select(file => new CodeGraphSymbol(FileIdOf(file.Path), CodeNodeKinds.File, [file.Path]))
-                .Concat(_byId.Select(pair => new CodeGraphSymbol(pair.Key.Whole(), pair.Value[0].Node.Kind, [.. pair.Value.Select(declaration => declaration.File.Path).Distinct(StringComparer.Ordinal)])))
+            var join = CodeFileJoin.Join(_files);
+            var joined = join.Joined;
+
+            // The join's edges name each node by the link's one string of its id, as every other edge does.
+            _edges.AddRange(joined.Edges.Select(edge => edge with { From = Linked(edge.From).Text, To = Linked(edge.To).Text }));
+
+            // Every edge once: one found more than one way is as sure as its surest finding - the first kept as it is, and
+            // put aside for a later one only where that one is surer, so no edge is made again.
+            var at = new Dictionary<(string From, string To, string Kind, int Line), int>(_edges.Count);
+            var edges = new List<CodeEdge>(_edges.Count);
+
+            foreach (var edge in _edges)
+            {
+                if (!at.TryAdd((edge.From, edge.To, edge.Kind, edge.Line), edges.Count))
+                {
+                    var had = at[(edge.From, edge.To, edge.Kind, edge.Line)];
+
+                    if (CodeConfidences.Surer(edges[had].Confidence, edge.Confidence) != edges[had].Confidence)
+                    {
+                        edges[had] = edge;
+                    }
+
+                    continue;
+                }
+
+                edges.Add(edge);
+            }
+
+            var symbols = _files.Select(file => new CodeGraphSymbol(FileIdOf(file.Path), CodeNodeKinds.File, [file.Path]) { Names = joined.Names.GetValueOrDefault(file.Path) })
+                .Concat(joined.Sets.Select(set => new CodeGraphSymbol(Linked(set.Key).Text, CodeNodeKinds.Files, []) { Set = set.Value }))
+                .Concat(_candidates.Values.Select(set => new CodeGraphSymbol(set.Id, CodeNodeKinds.Candidates, [])))
+                .Concat(_byId.Select(pair => new CodeGraphSymbol(pair.Value[0].Text, pair.Value[0].Node.Kind, [.. pair.Value.Select(declaration => declaration.File.Path).Distinct(StringComparer.Ordinal)])))
                 .ToList();
 
             return new CodeGraphLinked(symbols, edges, _external, _resolved.Count)
             {
                 Signs = _signs.ToDictionary(signs => signs.Key, IReadOnlyList<string> (signs) => [.. signs.Value], StringComparer.Ordinal),
-                Memory = new LinkMemory(_keys, _byPath, _found.ToDictionary(found => found.Key.Path, found => found.Value, StringComparer.Ordinal), rounds, _folders),
+                Memory = new LinkMemory(_keys, _byPath, _found.ToDictionary(found => found.Key.Path, found => found.Value, StringComparer.Ordinal), rounds, _folders, _ids, _candidates),
                 ChainLinks = _chainLinks,
                 ExposedFiles = _exposedFiles,
+                Join = join,
             };
         }
 
@@ -1235,7 +1610,7 @@ public static class CodeGraphLinker
                 return;
             }
 
-            var found = finding.Edges.Select(edge => edge.To).ToArray();
+            var found = finding.Edges.SelectMany(edge => finding.Sets.FirstOrDefault(set => string.Equals(set.Id, edge.To, StringComparison.Ordinal))?.Members ?? [edge.To]).ToArray();
 
             if (!bases.TryGetValue(from.Id, out var ranks))
             {
@@ -1258,6 +1633,11 @@ public static class CodeGraphLinker
         /// <summary>Takes what one reference found: its edges and its counts.</summary>
         private void Take(Declaration from, Finding finding, ExtractReference reference)
         {
+            foreach (var set in finding.Sets)
+            {
+                Hold(set);
+            }
+
             _edges.AddRange(finding.Edges);
 
             // A use that names nothing the repository declares is the common case - a member of a type the repository
@@ -1273,12 +1653,12 @@ public static class CodeGraphLinker
             // external callee: nothing it depends on is missing.
             if (finding.External && !reference.Probe)
             {
-                Count(_external, from.Id.Whole());
+                Count(_external, from.Text);
             }
 
             if (finding.Sign is { } sign)
             {
-                Signed(from.Id.Whole(), sign);
+                Signed(from.Text, sign);
             }
         }
 
@@ -1310,7 +1690,7 @@ public static class CodeGraphLinker
         {
             foreach (var declaration in _declarations)
             {
-                _edges.Add(new CodeEdge((declaration.Node.Parent ?? QualifiedName.Of(FileIdOf(declaration.File.Path))).Whole(), declaration.Id.Whole(), CodeEdgeKinds.Contains, declaration.Node.Start, CodeConfidences.Exact));
+                _edges.Add(new CodeEdge(declaration.Node.Parent is { } parent ? IdOf(parent) : FileIdOf(declaration.File.Path), declaration.Text, CodeEdgeKinds.Contains, declaration.Node.Start, CodeConfidences.Exact));
             }
         }
 
@@ -1329,7 +1709,8 @@ public static class CodeGraphLinker
                     return new Finding([], External: false, null, _reads.Kept());
                 }
 
-                var (all, confidence, doubt) = Found(LookedFrom(from, reference), reference, new ReferenceAt(file, at));
+                var foundAll = Found(LookedFrom(from, reference), reference, new ReferenceAt(file, at));
+                var (all, confidence, doubt) = foundAll;
                 var found = Bodied(all);
 
                 if (found.Count == 0)
@@ -1337,18 +1718,35 @@ public static class CodeGraphLinker
                     return new Finding([], External: true, SignOf(from, reference, file, found, doubt), _reads.Kept());
                 }
 
-                var sure = found.Count == 1 ? confidence : CodeConfidences.Candidates;
+                // Several found are candidates for one another, whichever was meant - save where every one of them is (<see cref="Finds.Every"/>).
+                var sure = found.Count == 1 || foundAll.Every ? confidence : CodeConfidences.Candidates;
 
-                return new Finding(
-                    [.. found.Select(target => new CodeEdge(
-                        from.Id.Whole(),
-                        target.Id.Whole(),
-                        reference.Kind == CodeEdgeKinds.Calls && target.Node.Kind == CodeNodeKinds.Type ? CodeEdgeKinds.Instantiates : reference.Kind,
-                        reference.Line,
-                        sure))],
-                    External: false,
-                    sure == CodeConfidences.Candidates ? SignOf(from, reference, file, found, doubt) : null,
-                    _reads.Kept());
+                string KindOf(Declaration target) => reference.Kind == CodeEdgeKinds.Calls && target.Node.Kind == CodeNodeKinds.Type ? CodeEdgeKinds.Instantiates : reference.Kind;
+
+                if (sure != CodeConfidences.Candidates)
+                {
+                    return new Finding([.. found.Select(target => new CodeEdge(from.Text, target.Text, KindOf(target), reference.Line, sure))], External: false, null, _reads.Kept());
+                }
+
+                // The candidates of each kind are one set, the reference one edge to it - where they are two ids or more -
+                // so a name many declarations share is one node, and each reference of it one edge (<see cref="CodeCandidateSet"/>).
+                var edges = new List<CodeEdge>();
+                var sets = new List<CodeCandidateSet>();
+
+                foreach (var alike in found.GroupBy(KindOf, StringComparer.Ordinal))
+                {
+                    if (SetOf(alike.Key, alike) is { } set)
+                    {
+                        sets.Add(set);
+                        edges.Add(new CodeEdge(from.Text, set.Id, alike.Key, reference.Line, sure));
+                    }
+                    else
+                    {
+                        edges.AddRange(alike.Select(target => new CodeEdge(from.Text, target.Text, alike.Key, reference.Line, sure)));
+                    }
+                }
+
+                return new Finding(edges, External: false, SignOf(from, reference, file, found, doubt), _reads.Kept()) { Sets = sets };
             }
             finally
             {
@@ -1473,7 +1871,7 @@ public static class CodeGraphLinker
             // a call of their own. A chain written as links is two names or more, and so no import's prefix.
             if (reference.Qualifier is { Kind: CodeQualifierKinds.Value } value)
             {
-                if (value.Name is not null || value.Link is not null)
+                if (value.WritesNames)
                 {
                     if (ValuesOf(from, value, place) is { Values: { } values } chain)
                     {
@@ -1629,8 +2027,14 @@ public static class CodeGraphLinker
             Touch(Read.Suffixes, everywhere ? string.Empty : file.Path);
             var found = new List<Declaration>();
 
+            // The places in the name each node stands for a prefix at are found once for all the candidates (<see cref="Writes"/>),
+            // from what each is written onto up: a suffix written onto a chain is read once at each of its links, not once
+            // from each candidate above it.
+            var ends = new Dictionary<(QualifiedName Id, int Form), HashSet<int>?>();
+
             foreach (var length in everywhere ? _suffixes : _suffixesByFile.GetValueOrDefault(file) ?? [])
             {
+                Work.Step();
                 // What a suffix is written onto writes a character of the name at least.
                 if (length >= name.Length)
                 {
@@ -1644,7 +2048,8 @@ public static class CodeGraphLinker
 
                 foreach (var candidate in named.Where(candidate => candidate.Node.SuffixOf is not null))
                 {
-                    if (exported ? Enumerable.Range(0, _mostExports).Any(form => Writes(candidate, name, form)) : Writes(candidate, name, form: -1))
+                    Work.Step();
+                    if (exported ? Enumerable.Range(0, _mostExports).Any(form => Writes(candidate, name, form, ends)) : Writes(candidate, name, -1, ends))
                     {
                         found.Add(candidate);
                     }
@@ -1659,60 +2064,114 @@ public static class CodeGraphLinker
         /// (<see cref="ExtractNode.SuffixOf"/>), stands for <paramref name="name"/>: by their names, where
         /// <paramref name="form"/> is below 0 - its suffix past its <c>&amp;</c> the end of the name, and the rest one of
         /// the nodes it is written onto stands for in turn, a name of its own or one written onto others' again - or else by
-        /// the <paramref name="form"/>-th name each is exported by, the last standing for those past it. Walked with a stack,
-        /// each node at each place in the name once, so a node many others are written onto is matched once there however
-        /// many reach it.
+        /// the <paramref name="form"/>-th name each is exported by, the last standing for those past it.
+        /// <see cref="Ends"/> tells.
         /// </summary>
-        private bool Writes(Declaration written, string name, int form)
+        private bool Writes(Declaration written, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
+            => Ends(written, name, form, ends).Contains(name.Length);
+
+        /// <summary>No length: what a node that stands for none of the name does, read by many and added to by none.</summary>
+        private static readonly HashSet<int> NoEnds = [];
+
+        /// <summary>The one length <paramref name="length"/>: what a node standing for a whole prefix of the name does.</summary>
+        private static HashSet<int> End(int length) => [length];
+
+        /// <summary>
+        /// The lengths of the prefixes of <paramref name="name"/> that <paramref name="node"/> stands for, each once: by
+        /// its name - or the <paramref name="form"/>-th name it is exported by, the last standing for those past it
+        /// (<paramref name="form"/> below 0 its own) - where that is the whole prefix; and, where it stands for a suffix
+        /// written onto others' names, by each prefix one of the nodes it is written onto stands for, followed by its
+        /// suffix. Found from what each is written onto up, each node once for every candidate asked of the same name
+        /// (<paramref name="ends"/> keeps them, and that one is being found, which a chain that comes back to itself does):
+        /// a suffix written onto a chain is read once at each of its links, and a node many candidates reach is read once,
+        /// however many reach it - each prefix read a step. Walked with a stack, never a call a link.
+        /// </summary>
+        private HashSet<int> Ends(Declaration node, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
         {
-            var walked = new HashSet<(QualifiedName Id, int End)>();
-            var pending = new Stack<(Declaration Node, int End)>();
-            pending.Push((written, name.Length));
-            walked.Add((written.Id, name.Length));
+            var pending = new Stack<(Declaration Node, bool Below)>();
+            pending.Push((node, false));
 
             while (pending.TryPop(out var at))
             {
-                var node = at.Node.Node;
-                var own = form < 0 ? node.Name : node.Exports is { Count: > 0 } exports ? exports[Math.Min(form, exports.Count - 1)] : null;
+                Work.Step();
+                var key = (at.Node.Id, form);
 
-                if (own is null)
+                if (at.Below)
                 {
+                    ends[key] = Stood(at.Node, name, form, ends);
                     continue;
                 }
 
-                if (node.SuffixOf is not { } onto)
+                if (ends.ContainsKey(key))
                 {
-                    if (own.Length == at.End && name.AsSpan(0, at.End).SequenceEqual(own))
-                    {
-                        return true;
-                    }
-
+                    // Found, or being found: read once, however many candidates reach it.
                     continue;
                 }
 
-                var suffix = own.AsSpan(1);
-
-                if (suffix.Length >= at.End || !name.AsSpan(0, at.End).EndsWith(suffix))
+                if (Own(at.Node.Node, form) is null || at.Node.Node.SuffixOf is not { } onto)
                 {
+                    ends[key] = Stood(at.Node, name, form, ends);
                     continue;
                 }
 
-                var rest = at.End - suffix.Length;
+                // Being found: what it is written onto is found first, a node asked for twice found once.
+                ends[key] = null;
+                pending.Push((at.Node, true));
 
                 foreach (var id in onto)
                 {
                     foreach (var under in PartsOf(id).Where(under => ReferenceEquals(under.File, at.Node.File)))
                     {
-                        if (walked.Add((under.Id, rest)))
+                        pending.Push((under, false));
+                    }
+                }
+            }
+
+            return ends[(node.Id, form)] ?? NoEnds;
+        }
+
+        /// <summary>
+        /// What <paramref name="at"/> stands for, once every node it is written onto stands for its prefixes (<paramref name="ends"/>):
+        /// the prefix equal to its name, where it stands for a name of its own; else each prefix of a node it is written
+        /// onto that, followed by its suffix past its <c>&amp;</c>, is one of the name's - each read a step, kept once.
+        /// </summary>
+        private HashSet<int> Stood(Declaration at, string name, int form, Dictionary<(QualifiedName Id, int Form), HashSet<int>?> ends)
+        {
+            if (Own(at.Node, form) is not { } own)
+            {
+                return NoEnds;
+            }
+
+            if (at.Node.SuffixOf is not { } onto)
+            {
+                return own.Length <= name.Length && name.AsSpan(0, own.Length).SequenceEqual(own) ? End(own.Length) : NoEnds;
+            }
+
+            var suffix = own.AsSpan(1);
+            var told = new HashSet<int>();
+            foreach (var id in onto)
+            {
+                foreach (var under in PartsOf(id).Where(under => ReferenceEquals(under.File, at.File)))
+                {
+                    foreach (var before in ends.GetValueOrDefault((under.Id, form)) ?? NoEnds)
+                    {
+                        Work.Step();
+                        var past = before + suffix.Length;
+
+                        if (before > 0 && past <= name.Length && name.AsSpan(0, past).EndsWith(suffix))
                         {
-                            pending.Push((under, rest));
+                            told.Add(past);
                         }
                     }
                 }
             }
 
-            return false;
+            return told.Count == 0 ? NoEnds : told;
         }
+
+        /// <summary>The node's name, or the <paramref name="form"/>-th name it is exported by, the last standing for those past it; its own where <paramref name="form"/> is below 0.</summary>
+        private static string? Own(ExtractNode of, int form)
+            => form < 0 ? of.Name : of.Exports is { Count: > 0 } exports ? exports[Math.Min(form, exports.Count - 1)] : null;
 
         /// <summary>What the repository declares named <paramref name="name"/>: what any file can see, and what <paramref name="from"/>'s own file keeps to itself.</summary>
         private IReadOnlyList<Declaration> Repository(Declaration from, string name, Func<Declaration, bool> accepts)
@@ -1780,6 +2239,11 @@ public static class CodeGraphLinker
                     // animation's keyframes, a font's face - is found nearest first, of that kind alone, as Takes keeps it.
                     return Styled(from, qualifier.Kind, name, accepts);
 
+                case CodeQualifierKinds.Anonymous:
+                    // A member of an anonymous type the extract holds no node of: found nowhere, and never in the type the code
+                    // around the anonymous body is written in, which is not <c>$this</c>'s there.
+                    return new Finds([], CodeConfidences.Exact);
+
                 case CodeQualifierKinds.Key:
                     // A key qualifier names a configuration key wherever the repository declares one so - the property a
                     // project reads - of its own kind alone, as Takes keeps it; one with a name, of the language it names alone.
@@ -1793,14 +2257,21 @@ public static class CodeGraphLinker
                     // declarations. Takes keeps it to fixtures (<see cref="CodeSubKinds.Fixture"/>). What the reference is made
                     // from is never what it reaches: a fixture that asks for its own name overrides the one a level out - its
                     // module's, a conftest.py's above - and is given that one, as pytest gives it.
+                    // With a language's name, one of that language wherever it is declared: what a test says it shares by a
+                    // name alone.
                     bool Provided(Declaration target) => accepts(target) && target.Id != from.Id;
+
+                    if (qualifier.Name is { } shared)
+                    {
+                        return new Finds(Distinct(RepositoryNamed(from.File, name).Where(target => Provided(target) && target.File.Language is { } language && shared.Is(language))), CodeConfidences.Exact) { Every = true };
+                    }
 
                     if (Scoped(from, name, Provided) is { Count: > 0 } near)
                     {
                         return new Finds(near, CodeConfidences.Exact);
                     }
 
-                    foreach (var serving in ServingImports(from.File, CodeQualifierKinds.Fixture))
+                    foreach (var serving in ServingImports(from.File, CodeQualifierKinds.Fixture).Where(serving => serving.Lets(name)))
                     {
                         if (InScope(OpenKey(serving.Target), name, Provided, withBases: false) is { Count: > 0 } provided)
                         {
@@ -2045,23 +2516,11 @@ public static class CodeGraphLinker
 
         /// <summary>
         /// Whether <paramref name="member"/> is an instance's: a type of its file holds it, and its own code does not say it is the
-        /// type's own (<see cref="StaticModifier"/>) - a method, a member a prototype is given in the type's own file.
+        /// type's own (<see cref="CodeModifiers.Static"/>) - a method, a member a prototype is given in the type's own file.
         /// </summary>
         private bool OfAnInstance(Declaration member)
-            => !member.Node.Modifiers.Contains(StaticModifier, StringComparer.Ordinal)
+            => !member.Node.Modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal)
                 && member.Node.Parent is { } parent && _owners[member.File].TryGetValue(parent, out var holder) && holder.Node.Kind == CodeNodeKinds.Type;
-
-        /// <summary>
-        /// The modifier a member's own code says it is its type's own and no instance's by, as the readers of the languages that
-        /// write it name it (<see cref="ExtractNode.Modifiers"/>): JavaScript's and TypeScript's - a class's <c>static</c> members,
-        /// and Backbone's second object - Dart's, PHP's, C#'s, and C's and C++'s, whose
-        /// <c>static</c> a function or variable outside any type carries too, no type's member to be its own. Python's reader writes
-        /// none - its <c>@staticmethod</c> is read as a call that takes no receiver - and a chain never reaches a Python member
-        /// through it: a chain is read so (<see cref="FunctionsCalled"/>) for what an extension extends, and only C#, Dart and
-        /// JavaScript declare extensions, or for the receivers a value's chain gives an extension of those languages, which no
-        /// Python member is the type of.
-        /// </summary>
-        private const string StaticModifier = "static";
 
         /// <summary>
         /// Whether <paramref name="function"/> is a constructor function another file writes the prototype of: a function some member
@@ -3157,6 +3616,13 @@ public static class CodeGraphLinker
         /// </summary>
         private readonly record struct Finds(IReadOnlyList<Declaration> Found, string Confidence, ImportDoubt Doubt = ImportDoubt.None)
         {
+            /// <summary>
+            /// Whether every one found is meant, however many there are, so each is as sure as the way it was found makes it
+            /// (<see cref="Confidence"/>): a fixture a test shares by a name alone, which each file of its language provides. Where
+            /// false, several found are candidates for one another, whichever was meant.
+            /// </summary>
+            public bool Every { get; init; }
+
             /// <summary>Nothing found: what is known of a finding while it is being made, and of one of a cycle kept (<see cref="Cached"/>).</summary>
             public static Finds None { get; } = new([], CodeConfidences.Exact);
         }
@@ -3314,6 +3780,7 @@ public static class CodeGraphLinker
 
                 while (pending.TryPop(out var next))
                 {
+                    Work.Step();
                     if (!seen.Add(next))
                     {
                         continue;
@@ -3378,6 +3845,7 @@ public static class CodeGraphLinker
 
             while (pending.TryPop(out var next))
             {
+                Work.Step();
                 if (!seen.Add(next.Path))
                 {
                     continue;
@@ -3465,6 +3933,18 @@ public static class CodeGraphLinker
         {
             switch (import.Form)
             {
+                case CodeImportForms.Relative when import.Under is { } under:
+                    return Under(file.Path, under, import.Target);
+
+                case CodeImportForms.Relative when import.RootFrom is { } config:
+                    return RootedBy(file.Path, config, import.Target);
+
+                case CodeImportForms.Relative when import.From is { } from:
+                    return Nearest(file.Path, from, import.Target) is { } nearest ? [nearest] : [];
+
+                case CodeImportForms.Relative when import.EveryLevel:
+                    return Levels(CodeGraphIds.DirectoryOf(file.Path), import.Target);
+
                 case CodeImportForms.Relative:
                     // A place of a layout (<see cref="ExtractImport.Layout"/>) in a directory that is a unit of it around the file is
                     // passed over: the name is looked for from the first directory above the units the file is in.
@@ -3482,20 +3962,13 @@ public static class CodeGraphLinker
 
                     return IsFile(relative) ? [relative] : [];
 
+                case CodeImportForms.RelativeAddress:
+                    return FromOwn(file.Path, import.Target);
+
                 case CodeImportForms.Address:
                     // The first root that matches and names a file of the tree: a prefix every address it begins, a whole address
                     // its own alone - several roots may share one, as a path mapping lists places.
-                    foreach (var root in RootsOf(file.Path, import.Target))
-                    {
-                        var addressed = CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{import.Target[root.Prefix.Length..]}");
-
-                        if (addressed is not null && IsFile(addressed))
-                        {
-                            return [addressed];
-                        }
-                    }
-
-                    return [];
+                    return Addressed(file.Path, import.Target) is { } addressed ? [addressed] : [];
 
                 case CodeImportForms.Rooted:
                     // Every root of the layout that holds the path, in the roots' order: one is the place, several each a candidate.
@@ -3512,6 +3985,120 @@ public static class CodeGraphLinker
                     }
 
                     return [.. PathsNamed(CodeGraphIds.FileName(ending)).Where(path => path == ending || path.EndsWith("/" + ending, StringComparison.Ordinal)).Order(StringComparer.Ordinal)];
+            }
+        }
+
+        /// <summary>
+        /// The files <paramref name="target"/> names from the root of the test runner's configuration <paramref name="config"/>
+        /// names beside the file at <paramref name="path"/>, which that one merges in (<see cref="ExtractImport.RootFrom"/>): from
+        /// each root it gives (<see cref="FileExtract.LoadRoots"/>), else from the file's own directory, as the runner names it
+        /// where none is given - each a file of the tree; none where that configuration is no file of the tree, so an import
+        /// standing in for this one is taken.
+        /// </summary>
+        private IReadOnlyList<string> RootedBy(string path, string config, string target)
+        {
+            if (CodeGraphIds.Beside(path, config) is not { } merged || !_byPath.TryGetValue(merged, out var held))
+            {
+                return [];
+            }
+
+            IEnumerable<string?> named = held.Extract?.LoadRoots is { } roots ? roots.Select(root => CodeGraphIds.Beside(merged, CodeGraphIds.In(root, target))) : [CodeGraphIds.Beside(path, target)];
+            return [.. named.OfType<string>().Where(IsFile).Distinct(StringComparer.Ordinal)];
+        }
+
+        /// <summary>
+        /// The file named <paramref name="target"/> under the folder <paramref name="under"/> of the file at <paramref name="path"/>
+        /// (<see cref="ExtractImport.Under"/>): a Compose service's Dockerfile under its build's context. The folder's place in
+        /// the tree (<see cref="TreeFolder"/>) is found once for each folder a file names - its path beside the file's, then one
+        /// step down the tree per name of it - and the file by its name there, so each file under one folder costs its own name.
+        /// </summary>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="under">The folder, relative to the importing file's own, cleaned.</param>
+        /// <param name="target">The file's name, relative to the folder, cleaned.</param>
+        private List<string> Under(string path, string under, string target)
+        {
+            Touch(Read.FileName, target);
+
+            if (!_foldersUnder.TryGetValue((path, under), out var folder))
+            {
+                folder = _foldersUnder[(path, under)] = Folder(CodeGraphIds.Beside(path, under));
+            }
+
+            if (folder is { Files: { } files } && files.TryGetValue(target, out var file) && IsFile(file))
+            {
+                return [file];
+            }
+
+            return [];
+        }
+
+        /// <summary>
+        /// The tree's place of the directory <paramref name="directory"/> - a path from the tree's root - by one step down the
+        /// tree per name of it; <see langword="null"/> where there is none or the tree holds it not.
+        /// </summary>
+        /// <param name="directory">The directory's path from the tree's root, cleaned, or none.</param>
+        private TreeFolder? Folder(string? directory)
+        {
+            var at = _tree;
+
+            foreach (var name in directory?.Split('/', StringSplitOptions.RemoveEmptyEntries) ?? [])
+            {
+                if (!at.Folders.TryGetValue(name, out var below))
+                {
+                    return null;
+                }
+
+                at = below;
+            }
+
+            return directory is null ? null : at;
+        }
+
+        /// <summary>
+        /// The file <paramref name="target"/> names in the nearest directory that holds it, of the one <paramref name="from"/>
+        /// names from that of the file at <paramref name="path"/> and each above it; <see langword="null"/> where none does:
+        /// the deepest of its levels (<see cref="Levels"/>).
+        /// </summary>
+        private string? Nearest(string path, string from, string target)
+            => CodeGraphIds.Beside(path, from) is { } first && Levels(first, target) is [.., var nearest] ? nearest : null;
+
+        /// <summary>
+        /// The files <paramref name="target"/> names in <paramref name="directory"/> and in each directory above it, the tree's
+        /// root first, found by one walk down the tree's directories along the directory's names - never a path made for each
+        /// level - so its cost is the target's beside the names of the directories the tree holds on the way, however deep the
+        /// directory stands: one with no file under it ends the walk. A file of that name come or gone is what may change it.
+        /// </summary>
+        private List<string> Levels(string directory, string target)
+        {
+            var found = new List<string>();
+
+            if (CodeGraphIds.Normalize(target) is not { Length: > 0 } named)
+            {
+                return found;
+            }
+
+            var parts = named.Split('/');
+            var folder = _tree;
+
+            Touch(Read.FileName, parts[^1]);
+
+            for (var start = 0; ;)
+            {
+                Work.Step();
+                if (folder.Find(parts) is { } file)
+                {
+                    found.Add(file);
+                }
+
+                var end = start < directory.Length ? directory.IndexOf('/', start) : -1;
+
+                if (start >= directory.Length || !folder.Folders.TryGetValue(directory[start..(end < 0 ? directory.Length : end)], out var next))
+                {
+                    return found;
+                }
+
+                folder = next;
+                start = end < 0 ? directory.Length : end + 1;
             }
         }
 
@@ -3532,8 +4119,8 @@ public static class CodeGraphLinker
         {
             Touch(Read.LayoutRoots, string.Empty);
 
-            return _layoutRoots ??= [.. _units.Where(unit => unit.Length > 0 && !_units.Contains(DirectoryOf(unit)))
-                .Select(DirectoryOf)
+            return _layoutRoots ??= [.. _units.Where(unit => unit.Length > 0 && !_units.Contains(CodeGraphIds.DirectoryOf(unit)))
+                .Select(CodeGraphIds.DirectoryOf)
                 .Concat(_declaredRoots)
                 .Distinct(StringComparer.Ordinal)
                 .Order(StringComparer.Ordinal)];
@@ -3542,19 +4129,15 @@ public static class CodeGraphLinker
         /// <summary>The directory a relative <paramref name="target"/> is read from for the file at <paramref name="path"/>: the file's own, one level less for each <c>../</c> the target begins with.</summary>
         private static string ReadFrom(string path, string target)
         {
-            var directory = DirectoryOf(path);
+            var directory = CodeGraphIds.DirectoryOf(path);
 
             for (var at = 0; target.AsSpan(at).StartsWith("../"); at += 3)
             {
-                directory = DirectoryOf(directory);
+                directory = CodeGraphIds.DirectoryOf(directory);
             }
 
             return directory;
         }
-
-        /// <summary>The directory of the file at <paramref name="path"/>: the tree's root as empty.</summary>
-        private static string DirectoryOf(string path)
-            => path.LastIndexOf('/') is var slash && slash >= 0 ? path[..slash] : string.Empty;
 
         /// <summary>
         /// What <paramref name="file"/> imports, in order; then what each file it shares the imports of imports; then what
@@ -3757,7 +4340,7 @@ public static class CodeGraphLinker
                         {
                             foreach (var id in ContainersOf(import.Target).Where(container => Sees(file, container)).Select(container => container.Id).Distinct())
                             {
-                                _edges.Add(new CodeEdge(from, id.Whole(), CodeEdgeKinds.Imports, import.Line, CodeConfidences.Exact));
+                                _edges.Add(new CodeEdge(from, IdOf(id), CodeEdgeKinds.Imports, import.Line, CodeConfidences.Exact));
                             }
 
                             continue;
@@ -3789,7 +4372,8 @@ public static class CodeGraphLinker
         /// </summary>
         private void Dispatches()
         {
-            var bases = _edges.Where(edge => IsBase(edge.Kind)).ToLookup(edge => edge.From, StringComparer.Ordinal);
+            // A base found among candidates is each of them: the set's own edges to its members are no type's.
+            var bases = _edges.Where(edge => IsBase(edge.Kind) && !_candidates.ContainsKey(edge.From)).SelectMany(Members).ToLookup(edge => edge.From, StringComparer.Ordinal);
 
             foreach (var type in bases.Select(group => group.Key).ToList())
             {
@@ -3799,7 +4383,7 @@ public static class CodeGraphLinker
                     {
                         foreach (var (answer, found) in Answering(type, member, bases))
                         {
-                            _edges.Add(new CodeEdge(member.Id.Whole(), answer.Id.Whole(), CodeEdgeKinds.Dispatches, answer.Node.Start, CodeConfidences.Weaker(way, found)));
+                            _edges.Add(new CodeEdge(member.Text, answer.Text, CodeEdgeKinds.Dispatches, answer.Node.Start, CodeConfidences.Weaker(way, found)));
                         }
                     }
                 }
@@ -3918,7 +4502,7 @@ public static class CodeGraphLinker
                 {
                     foreach (var body in bodies)
                     {
-                        _edges.Add(new CodeEdge(prototype.Id.Whole(), body.Id.Whole(), CodeEdgeKinds.Declares, prototype.Node.Start, bodies.Count == 1 ? CodeConfidences.Unique : CodeConfidences.Candidates));
+                        _edges.Add(new CodeEdge(prototype.Text, body.Text, CodeEdgeKinds.Declares, prototype.Node.Start, bodies.Count == 1 ? CodeConfidences.Unique : CodeConfidences.Candidates));
                     }
                 }
             }
@@ -3926,16 +4510,19 @@ public static class CodeGraphLinker
 
         /// <summary>
         /// Each <c>tests</c> edge: from a test to each member it calls directly, as sure as the call - a test its own file
-        /// marks, and one that is a test by its type (<see cref="CodeGraphLinker.TestsByType"/>).
+        /// marks, one that is a test by its type (<see cref="CodeGraphLinker.TestsByType"/>), and one by its macro
+        /// (<see cref="CodeGraphLinker.TestsByMacro"/>). A call of a set of candidates is one edge to the set of <c>tests</c> of
+        /// the same members (<see cref="TestsOf"/>), never one to each.
         /// </summary>
         private void Tests()
         {
-            var tests = _declarations.Where(declaration => declaration.Node.Test).Select(declaration => declaration.Id.Whole()).ToHashSet(StringComparer.Ordinal);
+            var tests = _declarations.Where(declaration => declaration.Node.Test).Select(declaration => declaration.Text).ToHashSet(StringComparer.Ordinal);
             tests.UnionWith(TestsByType(_declarations.Select(declaration => declaration.Node), _edges));
+            tests.UnionWith(TestsByMacro(_declarations.Select(declaration => declaration.Node), _edges).Tests);
 
             foreach (var call in _edges.Where(edge => edge.Kind == CodeEdgeKinds.Calls && tests.Contains(edge.From)).ToList())
             {
-                _edges.Add(call with { Kind = CodeEdgeKinds.Tests });
+                _edges.Add(_candidates.TryGetValue(call.To, out var set) ? call with { Kind = CodeEdgeKinds.Tests, To = TestsOf(set).Id } : call with { Kind = CodeEdgeKinds.Tests });
             }
         }
 
@@ -3985,7 +4572,7 @@ public static class CodeGraphLinker
                 for (var at = 1; at < ids.Count; at++)
                 {
                     var part = byId[ids[at]];
-                    _edges.Add(new CodeEdge(ids[at].Whole(), ids[0].Whole(), CodeEdgeKinds.PartOf, part.Node.Start, part.Node.Qualified == first.Node.Qualified ? CodeConfidences.Exact : CodeConfidences.Unique));
+                    _edges.Add(new CodeEdge(part.Text, first.Text, CodeEdgeKinds.PartOf, part.Node.Start, part.Node.Qualified == first.Node.Qualified ? CodeConfidences.Exact : CodeConfidences.Unique));
                 }
             }
         }
@@ -4084,13 +4671,13 @@ public static class CodeGraphLinker
                             .Where(key => key.Node.SubKind == CodeSubKinds.Key && !key.FileOnly));
 
                     // A value is joined once, and each place it is written uses what it names: from the node whose code holds
-                    // it, as its implementation said it - the file's own where none does.
-                    foreach (var place in joined.Count == 0 ? [] : literal.Places)
+                    // it, as its implementation said it - the file's own where none does - one edge to the key it names, or
+                    // to the set of the keys where it names several (<see cref="CodeCandidateSet"/>).
+                    var to = literal.Places.Count == 0 || joined.Count == 0 ? null : SetOf(CodeEdgeKinds.Uses, joined) is { } set ? Held(set) : joined[0].Text;
+
+                    foreach (var place in to is null ? [] : literal.Places)
                     {
-                        foreach (var key in joined)
-                        {
-                            _edges.Add(new CodeEdge((place.Node ?? QualifiedName.Of(FileIdOf(file.Path))).Whole(), key.Id.Whole(), CodeEdgeKinds.Uses, place.Line, CodeConfidences.Candidates));
-                        }
+                        _edges.Add(new CodeEdge(place.Node is { } node ? IdOf(node) : FileIdOf(file.Path), to!, CodeEdgeKinds.Uses, place.Line, CodeConfidences.Candidates));
                     }
                 }
             }
@@ -4098,15 +4685,28 @@ public static class CodeGraphLinker
             foreach (var (name, keys) in byMember)
             {
                 // A deserialiser binds a key to a value of its name - a field, a property - and never to a member it calls,
-                // nor to another file's data.
-                foreach (var member in (_byName.TryGetValue(name, out var members) ? members : []).Where(member => IsValue(member) && !CodeSubKinds.IsData(member.Node.SubKind)))
+                // nor to another file's data: each such value one edge to the key, or to the set of the keys of its name.
+                var values = (_byName.TryGetValue(name, out var members) ? members : []).Where(member => IsValue(member) && !CodeSubKinds.IsData(member.Node.SubKind)).ToList();
+
+                if (values.Count == 0)
                 {
-                    foreach (var key in keys)
-                    {
-                        _edges.Add(new CodeEdge(member.Id.Whole(), key.Id.Whole(), CodeEdgeKinds.Uses, member.Node.Start, CodeConfidences.Candidates));
-                    }
+                    continue;
+                }
+
+                var named = SetOf(CodeEdgeKinds.Uses, keys) is { } set ? Held(set) : keys[0].Text;
+
+                foreach (var member in values)
+                {
+                    _edges.Add(new CodeEdge(member.Text, named, CodeEdgeKinds.Uses, member.Node.Start, CodeConfidences.Candidates));
                 }
             }
+        }
+
+        /// <summary>Holds <paramref name="set"/> (<see cref="Hold"/>), and gives its id.</summary>
+        private string Held(CodeCandidateSet set)
+        {
+            Hold(set);
+            return set.Id;
         }
 
         /// <summary>
@@ -4571,13 +5171,256 @@ public static class CodeGraphLinker
         {
             Touch(Read.Roots, string.Empty);
 
-            return (_wholeRoots.TryGetValue(address, out var whole) ? whole : [])
+            return Ordered((_wholeRoots.TryGetValue(address, out var whole) ? whole : [])
                 .Concat(_prefixRoots.Where(root => address.StartsWith(root.Prefix, StringComparison.Ordinal)))
-                .Where(root => root.Reaches(path))
-                .OrderBy(root => root.Under is null)
-                .ThenByDescending(root => root.Under?.Length ?? 0)
-                .ThenBy(root => root.Order);
+                .Where(root => root.Reaches(path)));
         }
+
+        /// <summary>The roots in the order <see cref="RootsOf"/> tries them: every file's before one directory's alone, the nearest directory's first, then by <see cref="AddressRoot.Order"/>.</summary>
+        private static IEnumerable<AddressRoot> Ordered(IEnumerable<AddressRoot> roots)
+            => roots.OrderBy(root => root.Under is null).ThenByDescending(root => root.Under?.Length ?? 0).ThenBy(root => root.Order);
+
+        /// <summary>
+        /// The file the address <paramref name="address"/> names as the file at <paramref name="path"/> imports it (<see cref="CodeImportForms.Address"/>):
+        /// the first root that matches it (<see cref="RootsOf"/>) whose directory, or what follows its prefix in the address, is a file of the tree.
+        /// </summary>
+        private string? Addressed(string path, string address)
+            => RootsOf(path, address).Select(root => CodeGraphIds.Normalize(root.Whole ? root.Directory : $"{root.Directory}/{address[root.Prefix.Length..]}")).FirstOrDefault(addressed => addressed is not null && IsFile(addressed));
+
+        /// <summary>
+        /// The files a reference <paramref name="target"/> of the file at <paramref name="path"/>, read from the file's own
+        /// address, names (<see cref="CodeImportForms.RelativeAddress"/>): one, the first of the file's whole roots the
+        /// reference comes to a file by. The reference is walked from the place of that root (<see cref="_places"/>) by its own
+        /// segments alone (<see cref="Relative"/>, <see cref="ReachedBy"/>): the file's address is split once, with every other,
+        /// and never walked again for a reference, nor is a whole address made for one. The file's own address names nothing,
+        /// as a file's own name does. Where a prefix root could begin a web address (<see cref="_webPrefixRoots"/>), or a
+        /// reference cannot be read by segments alone, <see cref="Uri"/> reads it from the whole address (<see cref="Whole"/>).
+        /// </summary>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private List<string> FromOwn(string path, string target)
+        {
+            Touch(Read.Roots, string.Empty);
+
+            if (!_ownRoots.TryGetValue(path, out var own))
+            {
+                return [];
+            }
+
+            // A prefix root that could begin a web address is tried against the whole address, as every address import is.
+            if (_webPrefixRoots.Count > 0)
+            {
+                foreach (var root in own)
+                {
+                    if (Whole(root, path, target) is { } file && file != root.Directory)
+                    {
+                        return [file];
+                    }
+                }
+
+                return [];
+            }
+
+            if (Relative(target) is not { } relative)
+            {
+                return [];
+            }
+
+            foreach (var root in own)
+            {
+                // The file's own address names nothing else, whatever else is said to stand there.
+                if (ReachedBy(root, relative) is { } reached && reached != _places[root] && FileAt(reached, path) is { } file)
+                {
+                    return [file];
+                }
+            }
+
+            return [];
+        }
+
+        /// <summary>
+        /// The place a reference read from the file's own address <paramref name="root"/> comes to: from the directory that
+        /// address names - the place above a file's, the place itself where the address is a directory's or a bare host's -
+        /// one place up per directory the reference climbs, stopping under the host as a path's root stops a climb; then one
+        /// place down per name it goes on with, and through the empty name where it names a directory. A reference to another
+        /// authority goes from the tree's root down its whole path. <see langword="null"/> where no address comes so far.
+        /// </summary>
+        /// <param name="root">The file's own whole root: the address the reference is read from.</param>
+        /// <param name="relative">The reference by its own segments (<see cref="Relative"/>).</param>
+        private AddressNode? ReachedBy(AddressRoot root, (int Climbs, string[] Names, bool Directory, bool FromRoot) relative)
+        {
+            AddressNode? at;
+
+            if (relative.FromRoot)
+            {
+                at = _addresses.Down(root.Prefix[..root.Prefix.IndexOf(':', StringComparison.Ordinal)]);
+            }
+            else
+            {
+                var leaf = _places[root];
+
+                at = leaf.Depth <= AddressNode.Host || leaf.Name.Length == 0 ? leaf : leaf.Parent;
+
+                for (var climb = 0; climb < relative.Climbs && at is { Depth: > AddressNode.Host }; climb++)
+                {
+                    Work.Step();
+                    at = at.Parent;
+                }
+            }
+
+            foreach (var name in relative.Names)
+            {
+                Work.Step();
+
+                if ((at = at?.Down(name)) is null)
+                {
+                    return null;
+                }
+            }
+
+            if (relative.Directory)
+            {
+                Work.Step();
+                at = at?.Down(string.Empty);
+            }
+
+            return at;
+        }
+
+        /// <summary>
+        /// The first whole root whose address is the place <paramref name="node"/>, in the order of <see cref="RootsOf"/>, that
+        /// names a file of the tree.
+        /// </summary>
+        /// <param name="node">The place a reference came to.</param>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        private string? FileAt(AddressNode node, string path)
+            => node.Whole is { } roots ? Ordered(roots).Where(root => root.Reaches(path)).Select(root => root.Directory).FirstOrDefault(IsFile) : null;
+
+        /// <summary>
+        /// The file a reference <paramref name="target"/> read from the address <paramref name="root"/> names as <see cref="Uri"/>
+        /// reads it from the whole address: the way every address import is read (<see cref="Addressed"/>), and the way the
+        /// extract once read this one. For a reference read where a prefix root could begin a web address, and one that cannot be
+        /// read by segments alone (<see cref="Relative"/>).
+        /// </summary>
+        /// <param name="root">The address the reference is read from.</param>
+        /// <param name="path">The importing file's path, from the tree's root.</param>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private string? Whole(AddressRoot root, string path, string target)
+            => Uri.TryCreate(new Uri(root.Prefix), target, out var to) ? Addressed(path, to.AbsoluteUri) : null;
+
+        /// <summary>
+        /// What the reference <paramref name="target"/>, read from a file's own address, is by its own segments: how many
+        /// directories it climbs, the names it goes on with, whether it names a directory, and whether it begins at another
+        /// authority (<c>//host/..</c>). Each name is read by <see cref="Uri"/> as a path's name alone (<see cref="Escaped"/>),
+        /// escaped as the whole address's path is. <see langword="null"/> where it cannot be read by segments alone - a name
+        /// percent-encoded dots could make a <c>.</c> or a <c>..</c> of, a backslash in one, a query inside one, an empty one
+        /// before the last, a scheme in the first - which <see cref="Uri"/> reads from the whole address instead (<see cref="Whole"/>).
+        /// </summary>
+        /// <param name="target">The reference as written, its fragment left out.</param>
+        private static (int Climbs, string[] Names, bool Directory, bool FromRoot)? Relative(string target)
+        {
+            if (target.StartsWith("//", StringComparison.Ordinal))
+            {
+                // Another authority: its whole path, read by Uri alone, from a scheme like the file's own.
+                if (!Uri.TryCreate(new Uri("http://x/"), target, out var whole) || !whole.AbsoluteUri.StartsWith("http://", StringComparison.Ordinal))
+                {
+                    return null;
+                }
+
+                return (0, whole.AbsoluteUri["http:".Length..].Split('/'), false, true);
+            }
+
+            var written = target.Split('/');
+            var names = new List<string>(written.Length);
+            var climbs = 0;
+            var directory = false;
+
+            for (var at = 0; at < written.Length; at++)
+            {
+                Work.Step();
+
+                var name = written[at];
+
+                if (name == ".")
+                {
+                    directory |= at == written.Length - 1;
+                    continue;
+                }
+
+                if (name == "..")
+                {
+                    if (names.Count > 0)
+                    {
+                        names.RemoveAt(names.Count - 1);
+                    }
+                    else
+                    {
+                        climbs++;
+                    }
+
+                    directory |= at == written.Length - 1;
+                    continue;
+                }
+
+                if (name.Length == 0)
+                {
+                    if (at == written.Length - 1)
+                    {
+                        directory = true;
+                        continue;
+                    }
+
+                    return null;
+                }
+
+                if (name.Contains('\\') || (at == 0 && name.Contains(':')) || (at < written.Length - 1 && name.Contains('?')) || Dots(name) || Escaped(name) is not { } escaped)
+                {
+                    return null;
+                }
+
+                names.Add(escaped);
+            }
+
+            return (climbs, [.. names], directory, false);
+        }
+
+        /// <summary>Whether <paramref name="name"/> is dots alone, some of them percent-encoded: what <see cref="Uri"/> may read as <c>.</c> or <c>..</c>, which by segments it is not.</summary>
+        /// <param name="name">A name of the reference as written.</param>
+        private static bool Dots(string name)
+        {
+            var encoded = false;
+
+            for (var at = 0; at < name.Length; at++)
+            {
+                if (name[at] == '.')
+                {
+                    continue;
+                }
+
+                if (name.AsSpan(at).StartsWith("%2e", StringComparison.OrdinalIgnoreCase))
+                {
+                    encoded = true;
+                    at += 2;
+                    continue;
+                }
+
+                return false;
+            }
+
+            return encoded;
+        }
+
+        /// <summary><paramref name="name"/> as <see cref="Uri"/> writes a path's name, escaped as it escapes a whole address's path; <see langword="null"/> where Uri reads no name in it.</summary>
+        /// <param name="name">A name of the reference as written.</param>
+        private static string? Escaped(string name)
+            => Uri.TryCreate("http://x/" + name, UriKind.Absolute, out var uri) && uri.AbsoluteUri.StartsWith("http://x/", StringComparison.Ordinal)
+                ? uri.AbsoluteUri["http://x/".Length..]
+                : null;
+
+        /// <summary>Whether an address read from a web one could begin <paramref name="prefix"/>: <c>http://</c> or <c>https://</c> begins with it.</summary>
+        /// <param name="prefix">A prefix root's prefix.</param>
+        private static bool BeginsWeb(string prefix)
+            => "http://".StartsWith(prefix, StringComparison.Ordinal) || "https://".StartsWith(prefix, StringComparison.Ordinal);
 
         /// <summary>The paths of the files named <paramref name="fileName"/>.</summary>
         private IReadOnlyList<string> PathsNamed(string fileName)
@@ -4762,8 +5605,8 @@ public static class CodeGraphLinker
             // unit come or gone may make another outermost or no longer, and so move a root.
             if (extract.FolderUnit)
             {
-                Named(Read.Unit, DirectoryOf(file.Path), file.Path);
-                Named(Read.LayoutRoots, string.Empty, $"unit{FieldEnd}{DirectoryOf(file.Path)}");
+                Named(Read.Unit, CodeGraphIds.DirectoryOf(file.Path), file.Path);
+                Named(Read.LayoutRoots, string.Empty, $"unit{FieldEnd}{CodeGraphIds.DirectoryOf(file.Path)}");
             }
 
             if (extract.LayoutRoots is { } layoutRoots)
@@ -4984,19 +5827,21 @@ public static class CodeGraphLinker
         private const string RankEnd = "\u0003";
 
         /// <summary>
-        /// What an import is, as a finding reads it: its form, target, prefix, filters, whether it stands in for the one
-        /// before it, whether it is an export, whether it shares the imports of the file it names, whether its importers reach
-        /// what it binds, whether it takes the names a file publishes, whether it is a place of a layout, whether its prefix
-        /// stands for the name it shows, whether it is one of two places a name may stand at, and the qualifier whose references
-        /// alone it serves - never its line, and not whether it is global, which only what every file of its language imports
-        /// holds it under, nor whether it names the scope a directory's files are declared in, which the files read in that
-        /// scope are read again by whenever it moves.
+        /// What an import is, as a finding reads it: its form, its target and the directory that is looked for from, whether
+        /// it is looked for at every level, its prefix, its filters, whether it stands in for the one before it, whether it is an export, whether it shares the
+        /// imports of the file it names, whether its importers reach what it binds, whether it takes the names a file
+        /// publishes, whether it is a place of a layout, whether its prefix stands for the name it shows, whether it is one
+        /// of two places a name may stand at, and the qualifier whose references alone it serves - never its line, and not
+        /// whether it is global, which only what every file of its language imports holds it under, nor whether it names the
+        /// scope a directory's files are declared in, which the files read in that scope are read again by whenever it moves.
         /// </summary>
         private static string ImportPart(ExtractImport import)
             => string.Join(
                 FieldEnd,
                 import.Form,
                 import.Target,
+                import.From ?? None,
+                import.EveryLevel ? "every level" : None,
                 import.Prefix ?? None,
                 import.Show is { } show ? string.Join(',', show) : None,
                 import.Hide is { } hide ? string.Join(',', hide) : None,
@@ -5404,8 +6249,15 @@ public sealed record CodeEdge(string From, string To, string Kind, int Line, str
 /// <summary>One node of a linked graph: its id, its kind and every file a part of it is declared in.</summary>
 /// <param name="Id">Its id.</param>
 /// <param name="Kind">One of <see cref="CodeNodeKinds"/>.</param>
-/// <param name="Paths">The files that declare it: one, or each of a type's parts.</param>
-public sealed record CodeGraphSymbol(string Id, string Kind, IReadOnlyList<string> Paths);
+/// <param name="Paths">The files that declare it: one, or each of a type's parts; none of a set of files, which are asked of it.</param>
+public sealed record CodeGraphSymbol(string Id, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path, where a project gives it some; <see langword="null"/> for every other node.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds (<see cref="CodeNodeKinds.Files"/>); <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>What linking one tree gave.</summary>
 /// <param name="Symbols">Every node: each file's, and each declaration's, a declaration of several parts once.</param>
@@ -5434,6 +6286,13 @@ public sealed record CodeGraphLinked(
     /// of the bases that might move what it comes to.
     /// </summary>
     internal int ChainLinks { get; init; }
+
+    /// <summary>
+    /// The join of the files the link made, kept while the link is: what the view's index reads the strings of a file the
+    /// tree keeps out of its links against (<see cref="CodeFileJoin.ReadsOf"/>), so the tree is joined once. Kept in memory
+    /// alone, as <see cref="Memory"/> is: a link result read back from the store holds none, and the index joins again.
+    /// </summary>
+    internal CodeFileJoin? Join { get; init; }
 
     /// <summary>
     /// How many files the walks of what a file imported makes visible visited - itself and each file it exports, in turn:

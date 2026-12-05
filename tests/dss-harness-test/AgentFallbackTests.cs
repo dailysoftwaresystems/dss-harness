@@ -961,6 +961,83 @@ public sealed class AgentFallbackTests : IDisposable
     }
 
     /// <summary>
+    /// A launch's isolation is the attempt's that starts a process of the agent's: where the order's API model serves, the
+    /// launch says no notice and records no mechanism, whether it was decided one or none - on a machine with none, nothing
+    /// is said of it; where the API model fails and the walk moves to Claude Code, the isolation is said as Claude Code
+    /// starts - its notice, where it has one, after the move - Claude Code is handed its profile, and the record names
+    /// what it ran under; and where Claude Code, moved to, never starts its process and the walk moves on to an API model
+    /// that serves, the record says none was needed.
+    /// </summary>
+    [Fact]
+    public async Task ALaunchsIsolation_IsTheAttemptsThatStartsClaudeCode_NoneSaidOrRecordedWhereAnApiModelServes()
+    {
+        const string ClaudeCode = DssHarness.Core.Agents.ClaudeCode.ClaudeCodeClient.ClientName;
+        const string StartsNone = DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess;
+        var under = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", new PassThroughMechanism("bubblewrap", "0.9.0") { Leaves = "abstract Unix sockets" }, null, null)
+        {
+            ClaudeCode = IsolationProfile.Nothing,
+        };
+        var none = new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it");
+
+        foreach (var (isolation, apiServes, notices, record) in new (DssHarness.Core.Agents.Isolation.LaunchIsolation, bool, string[], DssHarness.Core.Agents.Isolation.AgentIsolationRecord)[]
+        {
+            (under, true, [], new("required") { None = StartsNone }),
+            (none, true, [], new("preferred") { None = StartsNone }),
+            (under, false, ["the agent runs inside bubblewrap, which leaves abstract Unix sockets reached"], new("required") { Mechanism = "bubblewrap", Version = "0.9.0", Leaves = "abstract Unix sockets" }),
+            (none, false, [none.Notice!], new("preferred") { None = "bubblewrap is not here" }),
+        })
+        {
+            var api = new Scripted("claude-api")
+            {
+                Script = (run, events, _) => apiServes ? Completed(run, events, run.Model!, turns: 1) : Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke")),
+            };
+            var code = new Scripted(ClaudeCode) { Script = (run, events, _) => Completed(run, events, run.Model!, turns: 1) };
+            var seen = new Collecting();
+
+            var result = await new AgentRunner([api, code], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(
+                Step([Entry("claude-fable-5-1", "anthropic", "claude-api"), Entry("claude-opus-5-5", "anthropic", ClaudeCode, key: null)]) with
+                {
+                    Retries = 0,
+                    BackoffSeconds = 0,
+                    Isolation = isolation,
+                },
+                seen,
+                Token);
+
+            Assert.Equal(AgentRunStatus.Completed, result.Status);
+            Assert.Equal(notices, seen.Seen.OfType<Notice>().Select(notice => notice.Text));
+            Assert.Equal(record, result.Isolation);
+            Assert.Equal(apiServes ? null : isolation.ForClaudeCode, code.Given?.Isolation);
+            Assert.Null(api.Given!.Isolation);
+
+            // The notice is said as Claude Code starts, after the walk's move to it, never before the API model's attempt.
+            if (notices.Length > 0)
+            {
+                Assert.True(seen.Seen.FindIndex(one => one is FallbackStarted) < seen.Seen.FindIndex(one => one is Notice));
+            }
+        }
+
+        var failing = new Scripted("claude-api")
+        {
+            Script = (run, events, _) => run.Model == "claude-fable-5-1" ? Task.FromResult(new AgentRunResult(AgentRunStatus.Failed, Model: run.Model, Error: "it broke")) : Completed(run, events, run.Model!, turns: 1),
+        };
+        var unstarted = new Scripted(ClaudeCode) { Script = (run, _, _) => Task.FromResult(AgentEndings.NotStarted(ClaudeCode, AgentNotStartedBecause.ConfigurationWrong, "it could not start", run.Model, run.Mask)) };
+
+        var passed = await new AgentRunner([failing, unstarted], _harness.FileSystem, Elevation.User, TimeProvider.System).RunAsync(
+            Step([Entry("claude-fable-5-1", "anthropic", "claude-api"), Entry("claude-opus-5-5", "anthropic", ClaudeCode, key: null), Entry("claude-sonnet-5-5", "anthropic", "claude-api")]) with
+            {
+                Retries = 0,
+                BackoffSeconds = 0,
+                Isolation = under,
+            },
+            new Collecting(),
+            Token);
+
+        Assert.Equal((AgentRunStatus.Completed, "claude-sonnet-5-5"), (passed.Status, failing.Given!.Model));
+        Assert.Equal(new DssHarness.Core.Agents.Isolation.AgentIsolationRecord("required") { None = StartsNone }, passed.Isolation);
+    }
+
+    /// <summary>
     /// The stored conversation an attempt goes on with is handed to the entry that began it - its own client and
     /// provider, on a client the engine hands conversations to - and to no other entry, nor a client that renders its
     /// conversations.

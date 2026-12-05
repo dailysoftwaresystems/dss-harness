@@ -46,14 +46,9 @@ public sealed partial class AgentToolRuntime
             return Answer.NotRun(Paging.BelowTheFirst(page.Value));
         }
 
-        if (start is < 1 || end is < 1)
+        if (RangeProblem(start, end) is { } wrong)
         {
-            return Answer.Failed("start_line and end_line count from 1");
-        }
-
-        if (start is { } from && end is { } to && to < from)
-        {
-            return Answer.Failed($"end_line {to} is before start_line {from}");
+            return wrong;
         }
 
         var place = ReadPlace(path);
@@ -498,34 +493,14 @@ public sealed partial class AgentToolRuntime
     /// </summary>
     private async Task<Answer> SearchAsync(string callId, JsonObject input, CancellationToken cancellationToken)
     {
-        var text = Text(input, "pattern")!;
-        var asked = Number(input, "context") ?? 0;
+        var asked = SearchAsked(input);
 
-        if (asked < 0)
+        if (asked.Refusal is { } refusal)
         {
-            return Answer.NotRun($"context is {Count(asked)}, and is 0 or more");
+            return refusal;
         }
 
-        // More lines than a file holds are as many as it holds: a count past an int's is every line around a hit.
-        var context = (int)Math.Min(asked, int.MaxValue);
-
-        if (!LinearRegex.TryCompile(text, Flag(input, "case_insensitive") ? RegexOptions.IgnoreCase : RegexOptions.None, out var pattern, out var refusal))
-        {
-            return Answer.NotRun($"{refusal.TrimEnd('.')}: write it without that");
-        }
-
-        GlobPattern? glob = null;
-
-        if (Text(input, "glob") is { } globText)
-        {
-            if (GlobPattern.Problem(globText) is { } wrong)
-            {
-                return Answer.NotRun($"glob '{globText}' {wrong}");
-            }
-
-            glob = GlobPattern.Parse(globText);
-        }
-
+        var (pattern, glob, context) = (asked.Pattern!, asked.Glob, asked.Context);
         var path = Text(input, "path") ?? ".";
         var place = SearchPlace(path);
 
@@ -578,16 +553,9 @@ public sealed partial class AgentToolRuntime
                 await lines.HeadAsync(GraphLines.Of(card!), token).ConfigureAwait(false);
             }
 
-            foreach (var line in hit.Before)
+            foreach (var line in hit.Lines(said))
             {
-                await Beneath($"{said}-{Count(line.Line)}- {line.Text}").ConfigureAwait(false);
-            }
-
-            await Beneath($"{said}:{Count(hit.Line)}: {hit.Text}").ConfigureAwait(false);
-
-            foreach (var line in hit.After)
-            {
-                await Beneath($"{said}-{Count(line.Line)}- {line.Text}").ConfigureAwait(false);
+                await Beneath(line).ConfigureAwait(false);
             }
         }
 
@@ -651,7 +619,7 @@ public sealed partial class AgentToolRuntime
 
             if (search.Found == 0)
             {
-                await lines.LineAsync($"no line matches, in {ReportText.Counted(search.Searched, "file")} read", cancellationToken).ConfigureAwait(false);
+                await lines.LineAsync(search.NoneMatched, cancellationToken).ConfigureAwait(false);
             }
 
             foreach (var note in search.LeftOut(SaidIn(directory)))
@@ -668,20 +636,79 @@ public sealed partial class AgentToolRuntime
     }
 
     /// <summary>
+    /// What a search's call asks of the lines it reads, held to the rules - the one reading of it, <c>search_files</c>' and
+    /// <c>git_history</c>'s grep alike: its pattern compiled to match in time linear in each line (<see cref="LinearRegex"/>),
+    /// case folded where it asks; the glob its files are narrowed by, where it names one; and how many lines of context
+    /// each hit is given, 0 or more. Or why it is not run.
+    /// </summary>
+    private static SearchAsk SearchAsked(JsonObject input)
+    {
+        var text = Text(input, "pattern")!;
+        var asked = Number(input, "context") ?? 0;
+
+        if (asked < 0)
+        {
+            return new SearchAsk(null, null, 0, Answer.NotRun($"context is {Count(asked)}, and is 0 or more"));
+        }
+
+        if (!LinearRegex.TryCompile(text, Flag(input, "case_insensitive") ? RegexOptions.IgnoreCase : RegexOptions.None, out var pattern, out var refusal))
+        {
+            return new SearchAsk(null, null, 0, Answer.NotRun($"{refusal.TrimEnd('.')}: write it without that"));
+        }
+
+        GlobPattern? glob = null;
+
+        if (Text(input, "glob") is { } globText)
+        {
+            if (GlobPattern.Problem(globText) is { } wrong)
+            {
+                return new SearchAsk(null, null, 0, Answer.NotRun($"glob '{globText}' {wrong}"));
+            }
+
+            glob = GlobPattern.Parse(globText);
+        }
+
+        // More lines than a file holds are as many as it holds: a count past an int's is every line around a hit.
+        return new SearchAsk(pattern, glob, (int)Math.Min(asked, int.MaxValue), null);
+    }
+
+    /// <summary>
+    /// Why a call's <c>start_line</c> and <c>end_line</c> ask for no lines - one below 1, or an end before its start - the one
+    /// check of a range of lines, <c>view_file</c>'s and <c>git_history</c>'s alike; null where they ask for some, or where
+    /// neither is given.
+    /// </summary>
+    private static Answer? RangeProblem(long? start, long? end)
+        => start is < 1 || end is < 1 ? Answer.Failed("start_line and end_line count from 1")
+            : start is { } from && end is { } to && to < from ? Answer.Failed($"end_line {to} is before start_line {from}")
+            : null;
+
+    /// <summary>What a search's call asks (<see cref="SearchAsked"/>): its pattern, glob and context; or, alone, why it is not run.</summary>
+    private sealed record SearchAsk(Regex? Pattern, GlobPattern? Glob, int Context, Answer? Refusal);
+
+    /// <summary>
     /// The answer a call written a line at a time comes to, once its last line is written: the lines whole where they fit
     /// a page; else the first page of the call's file, which holds every one, its header saying how <c>read_result</c>
-    /// gives the next and where the whole is.
+    /// gives the next and where the whole is - each after <paramref name="ended"/>, where it is said.
     /// </summary>
-    private async Task<Answer> EndedAsync(string callId, ResultLines lines, bool ok, CancellationToken cancellationToken)
+    /// <param name="callId">The call's id, which names its file.</param>
+    /// <param name="lines">The call's lines, every one written.</param>
+    /// <param name="ok">Whether the call did what it was asked.</param>
+    /// <param name="cancellationToken">The hard stop.</param>
+    /// <param name="ended">How what the call ran ended, said before its lines; null where the lines are the answer alone.</param>
+    private async Task<Answer> EndedAsync(string callId, ResultLines lines, bool ok, CancellationToken cancellationToken, string? ended = null)
     {
         await lines.EndAsync().ConfigureAwait(false);
 
         if (lines.Text is { } whole)
         {
-            return ok ? Answer.Done(whole) : Answer.Failed(whole);
+            var said = ended is null ? whole : $"{ended}:\n{whole}";
+
+            return ok ? Answer.Done(said) : Answer.Failed(said);
         }
 
-        return Answer.Kept(ok, await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false), lines.File!);
+        var first = await _results.FirstPageAsync(callId, cancellationToken).ConfigureAwait(false);
+
+        return Answer.Kept(ok, ended is null ? first : $"{ended}:\n{first}", lines.File!);
     }
 
     /// <summary>

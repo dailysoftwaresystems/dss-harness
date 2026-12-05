@@ -389,6 +389,7 @@ public sealed class AgentService(
                 WorktreesRoot = PathPatterns.Normalize(context.Config.Worktrees.Root),
                 Session = session,
                 State = AgentStates.Live,
+                ChangesKept = true,
             });
 
             return null;
@@ -677,11 +678,19 @@ public sealed class AgentService(
 
         var at = await LiveAgentAsync(startDirectory, orchestrator, agent, SeedCommand, cancellationToken).ConfigureAwait(false);
 
-        return at.Refusal ?? _log.Record(at.Layout!, agent, SeedCommand, await SeedLiveAsync(at, empty, force, cancellationToken).ConfigureAwait(false));
+        if (at.Refusal is { } refusal)
+        {
+            return refusal;
+        }
+
+        var met = new HoldersMet();
+        var outcome = await SeedLiveAsync(at, empty, force, met, cancellationToken).ConfigureAwait(false);
+
+        return Recorded(at.Layout!, agent, SeedCommand, outcome, met);
     }
 
     /// <summary>Seeding a live agent again, once it is found.</summary>
-    private async Task<CommandOutcome> SeedLiveAsync(AgentAt at, bool empty, bool force, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> SeedLiveAsync(AgentAt at, bool empty, bool force, HoldersMet met, CancellationToken cancellationToken)
     {
         var (context, layout, record, path) = (at.Context!, at.Layout!, at.Record!, at.Path!);
         var main = context.Layout.MainCheckoutRoot;
@@ -689,6 +698,7 @@ public sealed class AgentService(
         var unseeded = new SeedRecord { SeededAt = _clock.GetUtcNow(), Empty = empty, Paths = [] };
         Handable handable;
         IReadOnlyDictionary<string, FileIdentity?> holding;
+        IReadOnlyList<string> taken = [];
 
         // What it is handed is weighed against its base: never while a move of that base stands part way, or with its HEAD
         // elsewhere.
@@ -733,6 +743,34 @@ public sealed class AgentService(
 
             // Forced or not, what it is written over is what was weighed here: a file its session writes meanwhile stops it.
             holding = await _fold.HoldingAsync(path, [.. handable.Deletions, .. handable.Files], cancellationToken).ConfigureAwait(false);
+
+            // What it is handed over of the agent's own change, which only a fold's weighing tells whole - of a run's agent
+            // alone, and never of one whose making this finishes, which has not worked yet. Where that cannot be weighed, any
+            // of it may be the agent's own, and it is handed all the same.
+            if (handable.Count > 0 && previous is not null && MakingUnfinished(record, previous) is null && _fileSystem.FileExists(layout.FlowFile))
+            {
+                taken = [.. handable.Files, .. handable.Deletions];
+
+                try
+                {
+                    var weighed = await _fold.MeasureAsync(
+                        main,
+                        path,
+                        record.Base!,
+                        previous,
+                        [],
+                        TwoChangePolicy.Of(context, []),
+                        changes: null,
+                        Floor(context),
+                        cancellationToken).ConfigureAwait(false);
+
+                    taken = [.. weighed.Own.Select(own => own.Path).Intersect(taken, StringComparer.Ordinal)];
+                }
+                catch (Exception ex) when (ex is HarnessException or IOException or UnauthorizedAccessException)
+                {
+                    // Weighed for what is recorded alone: a seed asked for nothing of it.
+                }
+            }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -740,7 +778,7 @@ public sealed class AgentService(
         }
 
         // The agent's worktree is held too: a leg building in it would be building what is being replaced.
-        var hold = await HoldAsync(context.Layout, SeedCommand, met: null, cancellationToken, main, path).ConfigureAwait(false);
+        var hold = await HoldAsync(context.Layout, SeedCommand, met, cancellationToken, main, path).ConfigureAwait(false);
 
         if (hold.Refusal is { } held)
         {
@@ -760,6 +798,8 @@ public sealed class AgentService(
             int handed;
             string? stopped;
             IReadOnlyList<string> notes;
+
+            TakenByHand(layout, record.Name, taken, met);
 
             try
             {
@@ -825,7 +865,7 @@ public sealed class AgentService(
         }
     }
 
-    public async Task<CommandOutcome> RefreshAsync(
+    public Task<CommandOutcome> RefreshAsync(
         string startDirectory,
         string orchestrator,
         string agent,
@@ -833,6 +873,21 @@ public sealed class AgentService(
         bool apply,
         CancellationToken cancellationToken = default,
         bool json = false)
+        => RefreshAskedAsync(startDirectory, orchestrator, agent, request, own: null, apply, json, cancellationToken);
+
+    /// <summary>
+    /// Refreshing an agent, its <c>--apply</c> held to what a step of a run told before it (<paramref name="own"/>,
+    /// <see cref="RefreshAgentRequest.Told"/>).
+    /// </summary>
+    private async Task<CommandOutcome> RefreshAskedAsync(
+        string startDirectory,
+        string orchestrator,
+        string agent,
+        RefreshRequest request,
+        AgentOwnTold? own,
+        bool apply,
+        bool json,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -849,8 +904,8 @@ public sealed class AgentService(
         }
 
         var met = new HoldersMet();
-        var outcome = await RefreshLiveAsync(at, request, apply, json, met, cancellationToken).ConfigureAwait(false);
-        var answered = apply ? _log.Record(at.Layout!, agent, RefreshCommand, outcome) : outcome;
+        var outcome = await RefreshLiveAsync(at, request, own, apply, json, met, cancellationToken).ConfigureAwait(false);
+        var answered = apply ? Recorded(at.Layout!, agent, RefreshCommand, outcome, met) : outcome;
 
         // Asked for one document, what the live agent answered brings one: the dry run's own exits bring theirs, and the
         // rest - an --apply's, and a refusal met there before anything was weighed - say what the code alone says, save an
@@ -861,7 +916,7 @@ public sealed class AgentService(
     }
 
     /// <summary>Refreshing a live agent, once it is found.</summary>
-    private async Task<CommandOutcome> RefreshLiveAsync(AgentAt at, RefreshRequest request, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> RefreshLiveAsync(AgentAt at, RefreshRequest request, AgentOwnTold? own, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
     {
         var (context, layout, record, path) = (at.Context!, at.Layout!, at.Record!, at.Path!);
         var floor = Floor(context);
@@ -980,6 +1035,11 @@ public sealed class AgentService(
             var merged = 0;
             string? stopped;
             IReadOnlyList<string> notes;
+
+            if (await TakingInAsync(layout, record, path, planned!, own, "refreshed", met, cancellationToken).ConfigureAwait(false) is { } unexpected)
+            {
+                return unexpected;
+            }
 
             try
             {
@@ -1226,7 +1286,7 @@ public sealed class AgentService(
     /// <summary>What a stale copy's line says of it, to stand in brackets: the commit of the main tree's history that holds its very bytes.</summary>
     private static string StaleSaid(string commit) => $"its bytes are the main tree's at {ReportText.Commit(commit)}";
 
-    public async Task<CommandOutcome> RebaseAsync(
+    public Task<CommandOutcome> RebaseAsync(
         string startDirectory,
         string orchestrator,
         string agent,
@@ -1234,6 +1294,21 @@ public sealed class AgentService(
         bool apply,
         CancellationToken cancellationToken = default,
         bool json = false)
+        => RebaseAskedAsync(startDirectory, orchestrator, agent, request, own: null, apply, json, cancellationToken);
+
+    /// <summary>
+    /// Moving an agent's base, its <c>--apply</c> held to what a step of a run told before it (<paramref name="own"/>,
+    /// <see cref="RebaseAgentRequest.Told"/>).
+    /// </summary>
+    private async Task<CommandOutcome> RebaseAskedAsync(
+        string startDirectory,
+        string orchestrator,
+        string agent,
+        RebaseRequest request,
+        AgentOwnTold? own,
+        bool apply,
+        bool json,
+        CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(request);
 
@@ -1250,8 +1325,8 @@ public sealed class AgentService(
         }
 
         var met = new HoldersMet();
-        var outcome = await RebaseLiveAsync(at, request, apply, json, met, cancellationToken).ConfigureAwait(false);
-        var answered = apply ? _log.Record(at.Layout!, agent, RebaseCommand, outcome) : outcome;
+        var outcome = await RebaseLiveAsync(at, request, own, apply, json, met, cancellationToken).ConfigureAwait(false);
+        var answered = apply ? Recorded(at.Layout!, agent, RebaseCommand, outcome, met) : outcome;
 
         // Asked for one document, what the live agent answered brings one, and what was returned above brings the same
         // document, empty, with its facts, as refresh-agent says.
@@ -1259,7 +1334,7 @@ public sealed class AgentService(
     }
 
     /// <summary>Moving a live agent's base, once it is found.</summary>
-    private async Task<CommandOutcome> RebaseLiveAsync(AgentAt at, RebaseRequest request, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> RebaseLiveAsync(AgentAt at, RebaseRequest request, AgentOwnTold? own, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
     {
         var (context, layout, record, path) = (at.Context!, at.Layout!, at.Record!, at.Path!);
         var main = context.Layout.MainCheckoutRoot;
@@ -1313,7 +1388,7 @@ public sealed class AgentService(
         List<string> told = [.. request.Arguments()];
         var again = OrchestrationReports.Line(RebaseCommand, [record.Orchestrator, record.Name, "--apply", .. told]);
         var (plan, stop) = await MeasuredAsync(cancellationToken).ConfigureAwait(false);
-        var planned = met.Planned = plan is null ? null : PlannedOf(plan, policy);
+        var planned = met.Planned = plan is null ? null : PlannedOf(plan, policy, finishing);
 
         if (stop is not null)
         {
@@ -1352,19 +1427,24 @@ public sealed class AgentService(
         await using (hold.Handles)
         {
             // The tree's lock for the move of the base: what it keeps alive in the main checkout and what it settles there
-            // are the main tree's git's own, taken apart from a side-task's writes and commands as every engine write is.
+            // are the main tree's git's own, taken apart from a side-task's writes and legs as every engine write is.
             using var tree = await TreeAsync(main, met, cancellationToken).ConfigureAwait(false);
 
             (plan, stop) = await MeasuredAsync(cancellationToken).ConfigureAwait(false);
 
             // What is written is what was weighed under the hold, and what its answer names.
-            met.Planned = plan is null ? null : PlannedOf(plan, policy);
+            met.Planned = plan is null ? null : PlannedOf(plan, policy, finishing);
 
             if (stop is not null)
             {
                 var weighed = RebaseWeighed(stop, plan);
                 met.Reasons = weighed.Standing == RequestStanding.Refused || weighed.Standing == RequestStanding.NeedsConsent ? Applying(weighed.Needs, weighed.Reasons) : [];
                 return stop;
+            }
+
+            if (await TakingInAsync(layout, record, path, met.Planned!, own, "rebased", met, cancellationToken).ConfigureAwait(false) is { } unexpected)
+            {
+                return unexpected;
             }
 
             // The commit the move goes to is kept alive in the main checkout before anything is recorded or written: an agent's
@@ -1681,12 +1761,14 @@ public sealed class AgentService(
         bool apply,
         CancellationToken cancellationToken = default,
         bool json = false)
-        => FoldHeldAsync(startDirectory, orchestrator, agent, allowances, expected: null, intent: null, byRun: false, apply, json, cancellationToken);
+        => FoldHeldAsync(startDirectory, orchestrator, agent, allowances, expected: null, intent: null, byRun: false, ownOnly: false, apply, json, cancellationToken);
 
     /// <summary>
     /// Folding an agent, its <c>--apply</c> held to what its dry run named where <paramref name="expected"/> is given, and its
     /// write recorded under its hold in the run's ledger of its folds where <paramref name="intent"/> is; held to no
-    /// <c>closure.json</c> where a run asks it (<paramref name="byRun"/>, <see cref="FoldAgentRequest.ByRun"/>).
+    /// <c>closure.json</c> where a run asks it (<paramref name="byRun"/>, <see cref="FoldAgentRequest.ByRun"/>), and its dry
+    /// run measuring no merge where only what the agent changed is asked (<paramref name="ownOnly"/>,
+    /// <see cref="FoldAgentRequest.OwnOnly"/>).
     /// </summary>
     private async Task<CommandOutcome> FoldHeldAsync(
         string startDirectory,
@@ -1696,6 +1778,7 @@ public sealed class AgentService(
         AgentPlanned? expected,
         Flow.FoldIntent? intent,
         bool byRun,
+        bool ownOnly,
         bool apply,
         bool json,
         CancellationToken cancellationToken)
@@ -1715,8 +1798,8 @@ public sealed class AgentService(
         }
 
         var met = new HoldersMet();
-        var outcome = await FoldLiveAsync(at, allowances, expected, intent, byRun, apply, json, met, cancellationToken).ConfigureAwait(false);
-        var answered = apply ? _log.Record(at.Layout!, agent, FoldCommand, outcome) : outcome;
+        var outcome = await FoldLiveAsync(at, allowances, expected, intent, byRun, ownOnly, apply, json, met, cancellationToken).ConfigureAwait(false);
+        var answered = apply ? Recorded(at.Layout!, agent, FoldCommand, outcome, met) : outcome;
 
         // Asked for one document, what the live agent answered brings one, and what was returned above brings the same
         // document, empty, with its facts, as refresh-agent says.
@@ -1724,7 +1807,17 @@ public sealed class AgentService(
     }
 
     /// <summary>Folding a live agent, once it is found.</summary>
-    private async Task<CommandOutcome> FoldLiveAsync(AgentAt at, FoldAllowances allowances, AgentPlanned? expected, Flow.FoldIntent? intent, bool byRun, bool apply, bool json, HoldersMet met, CancellationToken cancellationToken)
+    private async Task<CommandOutcome> FoldLiveAsync(
+        AgentAt at,
+        FoldAllowances allowances,
+        AgentPlanned? expected,
+        Flow.FoldIntent? intent,
+        bool byRun,
+        bool ownOnly,
+        bool apply,
+        bool json,
+        HoldersMet met,
+        CancellationToken cancellationToken)
     {
         var (context, layout, record, path) = (at.Context!, at.Layout!, at.Record!, at.Path!);
         var policy = TwoChangePolicy.Of(context, []);
@@ -1740,7 +1833,7 @@ public sealed class AgentService(
 
         if (!apply)
         {
-            var measured = await MeasureAsync(context, layout, record, path, seed!, allowances, deleting: false, byRun, AnchorBatchMode.Plan, cancellationToken).ConfigureAwait(false);
+            var measured = await MeasureAsync(context, layout, record, path, seed!, allowances, deleting: false, byRun, AnchorBatchMode.Plan, cancellationToken, ownOnly).ConfigureAwait(false);
 
             var (standing, typed) = Consents(measured, policy);
 
@@ -1802,7 +1895,7 @@ public sealed class AgentService(
                 return unexpected;
             }
 
-            var written = await WriteRecordedAsync(context, layout, record, path, seed!, measured, tree, intent).ConfigureAwait(false);
+            var written = await WriteRecordedAsync(context, layout, record, path, seed!, measured, tree, intent, met).ConfigureAwait(false);
 
             // What the fold wrote rides the answer as its facts, whatever form the answer is asked in - as far as it went,
             // where it stopped part way, since that much is in the main tree now.
@@ -1868,7 +1961,7 @@ public sealed class AgentService(
 
         var met = new HoldersMet();
         var outcome = await DeleteFoundAsync(found.Context!, found.Layout!, found.Record!, allowances, expected, intent, byRun, apply, discardUncommitted, json, met, cancellationToken).ConfigureAwait(false);
-        var answered = apply ? _log.Record(found.Layout!, agent, DeleteCommand, outcome) : outcome;
+        var answered = apply ? Recorded(found.Layout!, agent, DeleteCommand, outcome, met) : outcome;
 
         // Asked for one document, what the agent found answered brings one, and what was returned above brings the same
         // document, empty, with its facts, as refresh-agent says.
@@ -2237,7 +2330,7 @@ public sealed class AgentService(
                 var fold = measured.Fold!;
                 // Recorded in the run's ledger under the hold it is written under, which is let go before the transcripts,
                 // the evidence and the worktree's removal: a throw or a crash in any of them leaves what it left recorded.
-                var written = await WriteRecordedAsync(context, layout, record, path, seed!, fold, tree!, intent).ConfigureAwait(false);
+                var written = await WriteRecordedAsync(context, layout, record, path, seed!, fold, tree!, intent, met).ConfigureAwait(false);
 
                 // The work the delete folded back rides the answer as its facts, whatever form the answer is asked in - as
                 // far as it went, where it stopped part way, since that much is in the main tree now.
@@ -2784,7 +2877,8 @@ public sealed class AgentService(
     /// An agent's fold and rows, measured and checked: nothing is written, and every refusal of either is collected.
     /// <paramref name="mode"/> is how far the rows are held to what applying them would refuse: a dry run shows a cell
     /// that would lose stored text, and a run that goes on to write refuses it unless it was accepted. A run's fold
-    /// (<paramref name="byRun"/>) holds its rows to no <c>closure.json</c>.
+    /// (<paramref name="byRun"/>) holds its rows to no <c>closure.json</c>. Asked only what the agent changed itself
+    /// (<paramref name="ownOnly"/>), it measures no merge, and no plan of it is to be written.
     /// </summary>
     private async Task<Measured> MeasureAsync(
         HarnessContext context,
@@ -2796,7 +2890,8 @@ public sealed class AgentService(
         bool deleting,
         bool byRun,
         AnchorBatchMode mode,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        bool ownOnly = false)
     {
         var main = context.Layout.MainCheckoutRoot;
         var verb = deleting ? "deleted" : "folded";
@@ -2816,7 +2911,7 @@ public sealed class AgentService(
                 seed,
                 allowances.Settled,
                 policy,
-                Changes(context, layout, record.Name, keeping: mode != AnchorBatchMode.Plan),
+                ownOnly ? null : Changes(context, layout, record.Name, keeping: mode != AnchorBatchMode.Plan),
                 Floor(context),
                 cancellationToken).ConfigureAwait(false);
         }
@@ -2851,9 +2946,11 @@ public sealed class AgentService(
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
-            return new Measured(plan, null, [], new AgentRowsPlan(new AnchorBatch([], []), []), CommandOutcome.Failed(
+            var why = $"its rows, or the registries they go in, cannot be read - {ex.Message.TrimEnd('.')}";
+
+            return new Measured(plan, null, [], new AgentRowsPlan(new AnchorBatch([], []), []) { Untold = why }, CommandOutcome.Failed(
                 HarnessExit.CommandFailed,
-                $"{Agent(record)} was not {verb}: its rows, or the registries they go in, cannot be read - {ex.Message.TrimEnd('.')}. {nothing}"));
+                $"{Agent(record)} was not {verb}: {why}. {nothing}"));
         }
 
         var (rowsPlan, request, all) = rows;
@@ -2925,7 +3022,7 @@ public sealed class AgentService(
 
         if (problems.Count > 0)
         {
-            return (new AgentRowsPlan(new AnchorBatch([], problems), []), new AnchorBatchRequest([]), declared);
+            return (new AgentRowsPlan(new AnchorBatch([], problems), []) { Untold = string.Join("; ", problems) }, new AnchorBatchRequest([]), declared);
         }
 
         var applied = (_store.ReadAppliedRows(layout, record.Name)?.Rows ?? []).ToDictionary(row => row.Id, AnchorIdMatch.Comparer);
@@ -2971,6 +3068,13 @@ public sealed class AgentService(
             {
                 Closure = [.. closure.Problems.Select(problem => problem.Problem)],
                 ClosureJudged = closure.Judged,
+                Registries = [.. batch.Registries.Select(change => new AgentOwnRegistry(
+                    AnchorRegistryLocator.Normalize(change.Registry.RelativePath),
+                    new FileIdentity(change.Before, _fold.IsExecutable(change.Registry.FullPath)),
+                    change.After))],
+
+                // A row refused is in no outcome, and what it would change in no registry's text.
+                Untold = batch.Rows.Count < declared.Count ? string.Join("; ", batch.Problems) : null,
             },
             request,
             declared);
@@ -3316,6 +3420,9 @@ public sealed class AgentService(
             NewRows = batch.UnnamedNew,
             LostCells = [.. batch.Unaccepted.Select(cell => cell.ToString())],
             OverCells = [.. batch.UnacceptedOver.Select(cell => cell.ToString())],
+            Own = plan.Own,
+            OwnRegistries = measured.Rows.Registries,
+            RowsUntold = measured.Rows.Untold,
         };
     }
 
@@ -3366,6 +3473,7 @@ public sealed class AgentService(
         {
             Mergeable = plan.Mergeable,
             Conflicting = plan.Conflicting,
+            TakenIn = [.. plan.Alike.Concat(plan.Merged.Select(merge => merge.Merge.Path)).Order(StringComparer.Ordinal)],
         };
 
     /// <summary>
@@ -3374,11 +3482,16 @@ public sealed class AgentService(
     /// </summary>
     /// <param name="plan">What the move measured.</param>
     /// <param name="policy">How each path both changed is resolved, which names the arm registry.</param>
-    private static AgentPlanned PlannedOf(RebasePlan plan, TwoChangePolicy policy)
+    /// <param name="finishing">
+    /// Whether it finishes a move that stopped part way, which recorded what it takes in as it began: what that move wrote
+    /// since reads as the agent's work until it is done.
+    /// </param>
+    private static AgentPlanned PlannedOf(RebasePlan plan, TwoChangePolicy policy, bool finishing)
         => Planned(plan.Taken, plan.Kept, [], [.. plan.Merged.Select(merge => merge.Path)], policy) with
         {
             Mergeable = plan.Mergeable,
             Conflicting = plan.Conflicting,
+            TakenIn = finishing ? [] : [.. plan.AlreadyThere.Concat(plan.Settled).Concat(plan.Merged.Select(merge => merge.Path)).Order(StringComparer.Ordinal)],
         };
 
     private static AgentPlanned Planned(IReadOnlyList<string> taken, IReadOnlyList<string> kept, IReadOnlyList<string> handed, IReadOnlyList<string> merged, TwoChangePolicy policy)
@@ -3439,13 +3552,17 @@ public sealed class AgentService(
     /// it is done - or has thrown part way, before the throw goes on - both under <paramref name="tree"/>, before it is let
     /// go. Whatever comes after - the verb's answer, a throw, a crash, a side-task's write let in once the hold is let go -
     /// the fold is settled by what it left; only a crash part way through the write itself leaves the ledger to read the
-    /// tree. From the command line there is no ledger, and nothing more is done than the write.
+    /// tree, with what the write wrote down of itself as it went all that is certain to be its own
+    /// (<see cref="Flow.FoldWrites"/>). A fold a person ran has no entry there, and nothing of its write is recorded: of
+    /// an agent of a run, only each path it changed itself is, and each registry its rows change
+    /// (<see cref="TakenByHand"/>).
     /// </summary>
-    private async Task<Written> WriteRecordedAsync(HarnessContext context, OrchestratorLayout layout, AgentRecord record, string path, SeedRecord seed, Measured measured, MachineWideHold tree, Flow.FoldIntent? intent)
+    private async Task<Written> WriteRecordedAsync(HarnessContext context, OrchestratorLayout layout, AgentRecord record, string path, SeedRecord seed, Measured measured, MachineWideHold tree, Flow.FoldIntent? intent, HoldersMet met)
     {
         if (intent is null)
         {
-            return await WriteAsync(context, layout, record, path, seed, measured, tree).ConfigureAwait(false);
+            TakenByHand(layout, record.Name, measured.Plan!.Own.Select(own => own.Path).Concat(RegistriesOf(measured.Rows.Batch.Rows)), met);
+            return await WriteAsync(context, layout, record, path, seed, measured, tree, writes: null).ConfigureAwait(false);
         }
 
         var main = context.Layout.MainCheckoutRoot;
@@ -3455,7 +3572,8 @@ public sealed class AgentService(
 
         try
         {
-            written = await WriteAsync(context, layout, record, path, seed, measured, tree).ConfigureAwait(false);
+            using var writes = intent.Writes();
+            written = await WriteAsync(context, layout, record, path, seed, measured, tree, writes).ConfigureAwait(false);
         }
         catch (Exception)
         {
@@ -3479,14 +3597,117 @@ public sealed class AgentService(
     }
 
     /// <summary>
+    /// What a command that writes answers, once <paramref name="outcome"/> is known: its line in the agent's log, and each
+    /// record it wrote beside its agent's own - the run's ledger, where it recorded what it took there - named after what
+    /// it says, however it ended.
+    /// </summary>
+    private CommandOutcome Recorded(OrchestratorLayout layout, string agent, string command, CommandOutcome outcome, HoldersMet met)
+        => _log.Record(layout, agent, command, met.Ledger is { } ledger ? outcome with { Details = [.. outcome.Details ?? [], $"ledger {ledger}"] } : outcome);
+
+    /// <summary>
+    /// Records, of an agent of a run, that a refresh or a move of its base is about to take in what the agent changed itself
+    /// at each path <paramref name="planned"/> takes in, under its holds, right before it writes anything: what a step told
+    /// before it, or, where a person ran it, only that it does (<see cref="TakenByHand"/>). Or why it does not go on, where
+    /// what it takes in, or what the worktree holds there, is not what the step told: its trees moved between the two, and
+    /// what was told is never recorded of another change.
+    /// </summary>
+    /// <param name="layout">The agent's orchestrator.</param>
+    /// <param name="record">The agent.</param>
+    /// <param name="worktree">Its worktree.</param>
+    /// <param name="planned">What the verb measured under its hold.</param>
+    /// <param name="told">What the step told; null where a person ran it.</param>
+    /// <param name="done">What was not done, where it does not go on.</param>
+    /// <param name="met">Told the ledger, and why it does not go on.</param>
+    /// <param name="cancellationToken">Stops the reading of what the worktree holds, before anything is recorded.</param>
+    private async Task<CommandOutcome?> TakingInAsync(
+        OrchestratorLayout layout,
+        AgentRecord record,
+        string worktree,
+        AgentPlanned planned,
+        AgentOwnTold? told,
+        string done,
+        HoldersMet met,
+        CancellationToken cancellationToken)
+    {
+        if (told is null)
+        {
+            TakenByHand(layout, record.Name, planned.TakenIn, met);
+            return null;
+        }
+
+        // A path that is not read was told from no file, so there is none to hold it to.
+        var read = (told.Own ?? []).Where(path => !path.Unread).ToList();
+        IReadOnlyDictionary<string, FileIdentity?> holding;
+
+        try
+        {
+            holding = await _fold.HoldingAsync(worktree, read.Select(path => path.Path), cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            return CommandOutcome.Failed(HarnessExit.CommandFailed, $"{Agent(record)} was not {done}: what it holds cannot be read - {ex.Message.TrimEnd('.')}. Nothing was written.");
+        }
+
+        var moved = planned.TakenIn.Except(told.TakenIn, StringComparer.Ordinal)
+            .Concat(told.TakenIn.Except(planned.TakenIn, StringComparer.Ordinal))
+            .Concat(read.Where(path => holding.GetValueOrDefault(path.Path) != path.After).Select(path => path.Path))
+            .Distinct(StringComparer.Ordinal)
+            .Order(StringComparer.Ordinal)
+            .ToList();
+
+        if (moved.Count > 0)
+        {
+            met.Reasons = [RefusalKind.Other];
+            return CommandOutcome.Refused(
+                $"{Agent(record)} was not {done}: what it would take in of the agent's own change is not what was told before it - "
+                + $"{string.Join(", ", moved.Select(path => $"'{path}'"))}. Nothing was written.");
+        }
+
+        Taking(layout, told.Instance, record.Name, told.Own?.Select(path => path.Path) ?? told.TakenIn, told.Changes, met);
+        return null;
+    }
+
+    /// <summary>
+    /// Records, of an agent of a run, that a command a person ran is about to take what the agent changed itself at
+    /// <paramref name="paths"/> - fold it, take it in with what the main tree holds alike, or hand it over - under the
+    /// command's holds, before it writes anything. No step told what it changed there, so the work item it is of holds a
+    /// doubt at each of them, and never nothing (<see cref="Flow.ItemChanges"/>).
+    /// </summary>
+    private void TakenByHand(OrchestratorLayout layout, string agent, IEnumerable<string> paths, HoldersMet met)
+        => Taking(layout, instance: null, agent, paths, told: null, met);
+
+    /// <summary>
+    /// Appends to the run's ledger that a command takes the agent's own change of <paramref name="paths"/>
+    /// (<see cref="Flow.FoldLedger.Move"/>): nothing of no path, nor outside a run. Where it does, <paramref name="met"/> is
+    /// told the ledger, which every exit after it names.
+    /// </summary>
+    private void Taking(OrchestratorLayout layout, string? instance, string agent, IEnumerable<string> paths, Flow.FlowOwnChanges? told, HoldersMet met)
+    {
+        if (paths.Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } taken && _fileSystem.FileExists(layout.FlowFile))
+        {
+            _ = new Flow.FoldLedger(_store, _fileSystem, _clock).Move(layout, instance, agent, taken, told);
+            met.Ledger = layout.FoldsFile;
+        }
+    }
+
+    /// <summary>
     /// Writes a measured fold into the main tree, records what it wrote as shared, then applies the rows the agent declared
     /// anew and records them as applied, never interrupted: the rows as written and the seed as recorded, or - once anything
     /// is written - what stopped it, as a change begun and not finished. All of it under <paramref name="tree"/>, the main
     /// tree's lock its caller took before it measured, so what is written is what was weighed - the rows it applies among
-    /// it, for they write the registries the repository keeps in its tree.
+    /// it, for they write the registries the repository keeps in its tree. What it writes into the main tree it writes down
+    /// in <paramref name="writes"/> as it goes, where that is given, and there that it records it as shared before it does.
     /// </summary>
     /// <exception cref="InvalidOperationException"><paramref name="tree"/> was let go: nothing is written outside the lock.</exception>
-    private async Task<Written> WriteAsync(HarnessContext context, OrchestratorLayout layout, AgentRecord record, string path, SeedRecord seed, Measured measured, MachineWideHold tree)
+    private async Task<Written> WriteAsync(
+        HarnessContext context,
+        OrchestratorLayout layout,
+        AgentRecord record,
+        string path,
+        SeedRecord seed,
+        Measured measured,
+        MachineWideHold tree,
+        Flow.FoldWrites? writes)
     {
         if (tree.Released)
         {
@@ -3495,7 +3716,7 @@ public sealed class AgentService(
 
         var main = context.Layout.MainCheckoutRoot;
         var plan = measured.Plan!;
-        var applied = await _fold.ApplyAsync(main, path, plan).ConfigureAwait(false);
+        var applied = await _fold.ApplyAsync(main, path, plan, writes is null ? null : writes.Wrote).ConfigureAwait(false);
         var progress = $"after writing {applied.Written.Count} of {ReportText.Counted(plan.Written.Count, "path")}"
             + (plan.Merged.Count == 0 ? string.Empty : $", merging {applied.Merged.Count} of {plan.Merged.Count}")
             + $" and removing {applied.Deleted.Count} of {plan.Deleted.Count}"
@@ -3507,6 +3728,7 @@ public sealed class AgentService(
         {
             var ledger = Ledger(layout, record.Name, seed);
             await _fold.FoldedAsync(ledger, plan, applied, main, path).ConfigureAwait(false);
+            writes?.Sharing();
             (folded, notes) = WriteSeed(layout, record.Name, ledger);
         }
         catch (Exception ex) when (Unfinished(ex))
@@ -4044,8 +4266,7 @@ public sealed class AgentService(
     /// <exception cref="OperationCanceledException">The command was stopped while it waited.</exception>
     private static async Task<MachineWideHold> TreeAsync(string main, HoldersMet met, CancellationToken cancellationToken)
     {
-        var tree = await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false)
-            ?? throw new OperationCanceledException(cancellationToken);
+        var tree = await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
 
         met.Waited = tree.Waited;
         return tree;
@@ -4600,7 +4821,7 @@ public sealed class AgentService(
         ArgumentNullException.ThrowIfNull(request);
 
         return UseCaseResult<AgentVerbFacts>.From(
-            await RefreshAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Request, request.Apply, cancellationToken, request.Json).ConfigureAwait(false));
+            await RefreshAskedAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Request, request.Told, request.Apply, request.Json, cancellationToken).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.RebaseAsync(RebaseAgentRequest, CancellationToken)"/>
@@ -4609,7 +4830,7 @@ public sealed class AgentService(
         ArgumentNullException.ThrowIfNull(request);
 
         return UseCaseResult<AgentVerbFacts>.From(
-            await RebaseAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Request, request.Apply, cancellationToken, request.Json).ConfigureAwait(false));
+            await RebaseAskedAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Request, request.Told, request.Apply, request.Json, cancellationToken).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.FoldAsync(FoldAgentRequest, CancellationToken)"/>
@@ -4617,8 +4838,23 @@ public sealed class AgentService(
     {
         ArgumentNullException.ThrowIfNull(request);
 
-        return UseCaseResult<AgentVerbFacts>.From(
-            await FoldHeldAsync(request.StartDirectory, request.Orchestrator, request.Agent, request.Allowances, request.Expected, request.Intent, request.ByRun, request.Apply, request.Json, cancellationToken).ConfigureAwait(false));
+        if (request is { OwnOnly: true, Apply: true })
+        {
+            throw new InvalidOperationException("A fold that measures no merge is never applied.");
+        }
+
+        return UseCaseResult<AgentVerbFacts>.From(await FoldHeldAsync(
+            request.StartDirectory,
+            request.Orchestrator,
+            request.Agent,
+            request.Allowances,
+            request.Expected,
+            request.Intent,
+            request.ByRun,
+            request.OwnOnly,
+            request.Apply,
+            request.Json,
+            cancellationToken).ConfigureAwait(false));
     }
 
     /// <inheritdoc cref="IAgentService.DeleteAsync(DeleteAgentRequest, CancellationToken)"/>
@@ -4653,6 +4889,12 @@ public sealed class AgentService(
 
         /// <summary>How long the apply waited for the main tree's lock, which a side-task held; zero where it did not wait.</summary>
         public TimeSpan Waited { get; set; }
+
+        /// <summary>
+        /// The run's ledger of its folds, where the command recorded in it what it takes of the agent's own change;
+        /// <see langword="null"/> where it recorded nothing there.
+        /// </summary>
+        public string? Ledger { get; set; }
 
         /// <summary>The reasons the --apply's own measure was refused for, by kind, where it typed any; empty otherwise.</summary>
         public IReadOnlyList<RefusalKind> Reasons { get; set; } = [];

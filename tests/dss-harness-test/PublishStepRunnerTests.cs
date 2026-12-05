@@ -263,7 +263,8 @@ public sealed class PublishStepRunnerTests
     /// With none open, a pull request is opened from the run's branch to the remote's default branch on the repository
     /// the remote's address names - its title the step's, its body the text the engine filled, written to the step's
     /// directory for the forge's tool to read - and the step answers its number and address, created; each call of the
-    /// forge given the step's limit, else its own, and a draft opened as one.
+    /// forge given the step's limit, else its own, and a draft opened as one; each started in the step's own directory,
+    /// never the main checkout, git told to look for no repository above it.
     /// </summary>
     [Fact]
     public async Task APullRequest_IsOpenedWhereNoneIsOpen_OnTheRemotesRepository_AgainstItsDefault()
@@ -293,7 +294,9 @@ public sealed class PublishStepRunnerTests
             PublisherCommands.All,
             command => command.Program == GhProcess.Executable && request.Arguments.Take(command.Leading.Count).SequenceEqual(command.Leading)));
         Assert.Equal([GhProcess.Limit, GhProcess.Limit, TimeSpan.FromMinutes(2), TimeSpan.FromMinutes(2)], requests.Select(request => request.Timeout));
-        Assert.All(requests, request => Assert.Equal(kit.Main, request.WorkingDirectory));
+        Assert.All(requests, request => Assert.Equal(
+            (Path.GetDirectoryName(bodyFile), Path.GetDirectoryName(Path.GetDirectoryName(bodyFile))),
+            (request.WorkingDirectory, request.Environment["GIT_CEILING_DIRECTORIES"])));
         Assert.Equal("the body\n", File.ReadAllText(bodyFile));
     }
 
@@ -367,7 +370,8 @@ public sealed class PublishStepRunnerTests
 
     /// <summary>
     /// A remote reached over ssh by an alias - one account among several - names the repository on the host ssh's
-    /// configuration gives the alias; where ssh cannot say, the forge's tool reads the remotes itself, no --repo given.
+    /// configuration gives the alias; where ssh cannot say, on the host as the address names it, as the forge's tool takes
+    /// it then: the tool is always given the repository by name, and reads no remote of the main checkout itself.
     /// </summary>
     [Fact]
     public async Task ARemoteOverSsh_NamesTheRepositoryOnTheHostSshDials()
@@ -386,7 +390,7 @@ public sealed class PublishStepRunnerTests
                 ["-G", "work-gh"],
                 ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository", "--repo", "github.com/acme/widgets", "--base", "main", "--head", "work", "--limit", "100"],
                 ["-G", "work-gh"],
-                ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository", "--base", "main", "--head", "work", "--limit", "100"],
+                ["pr", "list", "--state", "open", "--json", "number,url,isCrossRepository", "--repo", "work-gh/acme/widgets", "--base", "main", "--head", "work", "--limit", "100"],
             ],
             requests.Select(request => request.Arguments.ToArray()));
     }
@@ -544,7 +548,7 @@ public sealed class PublishStepRunnerTests
     private static async Task RecordedAsync(OrchestrationKit kit, string head, string sha)
     {
         var ledger = new FoldLedger(kit.Harness.OrchestrationStore, kit.Harness.FileSystem, TimeProvider.System);
-        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, Token);
+        var fold = await ledger.IntendAsync(kit.Layout, kit.Main, "fold", 1, "fold", "a1", new AgentPlanned([], [], [], [], null) { Written = ["a.txt"] }, FlowOwnChanges.None, Token);
 
         ledger.Committed(kit.Layout, ledger.Staging(kit.Layout, "commit", 1, head, [new FlowCommitPath("a.txt", null)], [fold]), sha);
     }

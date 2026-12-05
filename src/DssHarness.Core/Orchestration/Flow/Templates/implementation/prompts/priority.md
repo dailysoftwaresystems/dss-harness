@@ -13,19 +13,15 @@ Choose what this run works on. No request was given, so the choice is yours.
 
 {ci.red}
 
-- The baseline: the repository's own tests, run on the tree as this run found it. Passed: {baseline.passed}. Red legs:
-
-{baseline.red}
-
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
 
 ## What to do
 
-1. Read the handoff, and check what it says against the tree and the git log before you rely on it.
+1. Read the handoff, and check what it says against the tree and its history - `git_history`'s `log` - before you
+   rely on it.
 2. Read the backlog and the open rows.
-3. Weigh CI and the baseline. A red CI leg is the priority, and its repair is the work; with a plan given, it is a
-   stop instead, for a person to say whether the plan goes ahead beside it. Red baseline tests in files the work will
-   change, or that test them, are its blockers; others you report in `preExisting`.
+3. Weigh CI. A red CI leg is the priority, and its repair is the work; with a plan given, it is a stop instead, for a
+   person to say whether the plan goes ahead beside it.
 4. Choose one piece of work, and find what stands in its way. Where nothing is red and no source above names open
    work, there is nothing to choose from: choose nothing, and write one stop that asks the person what this run
    should do, with the choices you can see and the one you recommend. Say in the request that the work waits for

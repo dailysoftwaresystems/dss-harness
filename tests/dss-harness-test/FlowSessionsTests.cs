@@ -895,6 +895,19 @@ public sealed class FlowSessionsTests
             Path.TrimEndingDirectorySeparator(tree).Length + 1 + "build".Length + 1 + variant.DirectoryName.Length + 1 + inTree.Worktrees.PathBudgetReserve + inTree.Worktrees.PathBudgetMargin,
             alone.RequiredLength);
 
+        // A step that keeps a shard form runs legs too, whichever one its expression yields.
+        var keeping = Parse("""
+            name: flow
+            steps:
+              - name: keep
+                type: shard-form
+                in: made
+                leg: 'input.leg'
+                shards: '2'
+                form: 'input.form'
+            """);
+        Assert.Equal(inCopy.RequiredLength, FlowRunPaths.AtStart(new PathBudget(platform), new HarnessContext(layout, config), "r1", keeping, platform.PlatformKey).Result.RequiredLength);
+
         // A file the tree holds is counted as it lies below the tree: its path after one separator - alone where no leg
         // builds on this machine, and where one does only as it is the deeper.
         var bare = Limited(40);

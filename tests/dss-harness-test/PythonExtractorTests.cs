@@ -2,7 +2,8 @@ using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
-using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
+using DssHarness.Core.Codebase.Pytest;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
@@ -291,6 +292,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             Nodes =
             [
                 new("python:pkg.cart", CodeNodeKinds.Namespace, (1, 60)),
+                new("python:pkg/cart.py.(module)", CodeNodeKinds.Member, (1, 60)),
                 new("python:pkg.cart.MAX_LINES", CodeNodeKinds.Member, (9, 9)),
                 new("python:pkg.cart.default_tag", CodeNodeKinds.Member, (10, 10)),
                 new("python:pkg.cart.CartError", CodeNodeKinds.Type, (13, 14)),
@@ -310,6 +312,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 new CodeEdge("file:pkg/cart.py", "file:pkg/lines.py", CodeEdgeKinds.Imports, 6, CodeConfidences.Exact),
                 new CodeEdge("file:pkg/cart.py", "file:shared.py", CodeEdgeKinds.Imports, 7, CodeConfidences.Exact),
                 new CodeEdge("file:pkg/cart.py", "file:pkg/base.py", CodeEdgeKinds.Imports, 5, CodeConfidences.Exact),
+                new CodeEdge("file:pkg/cart.py", "file:pkg/__init__.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.cart.Cart", "python:pkg.base.BaseCart", CodeEdgeKinds.Inherits, 18, CodeConfidences.Unique),
                 new CodeEdge("python:pkg.cart.Cart", "python:pkg.base.Ordered", CodeEdgeKinds.MixesIn, 18, CodeConfidences.Unique),
                 new CodeEdge("python:pkg.cart.Cart.lines", "python:pkg.lines.Line", CodeEdgeKinds.References, 19, CodeConfidences.Unique),
@@ -323,8 +326,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 new CodeEdge("python:pkg.cart.Cart.parse", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 43, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.cart.describe", "python:shared.money", CodeEdgeKinds.Uses, 54, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.cart.describe", "python:pkg.cart.total", CodeEdgeKinds.Calls, 56, CodeConfidences.Exact),
-                new CodeEdge("python:pkg.cart", "python:pkg.cart.describe", CodeEdgeKinds.Calls, 60, CodeConfidences.Exact),
-                new CodeEdge("python:pkg.cart", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 60, CodeConfidences.Exact),
+                new CodeEdge("python:pkg/cart.py.(module)", "python:pkg.cart.describe", CodeEdgeKinds.Calls, 60, CodeConfidences.Exact),
+                new CodeEdge("python:pkg/cart.py.(module)", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 60, CodeConfidences.Exact),
             ],
         },
         new("pkg/base.py", Base)
@@ -425,6 +428,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             [
                 new CodeEdge("file:tests/test_cart.py", "file:pkg/cart.py", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact),
                 new CodeEdge("file:tests/test_cart.py", "file:pkg/lines.py", CodeEdgeKinds.Imports, 4, CodeConfidences.Exact),
+                new CodeEdge("file:tests/test_cart.py", "file:tests/conftest.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact),
                 new CodeEdge("python:tests.test_cart.test_total_counts_every_line", "python:pkg.lines.make_line", CodeEdgeKinds.Tests, 13, CodeConfidences.Unique),
                 new CodeEdge("python:tests.test_cart.test_total_counts_every_line", "python:pkg.cart.total", CodeEdgeKinds.Tests, 14, CodeConfidences.Unique),
                 new CodeEdge("python:tests.test_cart.empty_cart", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 9, CodeConfidences.Unique),
@@ -472,7 +476,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ],
             Edges =
             [
-                new CodeEdge("python:pkg.forms", "python:pkg.forms.LIMIT", CodeEdgeKinds.Uses, 15, CodeConfidences.Exact),
+                new CodeEdge("python:pkg/forms.py.(module)", "python:pkg.forms.LIMIT", CodeEdgeKinds.Uses, 15, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.forms.orders", "python:pkg.forms.retry", CodeEdgeKinds.Calls, 27, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.forms.orders", "python:pkg.forms.open", CodeEdgeKinds.Uses, 28, CodeConfidences.Exact),
                 new CodeEdge("python:pkg.forms.orders", "python:pkg.forms.open", CodeEdgeKinds.Calls, 30, CodeConfidences.Exact),
@@ -570,7 +574,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         var add = "python:pkg.cart.Cart.add";
         var flush = "python:pkg.cart.Cart.flush";
         var describe = "python:pkg.cart.describe";
-        var module = "python:pkg.cart";
+        var module = "python:pkg/cart.py.(module)";
 
         // __init__: self.owner and self.limit are fields of Cart it declares, no uses of them.
         Assert.Equal(
@@ -609,7 +613,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             References(cart, describe));
         Assert.Equal([1], cart.References.Where(reference => reference.From == describe && reference.Name == "total").Select(reference => reference.Arity));
 
-        // The top's own code: the module's.
+        // The top's own code: that of the node it has.
         Assert.Equal(
             [("describe", CodeEdgeKinds.Calls, 60, (string?)null), ("Cart", CodeEdgeKinds.Instantiates, 60, (string?)null)],
             References(cart, module));
@@ -659,6 +663,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
                 (4, "lines/make_line/__init__.py", "lines.py", "make_line", (string?)null, true, false),
                 (2, "../shared/__init__.py", "../shared.py", "formatted", "money", true, false),
                 (4, "../shared/money/__init__.py", "../shared.py", "formatted", (string?)null, true, false),
+                (1, "__init__.py", "__init__.py", "(before)", (string?)null, false, false),
             ],
             Runs(cart));
 
@@ -671,7 +676,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         // What from ..shared import money as formatted binds: the module shared.money, else the name money shared binds, by formatted.
         Assert.Equal(
             [("../shared/money/__init__.py", false, (string?)null), ("../shared/money.py", false, null), ("../shared/__init__.py", true, "money"), ("../shared.py", true, "money")],
-            cart.Imports.TakeLast(4).Select(import => (import.Target, import.Binds, import.Show is { } show ? string.Join(',', show) : null)));
+            cart.Imports.SkipLast(1).TakeLast(4).Select(import => (import.Target, import.Binds, import.Show is { } show ? string.Join(',', show) : null)));
 
         // A file at the tree's root has the one directory to look in, then the roots of the layout.
         Assert.Equal(
@@ -681,7 +686,9 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         // from m import *: the module's published names alone, at the module's top its importers' too.
         var star = Read("pkg/stars.py", "from .cart import *\n");
-        Assert.Equal([(2, "cart/__init__.py", "cart.py", (string?)null, (string?)null, true, true)], Runs(star));
+        Assert.Equal(
+            [(2, "cart/__init__.py", "cart.py", (string?)null, (string?)null, true, true), (1, "__init__.py", "__init__.py", "(before)", (string?)null, false, false)],
+            Runs(star));
     }
 
     /// <summary>
@@ -712,7 +719,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         // In a package two deep: the package's own directories are passed over, the tree's root is the first tried.
         Assert.Contains(new CodeEdge("file:pkg/sub/mod.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
-        Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == "file:pkg/sub/mod.py" && edge.To != "file:helper.py");
+        Assert.DoesNotContain(linked.Edges, edge => edge.Kind == CodeEdgeKinds.Imports && edge.From == "file:pkg/sub/mod.py" && edge.To is not ("file:helper.py" or "file:pkg/sub/__init__.py"));
 
         // In the package's top: likewise.
         Assert.Contains(new CodeEdge("file:pkg/top.py", "file:helper.py", CodeEdgeKinds.Imports, 1, CodeConfidences.Exact), linked.Edges);
@@ -753,9 +760,10 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         return runs;
     }
     /// <summary>
-    /// What the reader cannot bind is marked dynamic with why: an attribute reached by <c>getattr</c>, a module named by
-    /// <c>importlib.import_module</c>, code a string holds in <c>exec</c>, and a call through a value a body binds; a call on a parameter
-    /// is bound by its name alone, never marked.
+    /// What the reader cannot bind is marked dynamic with why: an attribute <c>getattr</c> reaches and a module
+    /// <c>importlib.import_module</c> names by a name the code computes, code a string holds in <c>exec</c> - each finding a declaration
+    /// as the code runs - and a call through a value a body binds, which finds none; a call on a parameter is bound by its name alone,
+    /// never marked.
     /// </summary>
     [Fact]
     public void WhatTheReaderCannotBind_IsMarkedDynamicWithWhy()
@@ -767,7 +775,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
             def reach(obj, name, make):
                 getattr(obj, name)
-                importlib.import_module("pkg.lines")
+                importlib.import_module(name)
                 exec("x = 1")
                 make(name)
                 obj.add(name)
@@ -784,12 +792,13 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                (6, "an attribute reached by getattr: a name the code computes"),
-                (7, "a dynamic import: a module the code names by a computed name"),
-                (8, "a call of eval or exec: code a string holds"),
-                (9, "a call through the function value make"),
+                (6, "an attribute reached by getattr: a name the code computes", true),
+                (7, "a dynamic import: a module the code names by a computed name", true),
+                (8, "a call of eval or exec: code a string holds", true),
+                (9, "a call through the function value make", false),
             ],
-            extract.Dynamic.Select(mark => (mark.Line, mark.Why)));
+            extract.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Reflects)));
+        Assert.DoesNotContain(extract.Dynamic, mark => mark.Unread);
 
         // Each mark is of the kind that tells the limit of the help it shows, so an answer says of the file that limit and no other.
         Assert.Equal(
@@ -1318,6 +1327,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             """");
 
         Assert.Equal([(5, "a bracket that never closes: what follows it is read as held in it")], bracket.Dynamic.Select(mark => (mark.Line, mark.Why)));
+        Assert.All(bracket.Dynamic.Concat(strings.Dynamic), mark => Assert.Equal((true, false), (mark.Unread, mark.Reflects)));
         Assert.Equal(
             [(1, "a string that never closes: what follows its quote is read as its text"), (2, "a string that never closes: what follows its quote is read as its text")],
             strings.Dynamic.Select(mark => (mark.Line, mark.Why)));
@@ -1493,6 +1503,41 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
+    /// The names a module's top binds are what its statements say - what it declares, assigns and imports, then each name a
+    /// <c>global</c> statement declares, once - and are not read where its code may bind one there that no statement of it
+    /// says, the first place it may said: a write through <c>globals()</c>, or <c>vars()</c> or <c>locals()</c> given nothing -
+    /// <c>vars</c> given another's names reads them; a function's or a frame's globals; code a string holds, as <c>exec</c>
+    /// and <c>eval</c> run it; its own module reached through <c>sys.modules</c> or imported by its name, whose attributes are
+    /// its names; and a <c>__getattr__</c> or a <c>__dir__</c> of its own, by which it answers for names it binds nowhere.
+    /// </summary>
+    /// <param name="code">The module.</param>
+    /// <param name="names">The names its top binds, in order, parted by <c>|</c>; empty where none, or they are not read.</param>
+    /// <param name="unread">Why they are not read; none where they are.</param>
+    [Theory]
+    [InlineData("import pytest\n\n\ndef pytest_configure(config):\n    pass\n", "pytest|pytest_configure", null)]
+    [InlineData("def setup():\n    global pytest_plugins, cart\n    pytest_plugins = []\n\n\ncart = []\n", "setup|cart|pytest_plugins", null)]
+    [InlineData("import types\n\nnames = vars(types)\n", "types|names", null)]
+    [InlineData("globals()['pytest_configure'] = print\n", "", "its line 1 holds a call of globals, whose names are the module's, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("x = 1\nexec('pytest_plugins = []')\n", "", "its line 2 holds a call of exec, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("eval('1')\n", "", "its line 1 holds a call of eval, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("vars()['pytest_plugins'] = []\n", "", "its line 1 holds a call of vars with nothing given, whose names are those of where it is called, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("locals()['pytest_plugins'] = []\n", "", "its line 1 holds a call of locals, whose names are those of where it is called, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import sys\n\nsys.modules[__name__].pytest_plugins = []\n", "", "its line 3 holds its own module reached through sys.modules, whose attributes are its names, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import importlib\n\nimportlib.import_module(__name__).x = 1\n", "", "its line 3 holds its own module imported by its name, whose attributes are its names, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def f():\n    pass\n\n\nf.__globals__['x'] = 1\n", "", "its line 5 holds __globals__, which holds the names of a module's top, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("import sys\n\nsys._getframe().f_globals['x'] = 1\n", "", "its line 3 holds f_globals, which holds the names of a module's top, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def later():\n    exec('x = 1')\n\n\nglobals()['y'] = 2\n", "", "its line 2 holds a call of exec, whose code a string holds, by which its code may bind a name at its top that no statement of it says")]
+    [InlineData("def __getattr__(name):\n    return None\n", "", "its top binds __getattr__, by which its module answers for names no statement of it binds")]
+    [InlineData("def __dir__():\n    return []\n", "", "its top binds __dir__, by which its module answers for names no statement of it binds")]
+    public void AModulesTopNames_AreNotRead_WhereItsCodeMayBindOneThatNoStatementSays(string code, string names, string? unread)
+    {
+        var (bound, why) = new PythonExtractor().TopNames(new CodeFileInput("conftest.py", code));
+
+        Assert.Equal(unread, why);
+        Assert.Equal(names.Length == 0 ? [] : names.Split('|'), bound);
+    }
+
+    /// <summary>
     /// A name a file neither declares nor imports binds nothing, though another module of the repository declares it: a Python name is
     /// looked up in the module's own names and its imports, and in no other module's, so the repository's declarations are not looked
     /// through for it - as they are for a language whose files share one scope.
@@ -1535,8 +1580,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         var extract = Read("pkg/m.py", "import os; LIMIT = 3\nfrom .lines import Line; Line()\n");
 
         Assert.Contains(extract.Nodes, node => node.Id == "python:pkg.m.LIMIT");
-        Assert.Equal(["os", "Line"], Runs(extract).Select(run => run.Prefix).OfType<string>());
-        Assert.Contains(("Line", CodeEdgeKinds.Instantiates, 2, (string?)null), References(extract, "python:pkg.m"));
+        Assert.Equal(["os", "Line", "(before)"], Runs(extract).Select(run => run.Prefix).OfType<string>());
+        Assert.Contains(("Line", CodeEdgeKinds.Instantiates, 2, (string?)null), References(extract, "python:pkg/m.py.(module)"));
     }
 
     /// <summary>
@@ -1563,7 +1608,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("app.py", Read("app.py", "from os import path\n\n\ndef where(a, b):\n    return path.join(a, b)\n")));
 
         Assert.Contains(new CodeEdge("python:blog.urls.routes", "python:blog.views.index", CodeEdgeKinds.Uses, 3, CodeConfidences.Exact), linked.Edges);
-        Assert.Contains(new CodeEdge("python:blog.urls", "python:blog.views.index", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
+        Assert.Contains(new CodeEdge("python:blog/urls.py.(module)", "python:blog.views.index", CodeEdgeKinds.Calls, 4, CodeConfidences.Exact), linked.Edges);
         Assert.Contains(new CodeEdge("python:pkg.main.run", "python:pkg.utils.parse", CodeEdgeKinds.Calls, 5, CodeConfidences.Exact), linked.Edges);
         Assert.DoesNotContain(linked.Edges, edge => edge.Kind != CodeEdgeKinds.Contains && edge.To is "python:shop.views.index" or "python:utils.parse" or "python:config.path.join");
     }
@@ -1781,8 +1826,8 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(CodeGraphLinker.Link(after).Edges, again.Edges);
         Assert.Equal(
-            [new CodeEdge("python:pkg.sub.mod", "python:helper.pack", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact)],
-            again.Edges.Where(edge => edge.From == "python:pkg.sub.mod" && edge.Kind == CodeEdgeKinds.Calls));
+            [new CodeEdge("python:pkg/sub/mod.py.(module)", "python:helper.pack", CodeEdgeKinds.Calls, 3, CodeConfidences.Exact)],
+            again.Edges.Where(edge => edge.From == "python:pkg/sub/mod.py.(module)" && edge.Kind == CodeEdgeKinds.Calls));
     }
 
     /// <summary>
@@ -1821,6 +1866,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal(
             [(1, "a def whose head the reader cannot read: its lines read as the code around it", PythonReading.UnreadHead), (3, "a class whose head the reader cannot read: its lines read as the code around it", PythonReading.UnreadHead)],
             broken.Dynamic.Select(mark => (mark.Line, mark.Why, mark.Kind)));
+        Assert.All(broken.Dynamic, mark => Assert.Equal((true, false), (mark.Unread, mark.Reflects)));
         CodeGraphContract.Signed(new PythonExtractor(), broken, "pkg/broken.py");
 
         // A soft keyword is a name wherever it heads no statement of its own: a function called match, and a field named case.
@@ -1828,7 +1874,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         Assert.Equal([("match", CodeEdgeKinds.Calls, 6, (string?)null), ("RULES", CodeEdgeKinds.Uses, 6, (string?)null)], References(soft, "python:pkg.soft.route"));
         Assert.Equal([2], soft.References.Where(reference => reference.From == "python:pkg.soft.route" && reference.Name == "match").Select(reference => reference.Arity));
         Assert.Equal(("field", 9), (Node(soft, "python:pkg.soft.case").SubKind, Node(soft, "python:pkg.soft.case").Start));
-        Assert.Equal([("match", CodeEdgeKinds.Calls, 10, (string?)null), ("RULES", CodeEdgeKinds.Uses, 10, (string?)null)], References(soft, "python:pkg.soft"));
+        Assert.Equal([("match", CodeEdgeKinds.Calls, 10, (string?)null), ("RULES", CodeEdgeKinds.Uses, 10, (string?)null)], References(soft, "python:pkg/soft.py.(module)"));
     }
 
     /// <summary>
@@ -2103,7 +2149,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     }
 
     /// <summary>
-    /// The module's own code and a class's are what they declare's readers: a name the module assigns read at its top is a use of it, and
+    /// The code of a module's top and a class's are what they declare's readers: a name the module assigns read at its top is a use of it, and
     /// a name the class declares read by the class's own code is the class's own, never a base's - a default of a method, read where the
     /// method is defined, sees it as the class body does.
     /// </summary>
@@ -2112,7 +2158,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     {
         var forms = Read("pkg/forms.py", Forms);
 
-        Assert.Equal([("check", CodeEdgeKinds.Calls, 15, (string?)null), ("LIMIT", CodeEdgeKinds.Uses, 15, (string?)null)], References(forms, "python:pkg.forms"));
+        Assert.Equal([("check", CodeEdgeKinds.Calls, 15, (string?)null), ("LIMIT", CodeEdgeKinds.Uses, 15, (string?)null)], References(forms, "python:pkg/forms.py.(module)"));
         Assert.Equal([("stamp", CodeEdgeKinds.Calls, 35, (string?)null), ("RATE", CodeEdgeKinds.Uses, 35, CodeQualifierKinds.This)], References(forms, "python:pkg.forms.Basket").Where(reference => reference.Line > 33));
         Assert.Equal([("__init__", CodeEdgeKinds.Overrides, 37, CodeQualifierKinds.Base), ("RATE", CodeEdgeKinds.Uses, 37, (string?)null)], References(forms, "python:pkg.forms.Basket.__init__"));
 
@@ -2346,6 +2392,207 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
         }
 
         Assert.DoesNotContain(Read("tests/helpers.py", "def test_like():\n    pass\n\n\nclass TestLike:\n    pass\n").Nodes, node => node.Test);
+    }
+
+    /// <summary>
+    /// What pytest collects tests by is the naming the file is read with, where its configuration sets one: a module its
+    /// <c>python_files</c> names - by its name, or by its path where a pattern holds a <c>/</c> - and in it each function, and each
+    /// method of a class pytest alone runs, its <c>python_functions</c> names - a name its top binds to a value among them - and each
+    /// class its <c>python_classes</c> names, each a prefix or a pattern as fnmatch reads it; a <c>TestCase</c>'s methods are
+    /// unittest's <c>test*</c> ones whatever it says. A setting it does not set is pytest's default.
+    /// </summary>
+    [Fact]
+    public void WhatPytestsNamingNames_IsATest_AndNothingElse()
+    {
+        const string text = """
+            import unittest
+
+
+            class CheckCart:
+                def check_adds(self):
+                    pass
+
+                def test_old(self):
+                    pass
+
+
+            class TestCart:
+                def check_old(self):
+                    pass
+
+
+            class Case(unittest.TestCase):
+                def test_x(self):
+                    pass
+
+                def check_y(self):
+                    pass
+
+
+            def check_free():
+                pass
+
+
+            def it_spec():
+                pass
+
+
+            def test_free():
+                pass
+
+
+            def make():
+                def check():
+                    pass
+
+                return check
+
+
+            check_made = make()
+            """;
+        var naming = Naming((PytestNaming.Files, ["check_*.py", "suites/*/flow_*.py"]), (PytestNaming.Classes, ["Check"]), (PytestNaming.Functions, ["check", "*_spec"]));
+
+        foreach (var path in new[] { "pkg/check_cart.py", "suites/a/flow_cart.py", "deep/suites/b/flow_cart.py" })
+        {
+            var module = path[..^3].Replace('/', '.');
+            Assert.Equal(
+                [$"python:{module}.CheckCart", $"python:{module}.CheckCart.check_adds", $"python:{module}.Case", $"python:{module}.Case.test_x", $"python:{module}.check_free", $"python:{module}.it_spec", $"python:{module}.check_made"],
+                Read(path, text, naming).Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
+        }
+
+        // A module the naming does not name is no pytest file, whatever pytest's defaults would say of it.
+        foreach (var path in new[] { "pkg/test_cart.py", "suites/flow_cart.py", "pkg/check_cart.pyi" })
+        {
+            Assert.DoesNotContain(Read(path, text, naming).Nodes, node => node.Test && node.Kind == CodeNodeKinds.Member && node.Name is "check_free" or "test_free");
+        }
+
+        // A setting the configuration does not set is pytest's default.
+        var files = Naming((PytestNaming.Files, ["check_*.py"]));
+        Assert.Equal(["TestCart", "Case", "test_x", "test_free"], Read("pkg/check_cart.py", text, files).Nodes.Where(node => node.Test).Select(node => node.Name));
+
+        // An empty list is no pattern, which collects nothing by it - pytest's defaults none either: a module of no name, a class
+        // and a function of no name; a TestCase's tests are unittest's whatever pytest's naming says.
+        Assert.DoesNotContain(Read("pkg/test_cart.py", text, Naming((PytestNaming.Files, []))).Nodes, node => node.Test && node.Name == "test_free");
+        Assert.Equal(["Case", "test_x"], Read("pkg/test_cart.py", text, Naming((PytestNaming.Classes, []), (PytestNaming.Functions, []))).Nodes.Where(node => node.Test).Select(node => node.Name));
+    }
+
+    /// <summary>
+    /// A file is read with every configuration of pytest's a run may take for it, each whole: a module is a test module where one
+    /// of those runs collects it, and its names tests where one of the runs that collect it names them - never a test one run
+    /// collects left out, and none that only a run that does not collect the module names. Where no run collects the module, a
+    /// class of it is a test base by any run's naming, for another file's class built on it is run by whichever collects that -
+    /// and by those alone: no run of its own runs a member of it on it, but unittest's test*, a TestCase run wherever it stands.
+    /// </summary>
+    [Fact]
+    public void EachRunAConfigurationMayTake_NamesTheTestsOfTheModulesItCollects()
+    {
+        const string text = "def check_free():\n    pass\n\n\ndef test_old():\n    pass\n";
+        var runs = Runs(Values((PytestNaming.Files, ["check_*.py"]), (PytestNaming.Functions, ["check"])), Values());
+
+        // The first run collects check_cart.py, by check: its test_old, which only the run of pytest's defaults names, is none.
+        Assert.Equal(["check_free"], Read("pkg/check_cart.py", text, runs).Nodes.Where(node => node.Test).Select(node => node.Name));
+
+        // The run of pytest's defaults collects test_cart.py, by test.
+        Assert.Equal(["test_old"], Read("pkg/test_cart.py", text, runs).Nodes.Where(node => node.Test).Select(node => node.Name));
+
+        // Two runs that both collect a module each name its tests.
+        var both = Runs(Values((PytestNaming.Files, ["test_*.py"]), (PytestNaming.Functions, ["check"])), Values());
+        Assert.Equal(["check_free", "test_old"], Read("pkg/test_cart.py", text, both).Nodes.Where(node => node.Test).Select(node => node.Name));
+
+        // No run collects helpers.py: a class of it may be a test base by either run's naming, and pytest runs none of its
+        // members on it.
+        const string Base = "import unittest\n\n\nclass Shared(unittest.TestCase):\n    def check_a(self):\n        pass\n\n    def test_b(self):\n        pass\n\n    def other(self):\n        pass\n";
+        Assert.Equal(["Shared", "test_b"], Read("pkg/helpers.py", Base, runs).Nodes.Where(node => node.Test).Select(node => node.Name));
+        Assert.Equal([("check_a", true), ("test_b", false)], Read("pkg/helpers.py", "from base import Base\n\n\nclass Shared(Base):\n    def check_a(self):\n        pass\n\n    def test_b(self):\n        pass\n\n    def other(self):\n        pass\n", runs).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => (node.Name, node.Listed!.BuiltOn)));
+    }
+
+    /// <summary>
+    /// A class's member - a method, or a name it binds, by one rule - that no run of its own file runs on the class is no test of
+    /// it, and is listed for the classes built on it alone (<see cref="ExtractTest.BuiltOn"/>): of a class pytest alone runs, one
+    /// only another file's run names (<see cref="FileSettings.Anywhere"/>); of a class its bases may make either runner's, one
+    /// neither a run of its own file nor unittest's test* names - one that only may be a <c>TestCase</c> among them; and of a
+    /// <c>TestCase</c> the file knows is one, whose tests unittest's loader names by test* alone, none pytest's naming names is
+    /// listed at all. One a run of its own file runs there is its class's test, as ever. Each so listed, bound to a value the
+    /// reader does not read, is marked: it may run any code of the file's projects.
+    /// </summary>
+    [Fact]
+    public void AMemberOnlyAnotherFilesRunNames_IsRunByAClassBuiltOnItsClassAlone()
+    {
+        const string text = "import unittest\nfrom base import Base\n\n\nclass TestBase:\n    def check_more(self):\n        pass\n\n    def test_own(self):\n        pass\n\n    check_also = make()\n\n    test_bound = make()\n\n\nclass TestShop(Base):\n    def check_shop(self):\n        pass\n\n    check_kept = make()\n\n\nclass TestCart(unittest.TestCase):\n    def check_case(self):\n        pass\n\n    check_bound = make()\n\n    def test_case(self):\n        pass\n\n    test_case_bound = make()\n";
+        IReadOnlyList<FileSettings> settings = [new FileSettings(PytestNaming.Kind, [Values()]) { Anywhere = [Values(), Values((PytestNaming.Functions, ["check"]))] }];
+        var members = Read("tests/test_shop.py", text, settings).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).ToList();
+
+        Assert.Equal(
+            [
+                ("check_more", false, true), ("test_own", true, false), ("check_also", false, true), ("test_bound", true, false),
+                ("check_shop", false, true), ("check_kept", false, true),
+                ("test_case", true, false), ("test_case_bound", true, false),
+            ],
+            members.Select(node => (node.Name, node.Test, node.Listed!.BuiltOn)));
+        Assert.All(members, node => Assert.True(node.Listed!.ByType));
+
+        // Nor does a run of its own file name one of a TestCase's: unittest's loader names them, by test* alone.
+        const string cart = "import unittest\n\n\nclass TestCart(unittest.TestCase):\n    def check_case(self):\n        pass\n\n    check_bound = make()\n\n    def test_case(self):\n        pass\n";
+        Assert.Equal(["test_case"], Read("tests/test_cart.py", cart, Naming((PytestNaming.Functions, ["check"]))).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => node.Name));
+
+        // A class that only may be a TestCase, by a base another file declares, lists what any run's naming names too - for the
+        // classes built on it alone, and no test by its type: where the link finds no TestCase among its bases, a pytest class
+        // built on it runs them. Its test* are its own, by its type, as ever.
+        const string helper = "from lib.mixins import Mixin\n\n\nclass Helper(Mixin):\n    def check_ok(self):\n        assert total()\n\n    check_bound = make()\n\n    def test_own(self):\n        pass\n\n\nclass TestY(Helper):\n    pass\n";
+        Assert.Equal(
+            [("check_ok", false, false, true), ("check_bound", false, false, true), ("test_own", false, true, false)],
+            Read("tests/test_x.py", helper, settings).Nodes.Where(node => node.Kind == CodeNodeKinds.Member && node.Listed is not null).Select(node => (node.Name, node.Test, node.TestByType, node.Listed!.BuiltOn)));
+
+        // A name a class binds to a value the reader does not read is marked wherever it is listed: one only another file's run
+        // names, listed for the classes built on it alone, as one its own run names - either may run any code of its projects.
+        const string unread = "class TestBase:\n    check_also = CASES[\"x\"]\n\n    test_also = CASES[\"y\"]\n";
+        Assert.Equal(
+            [(2, PythonReading.BoundTest), (4, PythonReading.BoundTest)],
+            Read("lib/test_base.py", unread, settings).Dynamic.Where(mark => mark.ProjectWide).Select(mark => (mark.Line, mark.Kind)));
+    }
+
+    /// <summary>
+    /// pytest matches a module's pattern and a class's or a function's pattern by fnmatch, which ignores letters' case on Windows
+    /// and keeps it on Linux and macOS, and one tree is tested on either: a pattern matches either way, its path's too; a prefix
+    /// is matched by startswith, case as written everywhere.
+    /// </summary>
+    [Fact]
+    public void APattern_MatchesEitherCase_AndAPrefixItsOwn()
+    {
+        const string text = "class CartCHECK:\n    def check_a(self):\n        pass\n\n    def Check_b(self):\n        pass\n\n\ndef Check_free():\n    pass\n\n\ndef it_spec():\n    pass\n";
+        var naming = Naming((PytestNaming.Files, ["check_*.py", "suites/*/flow_*.py"]), (PytestNaming.Classes, ["*Check"]), (PytestNaming.Functions, ["check", "*_SPEC"]));
+
+        foreach (var path in new[] { "pkg/Check_Cart.py", "Suites/A/FLOW_cart.py" })
+        {
+            Assert.Equal(["CartCHECK", "check_a", "it_spec"], Read(path, text, naming).Nodes.Where(node => node.Test).Select(node => node.Name));
+        }
+
+        // pytest's own default, test_*.py, matches Test_cart.py on Windows; its prefix test names no Test_old.
+        Assert.Equal(["test_new"], Read("pkg/Test_cart.py", "def Test_old():\n    pass\n\n\ndef test_new():\n    pass\n").Nodes.Where(node => node.Test).Select(node => node.Name));
+    }
+
+    /// <summary>
+    /// A pattern of pytest's naming is matched as Python's fnmatch matches it: a <c>*</c> any run of characters, a <c>/</c> among
+    /// them, a <c>?</c> any one, a <c>[...]</c> one of those it holds - a range, a <c>]</c> right after its <c>[</c> - or of none after
+    /// a <c>!</c>, a <c>[</c> no <c>]</c> closes itself, letters' case as written; one written from a disk's root or holding a
+    /// backslash is one the reader cannot match to a path of the tree.
+    /// </summary>
+    [Fact]
+    public void APytestPattern_IsMatchedAsFnmatchMatchesIt()
+    {
+        (string Text, string Pattern, bool Matches)[] cases =
+        [
+            ("test_cart.py", "test_*.py", true), ("test_.py", "test_*.py", true), ("cart_test.py", "test_*.py", false), ("a/b/c.py", "a*c.py", true),
+            ("check1.py", "check?.py", true), ("check12.py", "check?.py", false), ("checkb.py", "check[a-c].py", true), ("checkd.py", "check[a-c].py", false),
+            ("checkd.py", "check[!a-c].py", true), ("check].py", "check[]].py", true), ("check[.py", "check[.py", true), ("Check.py", "check*.py", false),
+            ("aaab", "*a*b", true), ("aaa", "*a*b", false), (string.Empty, "*", true), ("x", string.Empty, false),
+        ];
+
+        Assert.All(cases, one => Assert.Equal(one.Matches, PytestNaming.Matches(one.Text, one.Pattern)));
+        Assert.Equal([true, true, true, false, false], new[] { "/srv/test_*.py", "C:/test_*.py", "tests\\test_*.py", "tests/test_*.py", "test_*.py" }.Select(PytestNaming.Unmatchable));
+
+        // fnmatch.fnmatch on some system: case as written, or both sides in lower case, as Windows' normcase makes them.
+        Assert.Equal([true, true, true, false], new[] { ("Check.py", "check*.py"), ("CHECKB.py", "check[a-c].py"), ("check.py", "CHECK*.PY"), ("checkd.py", "check[a-c].py") }.Select(one => PytestNaming.Fnmatch(one.Item1, one.Item2)));
     }
 
     /// <summary>
@@ -2790,7 +3037,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             ("pkg/app.py", Read("pkg/app.py", "from .fast import Cart\n\nmade = Cart()\n")));
 
         Assert.Equal(["json", "TYPE_CHECKING", "Cart"], fast.Published!);
-        Assert.All(fast.Imports, import => Assert.True(import.Reexports));
+        Assert.All(fast.Imports, import => Assert.Equal(import.Prefix != "(before)", import.Reexports));
         Assert.Contains(new CodeEdge("python:pkg.app.made", "python:pkg.cart.Cart", CodeEdgeKinds.Instantiates, 3, CodeConfidences.Unique), linked.Edges);
     }
 
@@ -2804,6 +3051,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
     [Fact]
     public void WhatEitherPlaceGives_IsACandidateOfEach_ThoughOnePlaceAloneDeclaresIt()
     {
+        const string run = "python:tools/run.py.(module)";
         var linked = Link(
             ("tools/helper.py", Read("tools/helper.py", "def pack(): ...\n\n\ndef solo(): ...\n\n\nclass Box:\n    def create(self): ...\n")),
             ("helper.py", Read("helper.py", "def pack(): ...\n")),
@@ -2811,19 +3059,19 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
         Assert.Equal(
             [
-                new CodeEdge("python:tools.run", "python:helper.pack", CodeEdgeKinds.Calls, 4, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:tools.helper.pack", CodeEdgeKinds.Calls, 4, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:helper.pack", CodeEdgeKinds.Calls, 5, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:tools.helper.pack", CodeEdgeKinds.Calls, 5, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:tools.helper.solo", CodeEdgeKinds.Calls, 6, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:tools.helper.solo", CodeEdgeKinds.Calls, 7, CodeConfidences.Candidates),
-                new CodeEdge("python:tools.run", "python:tools.helper.Box.create", CodeEdgeKinds.Calls, 8, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:helper.pack", CodeEdgeKinds.Calls, 4, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:tools.helper.pack", CodeEdgeKinds.Calls, 4, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:helper.pack", CodeEdgeKinds.Calls, 5, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:tools.helper.pack", CodeEdgeKinds.Calls, 5, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:tools.helper.solo", CodeEdgeKinds.Calls, 6, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:tools.helper.solo", CodeEdgeKinds.Calls, 7, CodeConfidences.Candidates),
+                new CodeEdge(run, "python:tools.helper.Box.create", CodeEdgeKinds.Calls, 8, CodeConfidences.Candidates),
             ],
-            linked.Edges.Where(edge => edge.From == "python:tools.run" && edge.Kind == CodeEdgeKinds.Calls).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
+            linked.Edges.Where(edge => edge.From == run && edge.Kind == CodeEdgeKinds.Calls).OrderBy(edge => edge.Line).ThenBy(edge => edge.To, StringComparer.Ordinal));
         Assert.Equal(
-            [new CodeEdge("python:tools.run", "python:tools.helper.Box", CodeEdgeKinds.Uses, 8, CodeConfidences.Candidates)],
-            linked.Edges.Where(edge => edge.From == "python:tools.run" && edge.Kind == CodeEdgeKinds.Uses));
-        Assert.Equal([CodeGraphLimit.CandidateImports], linked.Signs["python:tools.run"]);
+            [new CodeEdge(run, "python:tools.helper.Box", CodeEdgeKinds.Uses, 8, CodeConfidences.Candidates)],
+            linked.Edges.Where(edge => edge.From == run && edge.Kind == CodeEdgeKinds.Uses));
+        Assert.Equal([CodeGraphLimit.CandidateImports], linked.Signs[run]);
     }
 
     /// <summary>
@@ -2894,7 +3142,7 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
             .Concat(Enumerable.Range(0, width).Select(at => new string(' ', depth) + $"v{at} = {at}"))
             .Append(new string(' ', depth) + "def m(self):")
             .Append(new string(' ', depth + 1) + "return self." + string.Join('.', Enumerable.Range(0, chain).Select(at => $"a{at}")));
-        var reading = new PythonReading("python", "pkg/wide.py", new CodeFileInput("pkg/wide.py", string.Join('\n', lines) + "\n").Text);
+        var reading = new PythonReading("python", "pkg/wide.py", new CodeFileInput("pkg/wide.py", string.Join('\n', lines) + "\n").Text, PytestNaming.Default);
 
         reading.Read();
         return reading.Work;
@@ -2977,10 +3225,23 @@ public sealed class PythonExtractorTests : CodeGraphExtractorContractTests<Pytho
 
     private static FileExtract Read(string path, string text) => new PythonExtractor().Extract(new CodeFileInput(path, text));
 
+    /// <summary><paramref name="text"/>, the file at <paramref name="path"/>, read with <paramref name="settings"/>, as the configurations above it give them.</summary>
+    private static FileExtract Read(string path, string text, IReadOnlyList<FileSettings> settings) => new PythonExtractor().Extract(new CodeFileInput(path, text) { Settings = settings });
+
+    /// <summary>The settings of pytest's naming of one run, each of <paramref name="values"/> set.</summary>
+    private static IReadOnlyList<FileSettings> Naming(params (string Name, string[] Words)[] values) => Runs(Values(values));
+
+    /// <summary>The settings of pytest's naming of each of <paramref name="runs"/>.</summary>
+    private static IReadOnlyList<FileSettings> Runs(params IReadOnlyDictionary<string, IReadOnlyList<string>>[] runs) => [new FileSettings(PytestNaming.Kind, runs)];
+
+    /// <summary>What one configuration sets, each of <paramref name="values"/>.</summary>
+    private static IReadOnlyDictionary<string, IReadOnlyList<string>> Values(params (string Name, string[] Words)[] values)
+        => values.ToDictionary(value => value.Name, value => (IReadOnlyList<string>)value.Words, StringComparer.Ordinal);
+
     private static CodeGraphFile Py(string path, string text) => new(path, "python", Read(path, text));
 
     private static CodeGraphLinked Link(params (string Path, FileExtract Extract)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]);
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "python", file.Extract))]));
 
     private static ExtractNode Node(FileExtract extract, string id) => Assert.Single(extract.Nodes, node => node.Id == id);
 

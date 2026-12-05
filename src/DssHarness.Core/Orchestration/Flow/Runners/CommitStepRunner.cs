@@ -78,11 +78,10 @@ public sealed class CommitStepRunner(
 
         // The tree's lock, from the first read of the main tree's git to the commit's own check: the branch, a set an
         // attempt before left staged, the index, each path's digest and its marks are read under it, so what is staged and
-        // committed is what they weighed - a side-task's write or command waits it out, as the step waits out theirs, and
+        // committed is what they weighed - a side-task's write or leg waits it out, as the step waits out theirs, and
         // what the step waited out for it is what its record says. The step's own stop ends the wait, nothing read or
         // staged. One hold for all of it: a second take on another thread would wait on this one forever.
-        using var tree = await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false)
-            ?? throw new OperationCanceledException(cancellationToken);
+        using var tree = await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false);
 
         // The run's work is committed on the branch it started on, or not at all.
         if (place.OffItsBranch(run.Instance, await git.GetBranchAsync(main, cancellationToken).ConfigureAwait(false), "staged") is { } off)
@@ -115,8 +114,10 @@ public sealed class CommitStepRunner(
         }
 
         // A path git ignores no commit takes, whatever it holds: it is marked so, and left out - asked again each time, as
-        // the rules may have changed.
-        var asked = owed.Paths.Select(path => path.Path).ToList();
+        // the rules may have changed. One below a link is none the tree holds, and is asked of nothing that would look
+        // through the link.
+        var linked = owed.Paths.Select(path => path.Path).Where(path => UnfollowedFiles.IsBelowLink(fileSystem, main, path)).ToHashSet(StringComparer.Ordinal);
+        var asked = owed.Paths.Select(path => path.Path).Where(path => !linked.Contains(path)).ToList();
         var ignored = await git.FindIgnoredAsync(main, asked, cancellationToken).ConfigureAwait(false);
         ledger.Ignored(layout, asked, ignored);
 
@@ -130,18 +131,19 @@ public sealed class CommitStepRunner(
         foreach (var path in weighed)
         {
             var full = Path.Combine(main, path.Path);
-            var holds = await FileContentHash.OfFileAsync(fileSystem, full, cancellationToken).ConfigureAwait(false);
+            var below = linked.Contains(path.Path);
+            var holds = below ? null : await FileContentHash.OfFileAsync(fileSystem, full, cancellationToken).ConfigureAwait(false);
+            var clean = differing?.Contains(path.Path) == false;
 
             // Where no file is, a path that holds anything else - a directory, a repository made there among what one may
             // be - is no deletion a fold left, whatever HEAD holds: changed since. Staged, git rm would ask a repository
-            // there for the state of its work tree, which its own git answers by running its own configuration.
-            if (holds is null && fileSystem.KindOf(full) != PathKind.None)
+            // there for the state of its work tree, which its own git answers by running its own configuration. Nor is one
+            // below a link, which git stages nothing of or looks through, until HEAD holds none there either.
+            if (below ? !clean : holds is null && fileSystem.KindOf(full) != PathKind.None)
             {
                 changed.Add(path);
                 continue;
             }
-
-            var clean = differing?.Contains(path.Path) == false;
 
             // What its fold left, still to commit or committed by hand; else, held as HEAD holds it and not what the folds
             // found there, a commit made by hand of the path as a person changed it after; else changed since - edited and
@@ -319,12 +321,19 @@ public sealed class CommitStepRunner(
         return null;
     }
 
-    /// <summary>Whether the main tree holds at each of <paramref name="paths"/> what a staged set staged there: its digest, or no file for a deletion.</summary>
+    /// <summary>
+    /// Whether the main tree holds at each of <paramref name="paths"/> what a staged set staged there: its digest, or no
+    /// file for a deletion - and none below a link, where nothing is looked up.
+    /// </summary>
     private async Task<bool> AsStagedAsync(string main, IReadOnlyList<FlowCommitPath> paths, CancellationToken cancellationToken)
     {
         foreach (var path in paths)
         {
-            if (!string.Equals(await FileContentHash.OfFileAsync(fileSystem, Path.Combine(main, path.Path), cancellationToken).ConfigureAwait(false), path.Digest, StringComparison.Ordinal))
+            var holds = UnfollowedFiles.IsBelowLink(fileSystem, main, path.Path)
+                ? null
+                : await FileContentHash.OfFileAsync(fileSystem, Path.Combine(main, path.Path), cancellationToken).ConfigureAwait(false);
+
+            if (!string.Equals(holds, path.Digest, StringComparison.Ordinal))
             {
                 return false;
             }

@@ -102,6 +102,7 @@ public sealed class Memo<TKey, TAnswer>
 
             while (true)
             {
+                Work.Step();
                 var frame = frames.Peek();
 
                 if (frame.Dependencies.MoveNext())

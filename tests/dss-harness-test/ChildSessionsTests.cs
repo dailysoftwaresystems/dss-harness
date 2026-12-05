@@ -1290,7 +1290,7 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>A process table that cannot be read - as one whose reader could not be started - so a session's end reads no member of it, and signals none.</summary>
-    private sealed class WithheldTable : IProcessTable
+    internal sealed class WithheldTable : IProcessTable
     {
         public Task<ProcessTableReading> ReadAsync(CancellationToken cancellationToken = default)
             => Task.FromException<ProcessTableReading>(new IOException("the table is withheld"));
@@ -1337,7 +1337,7 @@ public sealed class ChildSessionsTests
     }
 
     /// <summary>A process id no process of this machine has.</summary>
-    private const int NoProcess = int.MaxValue - 3;
+    internal const int NoProcess = int.MaxValue - 3;
 
     /// <summary>The runner that starts contained children through the tool the build makes.</summary>
     private static ProcessRunner ContainingRunner()
@@ -1456,7 +1456,7 @@ public sealed class ChildSessionsTests
         };
 
     /// <summary>What an output wrote, line by line.</summary>
-    private static string[] Lines(StringWriter written) => Lines(written.ToString());
+    internal static string[] Lines(StringWriter written) => Lines(written.ToString());
 
     /// <summary>What a stream held, line by line.</summary>
     private static string[] Lines(string written)

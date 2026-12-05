@@ -4,10 +4,10 @@ using DssHarness.Core.Text;
 namespace DssHarness.Core.Agents.Policy;
 
 /// <summary>
-/// Reads a command whole before any rule is matched against it: what one client hands as an
-/// argument list and another as a shell string is flattened into commands, each a list of words,
-/// however the command hides its program - and what it cannot read whole it refuses to read, so
-/// the policy denies it.
+/// Reads a command whole: a runner's step or a set-up's line, an argument list, is flattened into the commands it runs,
+/// each a list of words, however the command hides its program - and what it cannot read whole it refuses to read, so the
+/// heavy check takes it as heavy by its program's name (<see cref="Execution.HeavyCommands"/>) and a set-up's confinement
+/// refuses it (<see cref="SetUps.SetUpConfinement"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -18,10 +18,12 @@ namespace DssHarness.Core.Agents.Policy;
 /// <c>then</c>, <c>do</c>, <c>done</c> and the rest - never join a command; a line a backslash
 /// continues is one line, <c>$'...'</c> is read with its escapes decoded, and a redirect's file is
 /// a word with its operator before it (<c>&gt;out.txt</c>). The <c>NAME=value</c> words before a
-/// program stay the command's own, its environment, and <c>env</c>'s pairs become them; wrappers
-/// (<c>env</c>, <c>nohup</c>, <c>time</c>, <c>timeout</c>, <c>nice</c>, <c>xargs</c>,
-/// <c>command</c>, <c>builtin</c>, <c>exec</c> and <c>busybox</c>) are stripped with their own
-/// options, a directory one starts its command in - <c>env -C</c>, as pwsh's
+/// program stay the command's own, its environment, and <c>env</c>'s, <c>cross-env</c>'s and <c>cmake -E env</c>'s pairs
+/// become them; wrappers (<c>env</c>, <c>cross-env</c>, <c>nohup</c>, <c>time</c>, <c>timeout</c>, <c>nice</c>,
+/// <c>xargs</c>, <c>command</c>, <c>builtin</c>, <c>exec</c>, <c>busybox</c> and <c>cmake -E</c>) are stripped with their own
+/// options, each read by its own grammar - an option a whole grammar does not name refused, never read as the program, and a
+/// word cross-env rewrites before it runs it refused - <c>cross-env-shell</c>'s words are the one command line it hands a
+/// shell, read as a script is; a directory one starts its command in - <c>env -C</c>, as pwsh's
 /// <c>-WorkingDirectory</c> - read as the <c>cd</c> before the command it is; <c>eval</c>'s words
 /// are joined into the one script it runs, read as a script is; it goes into
 /// <c>sh</c>/<c>bash</c>/<c>zsh -c</c> - and reads the words after the script as scripts too, for
@@ -31,18 +33,16 @@ namespace DssHarness.Core.Agents.Policy;
 /// its script among its words (<c>find -exec sh -c ...</c>) is gone into as well.
 /// </para>
 /// <para>
-/// What it cannot read whole it refuses, by a <see cref="NotSupportedException"/> naming why, and
-/// the policy denies what it was refused: a shell that reads its script from its
-/// input, a program named by an expansion - a variable, a substitution, a pattern, a brace - and an
-/// <c>xargs</c> that hands a shell its script from its input. What it does not see is said in
-/// help, not guessed at: the inside of a script file a command runs, and a program another program
-/// runs from words that do not name it.
+/// What it cannot read whole it refuses, by a <see cref="NotSupportedException"/> naming why: a shell that reads its
+/// script from its input, a program named by an expansion - a variable, a substitution, a pattern, a brace - and an
+/// <c>xargs</c> that hands a shell its script from its input. What it does not see is said in help, not guessed at: the
+/// inside of a script file a command runs, and a program another program runs from words that do not name it.
 /// </para>
 /// <para>
 /// A program is matched by its name as this reads it - its last segment, a Windows program's end
 /// (<c>.exe</c>, <c>.com</c>, <c>.cmd</c>, <c>.bat</c>, <c>.ps1</c>) folded away - without regard
 /// to case, so a wrapper or a shell named in either case is read as one: what this reads as a
-/// command that is not one can only meet a rule that would refuse it, never lose one.
+/// command that is not one can only make a command heavier, or a set-up's line refused, never the other way.
 /// </para>
 /// </remarks>
 public static partial class CommandAnalysis
@@ -51,7 +51,7 @@ public static partial class CommandAnalysis
     /// The commands an argument list runs: the list as it is, and a script one of its words names
     /// gone into, its environment first where it carries one.
     /// </summary>
-    /// <param name="argv">The command as the tool runtime hands it: a program and its arguments, never a shell string.</param>
+    /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
     /// <param name="splitByItsProgram">
     /// Whether the program is handed its words as one command line that it splits itself, as every program on Windows
     /// is: a Cygwin or MSYS program, and one a C runtime's wildcard expansion is linked into, expands the patterns and
@@ -59,21 +59,132 @@ public static partial class CommandAnalysis
     /// handed its words as they are, and nothing expands them.
     /// </param>
     /// <param name="inputGiven">
-    /// Whether the program is given an input this does not see - the text the tool runtime writes to it - which a program
-    /// that reads its script from its input would run (<see cref="AnalyzedCommand.InputGiven"/>).
+    /// Whether the program is given an input this does not see, which a program that reads its script from its input would
+    /// run (<see cref="AnalyzedCommand.InputGiven"/>).
     /// </param>
     /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
     public static IReadOnlyList<AnalyzedCommand> Commands(IReadOnlyList<string> argv, bool splitByItsProgram = false, bool inputGiven = true)
     {
         ArgumentNullException.ThrowIfNull(argv);
+
+        return Uncut([.. Flattened(FromArgv(argv, splitByItsProgram, inputGiven)).Where(command => command.Whole.Count > 0)]);
+    }
+
+    /// <summary>
+    /// The commands an argument list runs (<see cref="Commands(IReadOnlyList{string}, bool, bool)"/>), each program it names
+    /// by a Windows short name read as the long name <paramref name="longNames"/> gives it (<see cref="LongNamed"/>).
+    /// </summary>
+    /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
+    /// <param name="splitByItsProgram">Whether the program is handed its words as one command line that it splits itself.</param>
+    /// <param name="inputGiven">Whether the program is given an input this does not see.</param>
+    /// <param name="longNames">
+    /// The word a program named by a short name is read as, as the machine the command runs on names that program - the
+    /// word itself where that machine gives no short names - or null where it names none it can find.
+    /// </param>
+    /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
+    public static IReadOnlyList<AnalyzedCommand> Commands(IReadOnlyList<string> argv, bool splitByItsProgram, bool inputGiven, Func<string, string?> longNames)
+    {
+        ArgumentNullException.ThrowIfNull(longNames);
+
+        var outer = LongNames.Value;
+        LongNames.Value = longNames;
+
+        try
+        {
+            return Commands(argv, splitByItsProgram, inputGiven);
+        }
+        finally
+        {
+            LongNames.Value = outer;
+        }
+    }
+
+    /// <summary>
+    /// What a command being flattened reads a program named by a Windows short name as (<see cref="LongNamed"/>): the reader
+    /// <see cref="Commands(IReadOnlyList{string}, bool, bool, Func{string, string})"/> was given, for the flattening it makes;
+    /// null where none was given, and then every program so named is refused.
+    /// </summary>
+    private static readonly AsyncLocal<Func<string, string?>?> LongNames = new();
+
+    /// <summary>
+    /// Whether <paramref name="word"/> names a program by a Windows short name (<see cref="WindowsNames.IsShortName"/>): its
+    /// last segment, read as Windows reads a name (<see cref="WindowsNames.Trimmed"/>), a stem, a <c>~</c> and its number.
+    /// </summary>
+    private static bool ShortNamed(string word)
+        => word.Contains('~', StringComparison.Ordinal) && WindowsNames.IsShortName(WindowsNames.Trimmed(LastSegment(word)));
+
+    /// <summary>
+    /// <paramref name="word"/>, a program a command runs, as the machine the command runs on names it: a Windows short name
+    /// (<c>TERRAF~1</c>, <c>POWERS~1.EXE</c>) given as the long one it stands for, through the reader the flattening was given
+    /// (<see cref="LongNames"/>), so every reading of a program - the heavy program it is, the shell it is, the wrapper it
+    /// is - reads what runs; every other word as it is.
+    /// </summary>
+    /// <exception cref="NotSupportedException">The program is named by a short name whose long name is not found where it runs - or no reader was given - which this does not read.</exception>
+    private static string LongNamed(string word)
+    {
+        if (!ShortNamed(word))
+        {
+            return word;
+        }
+
+        return LongNames.Value?.Invoke(word)
+            ?? throw new NotSupportedException($"'{word}' names the program it runs by a Windows short name, whose long name is not found where the command runs, which this does not read");
+    }
+
+    /// <summary>
+    /// Everything <paramref name="argv"/> hands on to run where a value would be read as what runs rather than as a value,
+    /// as the reading of <see cref="Commands(IReadOnlyList{string}, bool, bool)"/> goes into it - read as a runner's step and
+    /// a set-up's line are, given no input - each as it stood when it was handed on, in the order the reading meets it: every
+    /// script it hands a shell to read, before any script that one runs in turn - <c>sh -c</c>'s and the words after it,
+    /// which the script may run; <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>eval</c>'s; the command line ssh hands the
+    /// remote shell, a git setting git runs, a variable naming a program another runs; and each script one of them runs in
+    /// turn - and each script file a shell runs by its name (<c>bash x.sh</c>, <c>source x.sh</c>), and each script a shell
+    /// whose grammar this does not read is handed, and its script file (<c>fish -c</c>, <c>csh x.csh</c>), which the reading
+    /// of what runs refuses; each variable a command is given, by its name and, where the name chooses what runs, its value
+    /// (<see cref="VariablesHanded"/>); then, for each command read, each word that may be the program it runs
+    /// (<see cref="ProgramsAt"/>), with the words after it, and what each interpreter and package runner it runs is handed,
+    /// by the one table of them (<see cref="InterpreterReadings"/>): the code it runs (<c>python -c</c>'s, <c>node -e</c>'s),
+    /// and the script, module, package, command or program it runs, installs or loads, or where it takes that from
+    /// (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npm install x</c>, <c>php -c x</c>, <c>npx x</c>), and
+    /// what a program one of them runs by its name runs in turn (<c>npx env FOO=1 node x</c>). What stands in one is what
+    /// runs, whatever it holds.
+    /// </summary>
+    /// <param name="argv">The command: a program and its arguments, never a shell string.</param>
+    /// <exception cref="NotSupportedException">
+    /// The command holds what this does not read, named: a wrapper's, a runner's or an interpreter's option its grammar does
+    /// not name among it, or a command of a closed one's it does not name.
+    /// </exception>
+    public static IReadOnlyList<HandedRun> Handed(IReadOnlyList<string> argv)
+    {
+        ArgumentNullException.ThrowIfNull(argv);
+
+        var handed = new List<HandedRun>();
+
+        foreach (var command in Flattened(FromArgv(argv, splitByItsProgram: false, inputGiven: false), handed.Add))
+        {
+            Uncut(command.Whole);
+            handed.AddRange(ProgramsHanded(command.Words, command.Quoted));
+            handed.AddRange(Interpreted(command));
+        }
+
+        return handed;
+    }
+
+    /// <summary>
+    /// The reading of <paramref name="argv"/>, an argument list, as its steps: each word spelled as it stands - an argument
+    /// list crosses no shell, so a variable, a substitution and a cmd percent in one are what they spell - but where its
+    /// program splits its own command line (<paramref name="splitByItsProgram"/>), which may still expand a pattern or a
+    /// brace in it, read as open.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A word holds a NUL.</exception>
+    private static IEnumerable<Step> FromArgv(IReadOnlyList<string> argv, bool splitByItsProgram, bool inputGiven)
+    {
         Uncut(argv);
 
-        // An argument list crosses no shell: a variable, a substitution and a cmd percent in one are what they spell. A
-        // program that splits its own command line may still expand a pattern or a brace in it, which is read as open.
         IReadOnlyList<string> spelled = [.. argv.Select(word => string.Concat(word.Select(character
             => splitByItsProgram && ExpandedByItsProgram.Contains(character) ? WordQuoting.Open : WordQuoting.Literal)))];
 
-        return Uncut([.. Flattened(FromWords(argv, spelled, [], [], inputGiven: inputGiven)).Where(command => command.Whole.Count > 0)]);
+        return FromWords(argv, spelled, [], [], inputGiven: inputGiven);
     }
 
     /// <summary>
@@ -89,146 +200,19 @@ public static partial class CommandAnalysis
     /// </summary>
     private const string ProgramPatterns = "*?[]";
 
-    /// <summary>The commands a shell string runs, however it hides them.</summary>
-    /// <param name="shell">The command as Claude Code's shell tool hands it: one string the system's own shell would run.</param>
+    /// <summary>
+    /// The commands a shell string runs, however it hides them: the reading a script a shell runs is given
+    /// (<see cref="FromScript"/>), whole. No command of the tool's is a shell string; this reads one alone, as the
+    /// reader's own rows ask it.
+    /// </summary>
+    /// <param name="shell">One string the system's own shell would run.</param>
     /// <exception cref="NotSupportedException">The command holds what this does not read, named.</exception>
-    public static IReadOnlyList<AnalyzedCommand> Commands(string shell)
+    internal static IReadOnlyList<AnalyzedCommand> Commands(string shell)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(shell);
         Uncut([shell]);
 
         return Uncut([.. Flattened(FromScript(shell, [])).Where(command => command.Whole.Count > 0)]);
-    }
-
-    /// <summary>
-    /// The programs whose work is to keep what they start running apart from the command that starts it - past its shell's
-    /// end, its hangup or its session - that are files, found by any path to them: <c>nohup</c>, <c>setsid</c>,
-    /// <c>daemonize</c>, <c>start-stop-daemon</c>, and <c>at</c> and <c>batch</c> given a job, which their daemon runs.
-    /// </summary>
-    private static readonly string[] DetachingPrograms = ["nohup", "setsid", "daemonize", "start-stop-daemon", "at", "batch"];
-
-    /// <summary>
-    /// PowerShell's cmdlets that keep what they start apart, which PowerShell also finds by a module-qualified name:
-    /// <c>Start-Process</c>, and its jobs, <c>Start-Job</c> and <c>Start-ThreadJob</c>, whose block runs on as the job
-    /// <c>&amp;</c>'s does.
-    /// </summary>
-    private static readonly string[] DetachingCmdlets = ["Start-Process", "Start-Job", "Start-ThreadJob"];
-
-    /// <summary>
-    /// The shell's and PowerShell's own commands that keep what they start apart, which no path reaches: <c>disown</c>,
-    /// Windows' <c>start</c> - cmd's own, and PowerShell's name for <c>Start-Process</c> - <c>saps</c> and <c>sajb</c>,
-    /// PowerShell's names for <c>Start-Process</c> and <c>Start-Job</c>, and <see cref="DetachingCmdlets"/>.
-    /// </summary>
-    private static readonly string[] DetachingCommands = ["disown", "start", "saps", "sajb", .. DetachingCmdlets];
-
-    /// <summary>
-    /// The programs and the shells' own commands whose work is to keep what they start running apart from the command
-    /// that starts it: <see cref="DetachingPrograms"/>, then <see cref="DetachingCommands"/>.
-    /// </summary>
-    public static IReadOnlyList<string> Detaching { get; } = [.. DetachingPrograms, .. DetachingCommands];
-
-    /// <summary>A name PowerShell reads as a module's command (<c>Microsoft.PowerShell.Management\Start-Process</c>): a module's name, a backslash, the command.</summary>
-    private static readonly System.Text.RegularExpressions.Regex ModuleQualified = LinearRegex.Compile(@"^[A-Za-z_][A-Za-z0-9_.\-]*\\[^\\/]+$");
-
-    /// <summary>The shells a command may be read by, each expanding its words in its own way.</summary>
-    internal enum Reader
-    {
-        /// <summary>A POSIX shell, or fish: the string's own, or one a command runs.</summary>
-        Shell,
-
-        /// <summary>PowerShell, whose cmdlets expand their wildcards themselves, quoted or not.</summary>
-        PowerShell,
-
-        /// <summary>cmd.exe.</summary>
-        Cmd,
-    }
-
-    /// <summary>
-    /// The shell that reads <paramref name="analyzed"/>: the innermost of the commands that run it that is a shell
-    /// (<see cref="AnalyzedCommand.Wrappers"/>) - <c>pwsh -c</c>'s PowerShell, <c>cmd /c</c>'s cmd.exe, <c>bash -c</c>'s
-    /// shell - else the shell the string was given to.
-    /// </summary>
-    internal static Reader ReadBy(AnalyzedCommand analyzed)
-    {
-        foreach (var words in analyzed.Wrappers.Reverse())
-        {
-            var at = EnvironmentOf(words);
-
-            if (at >= words.Count)
-            {
-                continue;
-            }
-
-            var name = Name(words[at]);
-
-            if (name.Equals("pwsh", StringComparison.OrdinalIgnoreCase) || name.Equals("powershell", StringComparison.OrdinalIgnoreCase))
-            {
-                return Reader.PowerShell;
-            }
-
-            if (name.Equals("cmd", StringComparison.OrdinalIgnoreCase))
-            {
-                return Reader.Cmd;
-            }
-
-            if (IsShell(name))
-            {
-                return Reader.Shell;
-            }
-        }
-
-        return Reader.Shell;
-    }
-
-    /// <summary>
-    /// Whether <paramref name="command"/> leaves a process running after the command it stands in ends: it runs in the
-    /// background (<see cref="AnalyzedCommand.Background"/>), PowerShell reads it given <c>-AsJob</c>, or one of
-    /// <see cref="Detaching"/> runs at a place a program of it runs (<see cref="RunsAt"/>) - among its words, or among a
-    /// wrapper's stripped before them, as <c>nohup</c> is - at and batch where they schedule a job (<see cref="AtJob"/>), not
-    /// where they list, remove or print one. A program is matched by the last segment of any path to it, a Windows
-    /// program's <c>.exe</c> folded (<c>/usr/bin/setsid</c>); a shell's own command by its bare word alone, for a word with a
-    /// directory part or a script's end (<c>./bin/start</c>, <c>scripts\start</c>, <c>start.cmd</c>) names the repository's own
-    /// script, never cmd's <c>start</c> - but where PowerShell reads the command, one of <see cref="DetachingCmdlets"/> by a
-    /// module-qualified name too, each with any of PowerShell's dashes.
-    /// </summary>
-    /// <param name="command">The command, as this read it.</param>
-    public static bool LeavesAProcessBehind(AnalyzedCommand command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        var powerShell = ReadBy(command) is Reader.PowerShell;
-
-        bool Detaches(IReadOnlyList<string> words, IReadOnlyList<ShellRedirect> redirects)
-        {
-            for (var at = EnvironmentOf(words); at < words.Count && RunsAt(words, at); at++)
-            {
-                var word = words[at].TrimStart('@');
-                var segment = word.TrimEnd('/', '\\').Replace('\\', '/').Split('/')[^1];
-                var program = segment.Length > 4 && segment.EndsWith(".exe", StringComparison.OrdinalIgnoreCase) ? segment[..^4] : segment;
-                var cmdlet = powerShell && (word.IndexOfAny(['/', '\\']) < 0 || ModuleQualified.IsMatch(word))
-                    && Is(PowerShellReader.CommandName(word), DetachingCmdlets);
-
-                if (Is(word, DetachingCommands) || cmdlet
-                    || (Is(program, DetachingPrograms) && (!Is(program, "at", "batch") || AtJob([.. words.Skip(at)], redirects, program: false).Count > 0)))
-                {
-                    return true;
-                }
-            }
-
-            return false;
-        }
-
-        // PowerShell's -AsJob - by any start of its name from -as, never set :$false - runs the command as a job.
-        static bool AsJob(string word)
-            => PowerShellReader.Dashed(word) is ['-', not '-', ..] dashed
-                && dashed[1..].Split(':', 2) is var spelled
-                && spelled[0].Length >= 2 && "asjob".StartsWith(spelled[0].ToLowerInvariant(), StringComparison.Ordinal)
-                && (spelled.Length == 1 || !spelled[1].TrimStart('$', '{').StartsWith("false", StringComparison.OrdinalIgnoreCase));
-
-        return command.Background
-            || (powerShell && command.Words.Skip(EnvironmentOf(command.Words) + 1).Any(AsJob))
-            || Detaches(command.Words, command.Redirects)
-            || command.Wrappers.Any(words => Detaches(words, []));
     }
 
     /// <summary>
@@ -439,86 +423,6 @@ public static partial class CommandAnalysis
     /// <summary>PowerShell's cmdlets that copy, move or rename an item, with their aliases.</summary>
     private static readonly string[] ItemMovers = ["Copy-Item", "cpi", "copy", "Move-Item", "mi", "move", "Rename-Item", "rni", "ren"];
 
-    /// <summary>
-    /// How a command's program runs a command line it composes rather than its words - Start-Process's arguments, WMI's
-    /// and the task scheduler's command lines, code Add-Type compiles, a function or an alias an item's text defines, a
-    /// method ForEach-Object calls by its name - said; null where it runs none of these.
-    /// </summary>
-    /// <param name="words">The command's words, its program first.</param>
-    public static string? ComposesCommandLine(IReadOnlyList<string> words)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-
-        if (words.Count == 0)
-        {
-            return null;
-        }
-
-        var program = Name(words[0]);
-        var rest = words.Skip(1).ToList();
-
-        return program switch
-        {
-            _ when Is(program, "Start-Process", "saps", "start") && rest.Count > 1 => "hands its program a command line of its own",
-            _ when Is(program, "Add-Type") => "compiles code of its own",
-            _ when Is(program, "Invoke-WmiMethod", "iwmi", "Invoke-CimMethod") => "has WMI run a method, a process's start among them",
-            _ when Is(program, "wmic") && rest.Any(word => word.Equals("create", StringComparison.OrdinalIgnoreCase)) => "has WMI start a command line",
-            _ when (Is(program, "schtasks") && rest.Any(word => word.Equals("/create", StringComparison.OrdinalIgnoreCase) || word.Equals("/change", StringComparison.OrdinalIgnoreCase)))
-                || Is(program, "New-ScheduledTaskAction") => "schedules a command line of its own",
-            _ when Is(program, ["Set-Item", "si", "New-Item", "ni", "Set-Content", "sc", "Add-Content", "ac", .. ItemMovers]) && rest.Any(word => CodeItem.IsMatch(word))
-                => "defines a function or an alias from a text",
-            _ when Is(program, "ForEach-Object", "%", "foreach") && CallsByName(rest) => "calls a method by its name",
-            _ when Is(program, [.. SessionPrograms]) && !AsksASessionNothing(program, rest)
-                => "runs or types commands in a terminal session that lives apart from the agent, whose place and state this cannot tell",
-            _ when Is(program, "crontab") && !rest.Any(word => word.Length > 1 && word[0] == '-' && word[1] != '-' && word.IndexOfAny(['l', 'r']) > 0) || (Is(program, "crontab") && rest.Contains("-e", StringComparer.Ordinal))
-                => "installs a table of commands cron runs apart from the agent",
-            _ when Is(program, "launchctl") && rest.Any(word => LaunchdStarts.Contains(word, StringComparer.Ordinal))
-                => "has launchd start or schedule a job apart from the agent",
-            _ when Is(program, "systemctl") && rest.Any(word => SystemdStarts.Contains(word, StringComparer.Ordinal))
-                => "has systemd start or schedule a unit apart from the agent",
-            _ => null,
-        };
-    }
-
-    /// <summary>launchctl's verbs that start, schedule or set up what launchd runs apart from the agent.</summary>
-    private static readonly string[] LaunchdStarts = ["load", "bootstrap", "submit", "start", "kickstart", "enable", "asuser", "bsexec", "setenv"];
-
-    /// <summary>systemctl's verbs that start a unit, or set one to start, apart from the agent.</summary>
-    private static readonly string[] SystemdStarts =
-    [
-        "start", "restart", "try-restart", "reload-or-restart", "try-reload-or-restart", "reload", "enable", "reenable", "link", "isolate",
-        "set-environment", "import-environment", "edit", "preset", "preset-all", "add-wants", "add-requires", "default", "rescue",
-        "emergency",
-    ];
-
-    /// <summary>Whether ForEach-Object's words name a method it calls: its -MemberName, or a word by position that is no script block.</summary>
-    private static bool CallsByName(IReadOnlyList<string> words)
-    {
-        for (var at = 0; at < words.Count; at++)
-        {
-            if (words[at].Length > 2 && "-membername".StartsWith(words[at].Split(':', 2)[0], StringComparison.OrdinalIgnoreCase))
-            {
-                return true;
-            }
-
-            if (words[at].StartsWith('-'))
-            {
-                at += words[at].Contains(':', StringComparison.Ordinal) ? 0 : 1;
-                continue;
-            }
-
-            if (!words[at].StartsWith('$'))
-            {
-                return true;
-            }
-        }
-
-        return false;
-    }
-
-    /// <summary>An item of PowerShell's function: or alias: drive, a parameter's name glued before it too: its text is code.</summary>
-    private static readonly System.Text.RegularExpressions.Regex CodeItem = LinearRegex.Compile(@"^(?:-[A-Za-z]+:)?(?:function|alias):", System.Text.RegularExpressions.RegexOptions.IgnoreCase);
-
     /// <summary>The name a declaring command's word may set: before its <c>=</c>, or the word itself where it is no option.</summary>
     private static string? DeclaredName(string word)
         => word.Contains('=', StringComparison.Ordinal) ? AssignedName(word)
@@ -555,211 +459,6 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
-    /// The readings of a command the rules are matched against, a rule that meets any of them meeting
-    /// the command: its words with its environment left out; git's own options dropped before its
-    /// subcommand, so <c>git -C x push</c> meets a rule on <c>git push</c>, and gh's own flags before
-    /// its command's path, so <c>gh pr -R o/r merge</c> meets one on <c>gh pr merge</c> - and, before
-    /// that reading, a git command whose configuration is set where it runs read as the
-    /// <c>git config</c> it is too: a <c>-c</c> or a <c>--config-env</c> of any key but the ones that
-    /// only shape what git prints (<see cref="ShowingKeys"/>), <c>--exec-path</c> given a directory,
-    /// and any command that sets git's configuration through the environment
-    /// (<c>GIT_CONFIG_COUNT</c> and its pairs, <c>GIT_EXEC_PATH</c>, <c>GIT_TEMPLATE_DIR</c>) - for
-    /// <c>git -c alias.x=commit x</c> would otherwise pass every rule on <c>commit</c>, and
-    /// <c>git -c core.pager=less push</c> still meets every rule on <c>git push</c>.
-    /// </summary>
-    /// <param name="words">One command's words, its environment first where it has one.</param>
-    /// <param name="program">
-    /// Whether the words' first is the command's own program, rather than a word of another program's tried as one: a git
-    /// or a gh tried so (<c>grep -rn git --include=*.cs</c>) reads an option it does not know as one word, never refused.
-    /// </param>
-    /// <exception cref="NotSupportedException">The command's own git or gh is given an option before its subcommand this does not know, which may take the word after it.</exception>
-    public static IReadOnlyList<IReadOnlyList<string>> ForRules(IReadOnlyList<string> words, bool program = true)
-        => [.. ForRules(words, program, null).Select(reading => reading.Words)];
-
-    /// <summary>
-    /// The readings of <paramref name="quoted"/>: each word with how it stands to the shell, where the command's own
-    /// spelling was kept - a word a reading makes reads as wholly open, refused as an expansion rather than quietly
-    /// passed.
-    /// </summary>
-    /// <param name="words">One command's words, its environment first where it has one.</param>
-    /// <param name="program">
-    /// Whether the words' first is the command's own program, rather than a word of another program's tried as one: a git
-    /// or a gh tried so (<c>grep -rn git --include=*.cs</c>) reads an option it does not know as one word, never refused.
-    /// </param>
-    /// <param name="quoted">How each word's characters stand to the shell, kept in step with <paramref name="words"/>, or null where none was kept.</param>
-    /// <exception cref="NotSupportedException">The command's own git or gh is given an option before its subcommand this does not know, which may take the word after it.</exception>
-    public static IReadOnlyList<RuleReading> ForRules(IReadOnlyList<string> words, bool program, IReadOnlyList<string>? quoted)
-    {
-        ArgumentNullException.ThrowIfNull(words);
-
-        quoted ??= [];
-        var readings = new List<RuleReading>();
-
-        // Setting git's configuration through the environment is configuring git, whatever runs
-        // with it: an export alone, an env, the words before git itself - what the command declares
-        // (Declarations), never a word of data that spells one (grep -rn GIT_CONFIG_COUNT= src), nor
-        // another program's last word, an assignment before no program.
-        var environment = EnvironmentOf(words);
-
-        var declared = program || environment < words.Count ? Declarations(words, quoted) : [];
-
-        if (declared.FirstOrDefault(SetsGitConfiguration) is { } setting)
-        {
-            readings.Add(new RuleReading(
-                ["git", "config", AssignedName(setting), .. words.Skip(environment)],
-                [string.Empty, string.Empty, string.Empty, .. quoted.Skip(environment)]) { Configures = true });
-        }
-
-        // Setting where gh reads its configuration from is gh config set of the setter's choosing: its editor, pager and
-        // browser among it, each a program any gh command runs.
-        if (declared.FirstOrDefault(word => IsAssignment(word) && GhConfigurationNames.Contains(AssignedName(word), StringComparer.OrdinalIgnoreCase)) is { } ghSetting)
-        {
-            readings.Add(new RuleReading(
-                ["gh", "config", "set", AssignedName(ghSetting), .. words.Skip(environment)],
-                [string.Empty, string.Empty, string.Empty, string.Empty, .. quoted.Skip(environment)]) { Configures = true });
-        }
-
-        var (command, commandQuoted, configured) = Plain(words, program, quoted);
-
-        if (configured || ClonesConfigured(command))
-        {
-            readings.Add(new RuleReading(["git", "config", .. command.Skip(1)], [string.Empty, string.Empty, .. commandQuoted.Skip(1)]) { Configures = true });
-        }
-
-        readings.Add(new RuleReading(command, commandQuoted));
-
-        return readings;
-    }
-
-    /// <summary>
-    /// A command's words as the rules read them (<see cref="ForRules(IReadOnlyList{string}, bool, IReadOnlyList{string}?)"/>) - its environment left out,
-    /// git's and gh's own options before their command dropped - and whether git's configuration is
-    /// set on its command line. How each word stands to the shell is read with them, a word made by
-    /// the reading itself standing as wholly open.
-    /// </summary>
-    private static (IReadOnlyList<string> Command, IReadOnlyList<string> Quoted, bool Configured) Plain(IReadOnlyList<string> words, bool program, IReadOnlyList<string> quoted)
-    {
-        var environment = EnvironmentOf(words);
-
-        if (environment == words.Count)
-        {
-            return (environment == 0 ? words : [.. words.Skip(environment)], environment == 0 ? quoted : [.. quoted.Skip(environment)], false);
-        }
-
-        // git-push, as git's own directory holds each of its commands, is git push.
-        if (Name(words[environment]) is { Length: > 4 } dashed && dashed.StartsWith("git-", StringComparison.OrdinalIgnoreCase))
-        {
-            words = [.. words.Take(environment), "git", dashed[4..], .. words.Skip(environment + 1)];
-            quoted = [.. quoted.Take(environment), string.Empty, string.Empty, .. quoted.Skip(environment + 1)];
-        }
-
-        if (Is(Name(words[environment]), "gh"))
-        {
-            var (read, howRead) = GhForRules([.. words.Skip(environment)], program, [.. quoted.Skip(environment)]);
-
-            return (read, howRead, false);
-        }
-
-        if (!Is(Name(words[environment]), "git"))
-        {
-            return (environment == 0 ? words : [.. words.Skip(environment)], environment == 0 ? quoted : [.. quoted.Skip(environment)], false);
-        }
-
-        var config = false;
-        var at = environment + 1;
-
-        while (at < words.Count && words[at].StartsWith('-'))
-        {
-            var option = words[at];
-
-            // -c and --config-env, the setting glued into them or the next word: any key but the
-            // ones that only shape what git prints makes the command the git config it is.
-            if (option is "-c" or "--config-env")
-            {
-                config |= at + 1 >= words.Count || Configures(words[at + 1]);
-                at += 2;
-                continue;
-            }
-
-            if (option.StartsWith("--config-env=", StringComparison.Ordinal) || (option.StartsWith("-c", StringComparison.Ordinal) && option.Length > 2))
-            {
-                config |= Configures(option.StartsWith("--", StringComparison.Ordinal) ? option["--config-env=".Length..] : option[2..]);
-                at++;
-                continue;
-            }
-
-            // --exec-path given a directory is where git finds the programs of its subcommands.
-            if (option.StartsWith("--exec-path=", StringComparison.Ordinal))
-            {
-                config = true;
-                at++;
-                continue;
-            }
-
-            // -C, its path glued into it or the next word; an option with its value in the same
-            // word stands as one word too. The options that take a value in the next word are the
-            // ones git names for them, and an option git does not name is refused: dropping a word
-            // that was the subcommand would read the command as one it is not.
-            if ((option.StartsWith("-C", StringComparison.Ordinal) && option.Length > 2) || (option.StartsWith("--", StringComparison.Ordinal) && option.Contains('=', StringComparison.Ordinal) && GitGlobalOptions.NamesValue(option.Split('=', 2)[0])))
-            {
-                at++;
-                continue;
-            }
-
-            if (GitGlobalOptions.TakesNextWord(option))
-            {
-                at += 2;
-                continue;
-            }
-
-            if (GitGlobalOptions.ValueLess(option))
-            {
-                at++;
-                continue;
-            }
-
-            if (!program)
-            {
-                at++;
-                continue;
-            }
-
-            throw new NotSupportedException($"'{option}' is an option of git's own this does not read, which may take the word after it as its value");
-        }
-
-        return at >= words.Count
-            ? ([.. words.Skip(environment)], [.. quoted.Skip(environment)], false)
-            : (["git", .. words.Skip(at)], [string.Empty, .. quoted.Skip(at)], config);
-    }
-
-    /// <summary>
-    /// Whether a git command configures git where it runs through its subcommand's own options,
-    /// beside the global <c>-c</c> <see cref="Plain"/> reads: clone's own <c>-c</c> or
-    /// <c>--config</c> of any key but one that only shapes what git prints - its hooks run during the
-    /// clone's checkout, its <c>core.sshCommand</c> during its fetch - and clone's and init's
-    /// <c>--template</c>, whose directory git copies its hooks from, as <c>GIT_TEMPLATE_DIR</c> does.
-    /// So <c>git clone -c core.hooksPath=x url</c> is the <c>git config</c> it is.
-    /// </summary>
-    /// <param name="command">A git command with its global options dropped, as <see cref="Plain"/> returns it.</param>
-    private static bool ClonesConfigured(IReadOnlyList<string> command)
-    {
-        if (command.Count < 2 || !Is(Name(command[0]), "git"))
-        {
-            return false;
-        }
-
-        var subcommand = Name(command[1]).ToLowerInvariant();
-
-        if (subcommand == "clone" && CloneKeyValues(command, 1).Any(Configures))
-        {
-            return true;
-        }
-
-        return subcommand is "clone" or "init"
-            && Enumerable.Range(2, command.Count - 2).Any(at => GitOptionValue(command, at, ["template"], string.Empty, gluedOnly: false) is not null);
-    }
-
-    /// <summary>
     /// Each <c>key=value</c> clone's own <c>-c</c> or <c>--config</c> sets, in every form git takes
     /// (the value glued or the next word): the configuration clone writes into the new repository,
     /// read as a global <c>-c</c>'s is. None where <paramref name="subcommand"/> is not a clone.
@@ -783,161 +482,17 @@ public static partial class CommandAnalysis
         }
     }
 
-    /// <summary>
-    /// gh's own aliases of its commands, as gh 2.89 and gh's manual of 2026-10-26 give them, each to the command it names: a
-    /// command's by its alias alone, a subcommand's by its command's name, a space and its alias. gh runs <c>gh pr co</c> as <c>gh pr checkout</c>
-    /// and <c>gh ext exec</c> as <c>gh extension exec</c>, and a rule on the one meets the other. An alias gh's
-    /// configuration holds (<c>co</c>) is none of these: it is the user's to change.
-    /// </summary>
-    public static IReadOnlyDictionary<string, string> GhAliases { get; } = new Dictionary<string, string>(StringComparer.Ordinal)
-    {
-        ["agent-tasks"] = "agent-task", ["agent"] = "agent-task", ["agents"] = "agent-task", ["at"] = "attestation",
-        ["cs"] = "codespace", ["extensions"] = "extension", ["ext"] = "extension", ["rs"] = "ruleset", ["skills"] = "skill",
-        ["alias ls"] = "list", ["cache ls"] = "list", ["codespace ls"] = "list", ["config ls"] = "list", ["extension ls"] = "list",
-        ["gist new"] = "create", ["gist ls"] = "list", ["gpg-key ls"] = "list", ["issue new"] = "create", ["issue ls"] = "list",
-        ["label ls"] = "list", ["org ls"] = "list", ["pr new"] = "create", ["pr ls"] = "list", ["pr co"] = "checkout",
-        ["project ls"] = "list", ["release new"] = "create", ["release ls"] = "list", ["repo new"] = "create", ["repo ls"] = "list",
-        ["ruleset ls"] = "list", ["run ls"] = "list", ["secret remove"] = "delete", ["secret ls"] = "list", ["ssh-key ls"] = "list",
-        ["variable remove"] = "delete", ["variable ls"] = "list", ["workflow ls"] = "list", ["discussion ls"] = "list",
-        ["extension uninstall"] = "remove", ["skill add"] = "install", ["skill ls"] = "list", ["skill show"] = "preview",
-    };
-
-    /// <summary>
-    /// The environment names gh reads its configuration from where they are set - its own directory, and the homes it
-    /// finds one in: <c>XDG_CONFIG_HOME</c>'s <c>gh</c>, Windows' <c>AppData</c>'s <c>GitHub CLI</c>, and <c>HOME</c>'s
-    /// <c>.config/gh</c> - read so on every system. Set for a command, each is a gh config set of the setter's choosing.
-    /// </summary>
-    private static readonly string[] GhConfigurationNames = ["GH_CONFIG_DIR", "XDG_CONFIG_HOME", "APPDATA", "HOME"];
-
-    /// <summary>
-    /// A gh command as its rules read it: gh, the words of its command's path, each by gh's own name for it
-    /// (<see cref="GhAliases"/>) - its flags before the path's end taken out, a flag's value with it - then the rest as it
-    /// stands. gh finds its command past any flag, so <c>gh pr -R o/r merge 5</c> is <c>gh pr merge 5</c>. A flag before
-    /// the path's end that this does not know may take the word after it, and is refused. The path's words are made by
-    /// this reading, and stand as wholly open; the rest keep the spelling the shell read them with.
-    /// </summary>
-    private static (IReadOnlyList<string> Words, IReadOnlyList<string> Quoted) GhForRules(IReadOnlyList<string> words, bool program, IReadOnlyList<string> quoted)
-    {
-        var path = new List<string> { "gh" };
-        var at = 1;
-
-        // The path of the commands a rule names on gh is two words at most: 'pr merge', 'api',
-        // 'workflow run', 'alias set'.
-        while (at < words.Count && path.Count < 3)
-        {
-            var word = words[at];
-
-            if (!word.StartsWith('-'))
-            {
-                path.Add(GhAliases.TryGetValue(path.Count == 1 ? word : $"{path[1]} {word}", out var named) ? named : word);
-                at++;
-
-                // gh api's path ends at api: what follows is its endpoint and its own flags.
-                if (word.Equals("api", StringComparison.OrdinalIgnoreCase))
-                {
-                    break;
-                }
-
-                continue;
-            }
-
-            if (word is "-R" or "--repo" && at + 1 < words.Count)
-            {
-                at += 2;
-                continue;
-            }
-
-            if (word.StartsWith("--repo=", StringComparison.Ordinal) || (word.StartsWith("-R", StringComparison.Ordinal) && word.Length > 2) || word is "-h" or "--help" or "--version")
-            {
-                at++;
-                continue;
-            }
-
-            // Past the path's first word a flag is its command's own: the path is what it is.
-            if (path.Count > 1)
-            {
-                break;
-            }
-
-            if (!program)
-            {
-                at++;
-                continue;
-            }
-
-            throw new NotSupportedException($"'{word}' is a flag of gh's own this does not read, which may take the word after it as its value");
-        }
-
-        return ([.. path, .. words.Skip(at)], [.. path.Select(_ => string.Empty), .. quoted.Skip(at)]);
-    }
-
-    /// <summary>
-    /// Whether a <c>git -c</c> or <c>--config-env</c> setting configures git where it runs: any
-    /// key but one of <see cref="ShowingKeys"/>, which only shape what git prints. An alias, a key
-    /// naming a program git runs, a hook's directory, a remote's or a helper's - each would run, or
-    /// make a name for, a command of the setter's choosing outside every rule on git's subcommand.
-    /// </summary>
-    private static bool Configures(string setting)
-    {
-        var key = setting.Split('=', 2)[0];
-
-        return !ShowingKeys.Any(shown => shown.EndsWith('.')
-            ? key.StartsWith(shown, StringComparison.OrdinalIgnoreCase)
-            : key.Equals(shown, StringComparison.OrdinalIgnoreCase));
-    }
-
-    /// <summary>
-    /// The keys a <c>git -c</c> may set without making the command the <c>git config</c> it is:
-    /// each only shapes what git prints, or how it names a path - a section of them by its name and
-    /// a dot. Every other key is configuration.
-    /// </summary>
-    private static readonly string[] ShowingKeys =
-    [
-        "color.", "advice.", "column.", "i18n.", "status.", "pretty.", "blame.", "grep.", "versionsort.",
-        "core.quotepath", "core.abbrev", "core.autocrlf", "core.safecrlf", "core.longpaths",
-        "log.date", "log.decorate", "log.abbrevcommit", "log.follow", "log.graphcolors", "log.mailmap", "log.excludedecoration",
-        "diff.noprefix", "diff.mnemonicprefix", "diff.renames", "diff.algorithm", "diff.colormoved", "diff.colormovedws",
-        "diff.relative", "diff.indentheuristic", "diff.context", "diff.interhunkcontext", "diff.statgraphwidth", "diff.suppressblankempty",
-        "merge.conflictstyle", "init.defaultbranch", "user.name", "user.email", "protocol.version",
-    ];
-
-    /// <summary>
-    /// The environment names through which git reads its configuration (every <c>GIT_CONFIG</c>
-    /// name - the count and its keys and values, the parameters, the files it reads), the homes it
-    /// reads its global configuration from (<c>HOME</c>'s <c>.gitconfig</c>, <c>XDG_CONFIG_HOME</c>'s
-    /// <c>git/config</c>, and the one git on Windows takes from <c>HOMEDRIVE</c> and <c>HOMEPATH</c> or
-    /// <c>USERPROFILE</c> where <c>HOME</c> is not set - read so on every system, as every name here
-    /// is), the directory it finds its programs in, and the template it copies hooks from: set for a
-    /// command, each is a <c>git -c</c> of the setter's choosing - an alias or a pager in a home's
-    /// configuration is one. A name whose value is a program git runs is read as that program's
-    /// command line instead (<see cref="ProgramValued"/>).
-    /// <c>GIT_CONFIG_NOSYSTEM</c>, which only takes the system's configuration away, is one of the
-    /// <c>GIT_CONFIG</c> names all the same: a setting the system holds - a hooks path, a protocol
-    /// refused - is configuration too, and taking it away configures git as surely as adding one.
-    /// </summary>
-    private static readonly string[] GitConfigurationNames = ["GIT_EXEC_PATH", "GIT_TEMPLATE_DIR", "HOME", "XDG_CONFIG_HOME", "HOMEDRIVE", "HOMEPATH", "USERPROFILE"];
-
-    /// <summary>
-    /// Whether <paramref name="word"/> sets git's configuration through the environment: <c>NAME=value</c> of such a
-    /// name - PowerShell's <c>$env:NAME = value</c> written as one by its reader (<see cref="PowerShellReader"/>).
-    /// </summary>
-    private static bool SetsGitConfiguration(string word)
-    {
-        if (!IsAssignment(word))
-        {
-            return false;
-        }
-
-        var name = AssignedName(word);
-
-        return name.StartsWith("GIT_CONFIG", StringComparison.OrdinalIgnoreCase)
-            || GitConfigurationNames.Contains(name, StringComparer.OrdinalIgnoreCase);
-    }
-
     /// <summary>The ends of a Windows program's name that are folded away: what Windows finds a command by.</summary>
     internal static readonly IReadOnlyList<string> ProgramEnds = [".exe", ".com", ".cmd", ".bat", ".ps1", ".dll"];
 
-    /// <summary>The word as a program's name: its last segment, with a Windows program's end folded away.</summary>
+    /// <summary>
+    /// The word as a program's name, as Windows reaches a program by it: its last segment read as Windows reads a name
+    /// along a path - its trailing dots and spaces and an NTFS stream's suffix gone (<see cref="WindowsNames.Trimmed"/>), so
+    /// <c>git.exe.</c> and <c>"git.exe "</c> are the git they run - with a Windows program's end folded away. Read so on
+    /// every system, as both separators are: a Windows spelling is read on Linux too, and a name read as one it is not can
+    /// only make it heavier or refused. A short name Windows gives a program (<c>TERRAF~1</c>) is read where the
+    /// command is flattened, as the long name the machine it runs on gives it (<see cref="LongNamed"/>).
+    /// </summary>
     internal static string Name(string word)
     {
         if (string.IsNullOrWhiteSpace(word))
@@ -945,10 +500,7 @@ public static partial class CommandAnalysis
             return word;
         }
 
-        // Either separator ends a directory, whichever system this runs on: a Windows path is read
-        // on Linux too. An '@' before it only keeps cmd from echoing the command - wherever cmd
-        // reads one, after an if's condition too - and is no part of the name.
-        var name = word.TrimStart('@').TrimEnd('/', '\\').Replace('\\', '/').Split('/')[^1];
+        var name = WindowsNames.Trimmed(LastSegment(word));
 
         return ProgramEnds.FirstOrDefault(end => name.Length > end.Length && name.EndsWith(end, StringComparison.OrdinalIgnoreCase)) is { } folded
             ? name[..^folded.Length]
@@ -956,8 +508,15 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
+    /// The last segment of <paramref name="word"/>, as a program's name is read from it (<see cref="Name"/>): either separator
+    /// ends a directory, whichever system this runs on - a Windows path is read on Linux too - and an '@' before it only keeps
+    /// cmd from echoing the command - wherever cmd reads one, after an if's condition too - and is no part of the name.
+    /// </summary>
+    private static string LastSegment(string word) => word.TrimStart('@').TrimEnd('/', '\\').Replace('\\', '/').Split('/')[^1];
+
+    /// <summary>
     /// The words <paramref name="word"/> stands for once the shell expands its braces - <c>{a,b}c</c>
-    /// is <c>ac</c> and <c>bc</c> - so a root action spelled in braces is still one; the word alone
+    /// is <c>ac</c> and <c>bc</c> - so a path spelled in braces is each path it spells; the word alone
     /// where it holds none. Every word it spells, however many, given one at a time: a caller that stops at the first it
     /// refuses spells no more, and nothing is held but the words still waiting to be spelled. A question every spelling
     /// answers alike is asked of the word's pattern instead (<see cref="WordPattern.Braces"/>).
@@ -1041,11 +600,8 @@ public static partial class CommandAnalysis
     /// of their own where the words' own is gone into, so the files they name are decided. A script the words' program
     /// runs reads the input the program does: the one around it (<paramref name="inputGiven"/>), or its own redirect's.
     /// </summary>
-    private static IEnumerable<Step> FromWords(IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, IReadOnlyList<string> environment, IReadOnlyList<IReadOnlyList<string>>? outerWrappers = null, bool inputGiven = true, int level = 0, string? joined = null)
+    private static IEnumerable<Step> FromWords(IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, IReadOnlyList<string> environment, bool inputGiven = true)
     {
-        // A program another starts elsewhere, and every script one runs, stands a level deeper than the words' own command.
-        var inner = level + 1;
-
         // What a script the program runs reads as its input: what the program is given around it, or by its own redirect.
         var scriptsInput = inputGiven || redirects.Any(redirect => redirect.Descriptor == 0);
 
@@ -1058,11 +614,26 @@ public static partial class CommandAnalysis
             masks = [.. masks, .. Enumerable.Repeat(string.Empty, words.Count - masks.Count)];
         }
 
+        // The words and their masks from here on are views over the command's own, each wrapper stripped by moving where
+        // they begin, never by a copy: so stripping is linear in the words, however many wrappers stand in them.
+        words = CommandWords.From(words, 0);
+        masks = CommandWords.From(masks, 0);
+
+        // Each program the words run - their own, each wrapper's and each runner's, every word past one whose own words this
+        // cannot read (ProgramsAt) - is read as the machine it runs on names it, a Windows short name as its long one, and
+        // none of them may be named by what the shell expands: the reading of a program holds at every one of them, never at
+        // the command's own alone (setsid $(echo git) push).
+        (words, masks) = ProgramsRead(words, masks);
+
         // The assignments this level gives, whose program-valued names run their values.
         var given = new List<string>();
 
-        // Each wrapper's words as they stood before it was stripped, outermost first: what it does to the environment.
-        var wrapped = new List<IReadOnlyList<string>>(outerWrappers ?? []);
+        // The command's environment, added to in place as each level gives it more.
+        var assignments = new List<string>(environment);
+        environment = assignments;
+
+        // Whether the words a cross-env runs were read for what it rewrites: each wrapper after it runs a part of them.
+        var rewritesRead = false;
 
         // Each wrapper is stripped in turn, here rather than by going into it, so no length of wrappers overflows the
         // stack, however many there are.
@@ -1073,23 +644,26 @@ public static partial class CommandAnalysis
 
             if (assigned > 0)
             {
-                given.AddRange(words.Take(assigned));
-                environment = [.. environment, .. words.Take(assigned)];
-                words = [.. words.Skip(assigned)];
-                masks = [.. masks.Skip(assigned)];
+                for (var at = 0; at < assigned; at++)
+                {
+                    given.Add(words[at]);
+                    assignments.Add(words[at]);
+                }
+
+                words = CommandWords.From(words, assigned);
+                masks = CommandWords.From(masks, assigned);
             }
 
             if (words.Count == 0)
             {
                 // Assignments alone run nothing; they stay a command of their own, with the redirects the
-                // shell makes for them, so what they name is still met by every rule on a path, and a
-                // program one names is read.
+                // shell makes for them, so the places they name are read, and a program one names is read.
                 if (environment.Count > 0 || redirects.Count > 0)
                 {
-                    yield return Step.Of(new AnalyzedCommand(environment, redirects) { Wrappers = wrapped, InputGiven = inputGiven, Level = level, Joined = joined });
+                    yield return Step.Of(new AnalyzedCommand(environment, redirects) { InputGiven = inputGiven });
                 }
 
-                yield return Step.Into(ProgramsNamed(given, environment, wrapped, inner));
+                yield return Step.Into(ProgramsNamed(given, environment));
                 yield break;
             }
 
@@ -1099,24 +673,73 @@ public static partial class CommandAnalysis
             // first, as a cd before it would.
             foreach (var directory in MovesOf(words))
             {
-                // The move is the program's own, and the program stands a level deeper with it.
-                level = inner;
-                inner = level + 1;
-                yield return Step.Of(Moved(directory) with { Level = level });
+                yield return Step.Of(Moved(directory));
+            }
+
+            // cross-env-shell's pairs are the environment of the command line it hands a shell, as env's are its command's.
+            if (Is(name, "cross-env-shell"))
+            {
+                foreach (var pair in CrossEnvSetters(words).Pairs)
+                {
+                    given.Add(pair);
+                    assignments.Add(pair);
+                }
+            }
+
+            // cross-env rewrites the words of the command it runs (CrossEnvRewrites), which this does not read: a word it would
+            // rewrite is refused - read once for every cross-env the command stands in, the words after the first one's a
+            // part of those it read.
+            if (!rewritesRead && Is(name, "cross-env"))
+            {
+                if (LastCrossEnvRewrites(words, CrossEnvSetters(words).At) is { } rewritten)
+                {
+                    throw new NotSupportedException($"cross-env rewrites '{words[rewritten]}' before it runs it - a quote or a backslash taken away, a variable's value put in place - which this does not read");
+                }
+
+                rewritesRead = true;
             }
 
             // A script the command names, gone into: sh -c 'a && b' and the words after its script, a
             // here-string or here-document a shell reads, cmd /c a & b, powershell -Command and a
-            // decoded -EncodedCommand, trap's, watch's, script's and flock's command line.
-            if (Into(name, words, masks, redirects, program: true, inputGiven: inputGiven) is { } scripts)
+            // decoded -EncodedCommand, trap's, watch's, script's and flock's command line, and cross-env-shell's.
+            var files = new List<string>();
+            IReadOnlyList<string>? scripts;
+            GrammarUnreadException? unread = null;
+
+            try
+            {
+                scripts = Into(name, words, masks, redirects, program: true, inputGiven: inputGiven, files);
+            }
+            catch (GrammarUnreadException caught)
+            {
+                scripts = null;
+                unread = caught;
+            }
+
+            // A shell whose grammar this does not read (fish, csh): refused for what runs, each place its words hand it its
+            // script named for what a command hands on.
+            if (unread is not null)
+            {
+                yield return Step.Refusing(unread.Message, unread.Places);
+                yield return Step.Into(ProgramsNamed(given, environment));
+                yield break;
+            }
+
+            // A script file it runs by its name, unseen here: the word names what runs.
+            foreach (var file in files)
+            {
+                yield return Step.Naming(new HandedRun(file, name, $"the script '{name}' runs"));
+            }
+
+            if (scripts is not null)
             {
                 if (redirects.Count > 0)
                 {
-                    yield return Step.Of(new AnalyzedCommand([], redirects) { Level = level, Joined = joined });
+                    yield return Step.Of(new AnalyzedCommand([], redirects));
                 }
 
-                yield return Step.Into(GoneInto(scripts, environment, [.. wrapped, words], scriptsInput, inner));
-                yield return Step.Into(ProgramsNamed(given, environment, wrapped, inner));
+                yield return Step.Into(GoneInto(scripts, environment, scriptsInput));
+                yield return Step.Into(ProgramsNamed(given, environment));
                 yield break;
             }
 
@@ -1124,7 +747,7 @@ public static partial class CommandAnalysis
             // runs, the words after it among them - its own options among them, read as env reads them.
             if (Is(name, "env") && SplitString(words) is { } split)
             {
-                yield return Step.Into(FromWords(SplitInto(split), [], redirects, environment, [.. wrapped, words], inputGiven, level, joined), WordsKey(words));
+                yield return Step.Into(FromWords(SplitInto(split), [], redirects, environment, inputGiven), WordsKey(words));
                 yield break;
             }
 
@@ -1133,13 +756,13 @@ public static partial class CommandAnalysis
             {
                 if (redirects.Count > 0)
                 {
-                    yield return Step.Of(new AnalyzedCommand([], redirects) { Level = level, Joined = joined });
+                    yield return Step.Of(new AnalyzedCommand([], redirects));
                 }
 
-                // eval's script runs in the shell that reads it, at the level of the words' own command.
+                // eval's script runs in the shell that reads it.
                 if (words.Count > 1)
                 {
-                    yield return Step.Into(GoneInto([string.Join(' ', words.Skip(1))], environment, [.. wrapped, words], scriptsInput, level));
+                    yield return Step.Into(GoneInto([string.Join(' ', words.Skip(1))], environment, scriptsInput));
                 }
 
                 yield break;
@@ -1152,12 +775,15 @@ public static partial class CommandAnalysis
                 break;
             }
 
-            wrapped.Add(words);
+            // A pair whose name no shell's assignment spells (env's BASH_FUNC_x%%=...) is read for what its value runs, as
+            // every pair is, but stands among no command's assignments, which the shell's own grammar spells.
+            given.AddRange(stripped.Pairs);
+            assignments.AddRange(stripped.Pairs.Where(IsAssignment));
             (words, masks) = (stripped.Words, stripped.Quoted);
         }
 
-        // The program itself: one named by an expansion the shell makes is not read at all, and a pattern's characters
-        // name it by a pattern whatever quotes stand around them (ProgramPatterns).
+        // The program the stripped wrappers leave, as each program the words run was read (ProgramsRead): what xargs fills in
+        // from its input stands there as an expansion too.
         if (Expansion(words[0], Opened(words[0], masks.Count > 0 ? masks[0] : null, ProgramPatterns)) is { } expansion)
         {
             throw new NotSupportedException($"'{words[0]}' names the program it runs by {expansion}, which this does not read");
@@ -1170,13 +796,18 @@ public static partial class CommandAnalysis
             throw new NotSupportedException($"'{string.Join(' ', words)}' gives a name a command run in its place, which this does not read");
         }
 
+        // set, or shopt -o, turning on an option that changes what the words of the commands after it run; and a library
+        // enable -f loads a builtin from, named by what the shell expands.
+        TurnsOnWhatRuns(words);
+        BuiltinLibraries(words, masks);
+
         // A program a program that runs its words starts in another directory - stdbuf's env -C, setsid's tar -C - moves the
         // command's paths there, before the command is read.
         for (var at = 1; at < words.Count && RunsAt(words, at); at++)
         {
             if (MayMove(words[at]))
             {
-                foreach (var directory in MovesOf([.. words.Skip(at)]))
+                foreach (var directory in MovesOf(CommandWords.From(words, at)))
                 {
                     yield return Step.Of(Moved(directory));
                 }
@@ -1188,42 +819,42 @@ public static partial class CommandAnalysis
             redirects,
             environment.Count == 0 ? masks : [.. environment.Select(_ => string.Empty), .. masks])
         {
-            Wrappers = wrapped,
             InputGiven = inputGiven,
-            Level = level,
-            Joined = joined,
         });
 
         // A program another runs by a variable: the environment's own, and what the command
         // declares (Declarations).
-        yield return Step.Into(ProgramsNamed([.. given, .. Declarations(words, masks)], environment, [.. wrapped, words], inner));
+        yield return Step.Into(ProgramsNamed([.. given, .. Declarations(words, masks)], environment));
 
         // A program git's own settings name, which git runs through the shell: core.pager, core.sshCommand, an
         // alias's '!' line, as the variables above are read.
         if (GitWords(words) is { } git && GitSettingScripts(git, environment) is { Count: > 0 } settings)
         {
-            yield return Step.Into(GoneInto(settings, environment, [.. wrapped, words], level: inner));
+            yield return Step.Into(GoneInto(settings, environment));
         }
 
         // The command line gh alias set gives a name, which a later command calls by that name alone.
         if (GhAliasScript(words) is { } aliased)
         {
-            yield return Step.Into(GoneInto([aliased], environment, [.. wrapped, words], level: inner));
+            yield return Step.Into(GoneInto([aliased], environment));
         }
 
         // A command the program runs with words it fills in as it runs it - find -exec, fd -x, rg
         // --pre, parallel - is a command of its own, those words expansions, reading the program's input.
         foreach (var executed in Executed(words))
         {
-            yield return Step.Into(FromWords(executed, [], redirects, environment, [.. wrapped, words], inputGiven, inner), WordsKey(executed));
+            yield return Step.Into(FromWords(executed, [], redirects, environment, inputGiven), WordsKey(executed));
         }
 
         // The command lines the program runs besides being run itself - sed's e, ssh's remote command, wsl's, at's job -
         // each a script of its own.
         foreach (var script in ScriptsItRuns(words, masks, redirects, program: true, inputGiven))
         {
-            yield return Step.Into(GoneInto([script], environment, [.. wrapped, words], scriptsInput, inner));
+            yield return Step.Into(GoneInto([script], environment, scriptsInput));
         }
+
+        // The last word a cross-env a runner starts would rewrite, read once for every such cross-env (CrossEnvRewrites).
+        int? rewrittenAt = null;
 
         // A shell another program runs with its script among the command's words - find -exec,
         // ssh, watch - is gone into too: what it runs is a command of its own. The words from each
@@ -1231,54 +862,116 @@ public static partial class CommandAnalysis
         // at each of them without a list as long as the command made for each.
         for (var at = 1; at < words.Count; at++)
         {
-            var rest = new RestOf(words, at);
-            var restMasks = new RestOf(masks, at);
+            var rest = CommandWords.From(words, at);
+            var restMasks = CommandWords.From(masks, at);
+
+            // A cross-env a program that runs its words starts rewrites the words of its command as the command's own does.
+            if (RunsAt(words, at) && Is(Name(words[at]), "cross-env"))
+            {
+                rewrittenAt ??= LastCrossEnvRewrites(words, 1) ?? -1;
+
+                if (rewrittenAt > at)
+                {
+                    throw new NotSupportedException($"cross-env rewrites '{words[rewrittenAt.Value]}' before it runs it - a quote or a backslash taken away, a variable's value put in place - which this does not read");
+                }
+            }
 
             // A program a program that runs its words starts runs its command lines as well (setsid ssh host 'x').
             if (RunsAt(words, at))
             {
                 foreach (var script in ScriptsItRuns(rest, restMasks, redirects, program: true, inputGiven))
                 {
-                    yield return Step.Into(GoneInto([script], environment, [.. wrapped, words], scriptsInput, inner));
+                    yield return Step.Into(GoneInto([script], environment, scriptsInput));
                 }
             }
 
             // A shell a program that runs its words starts is a command's own (setsid sh, wsl -e sh): one that reads its
-            // script from its input is refused as the command's own is.
-            if (Into(Name(words[at]), rest, restMasks, redirects, program: RunsAt(words, at), inputGiven: inputGiven) is { } innerScripts)
+            // script from its input is refused as the command's own is, and each script file it runs by its name names what
+            // runs, as the command's own does (setsid bash x.sh).
+            var runs = RunsAt(words, at);
+            var innerFiles = runs ? new List<string>() : null;
+            IReadOnlyList<string>? innerScripts;
+            GrammarUnreadException? innerUnread = null;
+
+            try
             {
-                yield return Step.Into(GoneInto(innerScripts, environment, [.. wrapped, words], scriptsInput, inner));
+                innerScripts = Into(Name(words[at]), rest, restMasks, redirects, program: runs, inputGiven: inputGiven, innerFiles);
+            }
+            catch (GrammarUnreadException caught)
+            {
+                innerScripts = null;
+                innerUnread = caught;
+            }
+
+            foreach (var file in innerFiles ?? [])
+            {
+                yield return Step.Naming(new HandedRun(file, Name(words[at]), $"the script '{Name(words[at])}' runs"));
+            }
+
+            if (innerUnread is not null)
+            {
+                yield return Step.Refusing(innerUnread.Message, innerUnread.Places);
+            }
+            else if (innerScripts is not null)
+            {
+                yield return Step.Into(GoneInto(innerScripts, environment, scriptsInput));
             }
             else if (Is(Name(words[at]), "env") && SplitString(rest) is { } innerSplit)
             {
-                yield return Step.Into(FromWords(SplitInto(innerSplit), [], redirects, environment, [.. wrapped, rest], inputGiven, inner), WordsKey(rest));
+                yield return Step.Into(FromWords(SplitInto(innerSplit), [], redirects, environment, inputGiven), WordsKey(rest));
             }
         }
     }
 
     /// <summary>
-    /// The words of <paramref name="words"/> from <paramref name="from"/> on - a view over them, nothing copied, so a
-    /// command's words are read from each of its words without a list as long as the command made for each.
+    /// <paramref name="words"/> and their masks with each program they run (<see cref="ProgramsAt"/>) read as a program is
+    /// read: named by a Windows short name, as the long name the machine it runs on gives it (<see cref="LongNamed"/>) - read
+    /// so as the walk of the programs reaches it, so a wrapper or a runner named so is walked through as what it is - and
+    /// refused where the shell expands what names it - a variable, a substitution, a brace - or a pattern's characters do,
+    /// whatever quotes stand around them (<see cref="ProgramPatterns"/>). The one reading of what names a program, held at each
+    /// program the words run: the command's own, each wrapper's and each runner's, and every word past one whose own words
+    /// this cannot read. The words as they were where no program is named by a short name; else one copy of them, each
+    /// such program's word its long name, its characters literal.
     /// </summary>
-    private readonly struct RestOf(IReadOnlyList<string> words, int from) : IReadOnlyList<string>
+    /// <exception cref="NotSupportedException">A program is named by what this does not read, named.</exception>
+    private static (IReadOnlyList<string> Words, IReadOnlyList<string> Quoted) ProgramsRead(IReadOnlyList<string> words, IReadOnlyList<string> masks)
     {
-        /// <inheritdoc/>
-        public int Count => words.Count - from;
+        Dictionary<int, string>? renamed = null;
 
-        /// <inheritdoc/>
-        public string this[int at] => words[from + at];
-
-        /// <inheritdoc/>
-        public IEnumerator<string> GetEnumerator()
+        string Renamed(int at, string word)
         {
-            for (var at = 0; at < Count; at++)
+            var named = LongNamed(word);
+
+            if (!ReferenceEquals(named, word))
             {
-                yield return this[at];
+                (renamed ??= [])[at] = named;
+            }
+
+            return named;
+        }
+
+        foreach (var at in ProgramsAt(words, masks, Renamed).Order())
+        {
+            // A word past one whose own words this cannot read was never walked through: it is read here.
+            if ((renamed is not null && renamed.ContainsKey(at)) || !ReferenceEquals(Renamed(at, words[at]), words[at]))
+            {
+                continue;
+            }
+
+            if (Expansion(words[at], Opened(words[at], masks[at], ProgramPatterns)) is { } expansion)
+            {
+                throw new NotSupportedException($"'{words[at]}' names the program it runs by {expansion}, which this does not read");
             }
         }
 
-        /// <inheritdoc/>
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
+        if (renamed is not { } names)
+        {
+            return (words, masks);
+        }
+
+        return (
+            [.. words.Select((word, at) => names.TryGetValue(at, out var named) ? named : word)],
+            [.. masks.Select((mask, at) => names.TryGetValue(at, out var named) ? new string(WordQuoting.Literal, named.Length) : mask)]);
     }
 
     /// <summary>
@@ -1295,18 +988,192 @@ public static partial class CommandAnalysis
     ];
 
     /// <summary>
-    /// The shell's prompts, which an interactive shell expands as it prints each - its substitutions run, as in a double
-    /// quote's text: set for a command, each is read as that text.
+    /// The texts a shell expands as a double quote's - its substitutions run - each read as that text: bash's prompts
+    /// (<c>PS0</c>, <c>PS1</c>, <c>PS2</c>, and <c>PS4</c>, which it expands before each command it traces under xtrace, which
+    /// <c>-x</c> or <c>SHELLOPTS</c> turns on), as bash 5.3's manual says under PROMPTING and Shell Variables; <c>PS3</c>, the
+    /// prompt of <c>select</c>, and zsh's own names of its prompts (<c>PROMPT</c> to <c>PROMPT4</c>, <c>RPROMPT</c>,
+    /// <c>RPROMPT2</c>, <c>RPS1</c>, <c>RPS2</c>, <c>SPROMPT</c>), which zsh's PROMPT_SUBST expands so, as zsh's zshparam(1)
+    /// and zshmisc(1) EXPANSION OF PROMPT SEQUENCES say; and <c>MAILPATH</c>'s messages, which bash and ksh expand as they
+    /// tell of new mail. Set for a command, each is read as that text.
     /// </summary>
-    private static readonly string[] PromptValued = ["PS0", "PS1", "PS2", "PS4"];
+    private static readonly string[] PromptValued =
+        ["PS0", "PS1", "PS2", "PS3", "PS4", "PROMPT", "PROMPT2", "PROMPT3", "PROMPT4", "RPROMPT", "RPROMPT2", "RPS1", "RPS2", "SPROMPT", "MAILPATH"];
+
+    /// <summary>
+    /// The names whose value is a file a shell runs as it starts, before any command it is given - bash's <c>BASH_ENV</c>,
+    /// which a bash started with no terminal runs (bash 5.3's manual, INVOCATION), and <c>ENV</c>, which an interactive sh,
+    /// dash, ksh, mksh and bash in its POSIX mode run (their manuals; dash(1) and ksh(1), Invocation) - each value expanded
+    /// first as a double quote's text, its substitutions run: refused where what names the file is expanded
+    /// (<see cref="ProgramsNamed"/>), for the file it then names is unknown.
+    /// </summary>
+    private static readonly string[] StartupValued = ["BASH_ENV", "ENV"];
+
+    /// <summary>
+    /// zsh's directory of its startup files - <c>.zshenv</c>, which every zsh runs, <c>.zprofile</c>, <c>.zshrc</c>,
+    /// <c>.zlogin</c> and <c>.zlogout</c> - in place of <c>HOME</c> (zsh(1), STARTUP/SHUTDOWN FILES): refused where what
+    /// names it is expanded (<see cref="ProgramsNamed"/>).
+    /// </summary>
+    private const string ZshDirectory = "ZDOTDIR";
+
+    /// <summary>
+    /// The directories a shell loads a function's file from, by the function's name, where no other command of that name
+    /// is found: ksh93's and mksh's <c>FPATH</c> (ksh(1), mksh(1)), which zsh's autoload reads too (zshmisc(1), AUTOLOADING
+    /// FUNCTIONS) - each a file a program named there runs: refused where what names one is expanded
+    /// (<see cref="ProgramsNamed"/>).
+    /// </summary>
+    private const string FunctionPath = "FPATH";
+
+    /// <summary>
+    /// The names whose value is a library every program the command starts loads before its own code: glibc's and musl's
+    /// <c>LD_PRELOAD</c> and <c>LD_AUDIT</c> (ld.so(8)) and macOS' <c>DYLD_INSERT_LIBRARIES</c> (dyld(1)) - code of a file:
+    /// refused where what names one is expanded (<see cref="ProgramsNamed"/>).
+    /// </summary>
+    private static readonly string[] LibraryValued = ["LD_PRELOAD", "LD_AUDIT", "DYLD_INSERT_LIBRARIES"];
+
+    /// <summary>
+    /// The prefix of the names bash imports a function from (bash 5.3's manual, Shell Functions; the form since 2014):
+    /// <c>BASH_FUNC_name%%</c>, whose value <c>() { ...; }</c> is the function's body, which a command of that name runs.
+    /// </summary>
+    private const string ExportedFunction = "BASH_FUNC_";
+
+    /// <summary>
+    /// The prefixes of the names git reads its settings from through the environment (git-config(1), ENVIRONMENT):
+    /// <c>GIT_CONFIG_KEY_n</c> and <c>GIT_CONFIG_VALUE_n</c>, as many as <c>GIT_CONFIG_COUNT</c> says, and
+    /// <c>GIT_CONFIG_PARAMETERS</c>, each a setting git may run (<see cref="ProgramsNamed"/>).
+    /// </summary>
+    private static readonly string[] GitSettingsValued = ["GIT_CONFIG_KEY_", "GIT_CONFIG_VALUE_", "GIT_CONFIG_COUNT", "GIT_CONFIG_PARAMETERS"];
+
+    /// <summary>
+    /// What the variable <paramref name="name"/> chooses of what runs, by the shell's own tables of the names whose value
+    /// runs (<see cref="ProgramsNamed"/>), as a refusal says it: a program another runs (<see cref="ProgramValued"/>), a
+    /// prompt's text a shell expands (<see cref="PromptValued"/>), a file a shell runs as it starts
+    /// (<see cref="StartupValued"/>, <see cref="ZshDirectory"/>), the directories a shell loads a function from
+    /// (<see cref="FunctionPath"/>), a library every program loads (<see cref="LibraryValued"/>), bash's options
+    /// (<c>SHELLOPTS</c>), a function bash imports (<see cref="ExportedFunction"/>), and git's settings through the
+    /// environment (<see cref="GitSettingsValued"/>); null for any other name. The one owner of what each of those names
+    /// chooses, which every variable a command is given is read by first (<see cref="VariablesHanded"/>); read in any case,
+    /// as Windows reads a variable's name.
+    /// </summary>
+    private static string? ShellVariableChooses(string name)
+        => ProgramValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "the program another runs"
+            : PromptValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "the text a shell expands as a prompt, whose substitutions run"
+            : StartupValued.Contains(name, StringComparer.OrdinalIgnoreCase) || name.Equals(ZshDirectory, StringComparison.OrdinalIgnoreCase) ? "the file a shell runs as it starts"
+            : name.Equals(FunctionPath, StringComparison.OrdinalIgnoreCase) ? "where a shell loads a function's file from"
+            : LibraryValued.Contains(name, StringComparer.OrdinalIgnoreCase) ? "a library every program the command starts loads"
+            : name.Equals("SHELLOPTS", StringComparison.OrdinalIgnoreCase) ? "the options bash starts with"
+            : name.StartsWith(ExportedFunction, StringComparison.OrdinalIgnoreCase) ? "a function bash imports"
+            : GitSettingsValued.Any(prefix => name.StartsWith(prefix, StringComparison.OrdinalIgnoreCase)) ? "a setting git runs by"
+            : null;
+
+    /// <summary>The names whose value the shell's own tables say chooses what runs (<see cref="ShellVariableChooses"/>), as help lists them.</summary>
+    private static string ShellVariablesSaid
+    {
+        get
+        {
+            string[] names =
+            [
+                .. ProgramValued, .. PromptValued, .. StartupValued, ZshDirectory, FunctionPath, .. LibraryValued, "SHELLOPTS", ExportedFunction + "*",
+                .. GitSettingsValued.Select(prefix => prefix.EndsWith('_') ? prefix + "*" : prefix),
+            ];
+
+            return string.Join(", ", names);
+        }
+    }
+
+    /// <summary>
+    /// bash's and ksh's options that change what a command's words run, which this does not read: <c>keyword</c>
+    /// (<c>-k</c>), with which an assignment anywhere among a command's words is its environment - a pager's or an editor's
+    /// among them - and <c>histexpand</c> (<c>-H</c>) and <c>history</c>, with which a <c>!</c> word is replaced by one of an
+    /// earlier command's before it runs. Turned on by a shell's own options (<see cref="ShellGrammars"/>), by <c>set</c>
+    /// (<see cref="TurnsOnWhatRuns"/>), and by <c>SHELLOPTS</c>, which bash reads as it starts.
+    /// </summary>
+    private static readonly string[] OptionsChangingWhatRuns = ["keyword", "histexpand", "history"];
+
+    /// <summary>What each of <see cref="OptionsChangingWhatRuns"/> makes a command's words run, as a refusal says it.</summary>
+    private static string WhatTheOptionRuns(string option)
+        => option == "keyword"
+            ? "an assignment anywhere among a command's words is that command's environment"
+            : "a word that begins with '!' is replaced by one of an earlier command's before it runs";
+
+    /// <summary>
+    /// Why <paramref name="value"/>, a file a shell or a loader runs as it starts, is no file this can name: the shell that
+    /// reads it expands it - a variable, a substitution, a backtick's - or an open descriptor names it, as a script file's
+    /// name is refused (<see cref="ScriptFile"/>); null where it names a file plainly.
+    /// </summary>
+    private static string? StartupUnread(string value)
+        => value.Contains('`', StringComparison.Ordinal) ? "a substitution" : Unread(value);
+
+    /// <summary>
+    /// Refuses a library bash's <c>enable -f</c> loads a builtin from among <paramref name="words"/> (bash 5.3's manual, Bash
+    /// Builtins) named by what the shell expands - code no reading sees, as a library a loader loads
+    /// (<see cref="LibraryValued"/>) is: each <c>-f</c>'s file, given in its word or the next, a cluster's <c>-f</c> too, up
+    /// to the first word that is no option or a <c>--</c>. Nothing where the words are no <c>enable</c>.
+    /// </summary>
+    /// <param name="words">The program and its words.</param>
+    /// <param name="quoted">How each word's characters stand to the shell, in step with the words.</param>
+    /// <exception cref="NotSupportedException">A library is named by what the shell expands, which this does not read.</exception>
+    private static void BuiltinLibraries(IReadOnlyList<string> words, IReadOnlyList<string> quoted)
+    {
+        if (words.Count < 2 || !Is(Name(words[0]), "enable"))
+        {
+            return;
+        }
+
+        for (var at = 1; at < words.Count && words[at].Length > 1 && words[at][0] == '-' && words[at] != "--"; at++)
+        {
+            var word = words[at];
+            var letter = word.IndexOf('f', 1);
+
+            if (letter < 0)
+            {
+                continue;
+            }
+
+            string library;
+            string? mask;
+            string spelled;
+
+            // The file glued after the f, else the next word.
+            if (letter + 1 < word.Length)
+            {
+                (library, mask, spelled) = (word[(letter + 1)..], At(quoted, at) is { } glued && glued.Length == word.Length ? glued[(letter + 1)..] : null, $"{words[0]} {word}");
+            }
+            else if (at + 1 < words.Count)
+            {
+                (library, mask, spelled) = (words[at + 1], At(quoted, at + 1), $"{words[0]} {word} {words[at + 1]}");
+                at++;
+            }
+            else
+            {
+                break;
+            }
+
+            if (Expansion(library, mask) is { } expansion)
+            {
+                throw new NotSupportedException($"'{spelled}' names a library bash loads a builtin from by {expansion}, which this does not read");
+            }
+        }
+    }
+
+    /// <summary>The libraries a loader's list names (<see cref="LibraryValued"/>): its entries, apart at colons and blanks, as ld.so(8) reads <c>LD_PRELOAD</c>.</summary>
+    private static IEnumerable<string> Libraries(string value) => value.Split([':', ' ', '\t'], StringSplitOptions.RemoveEmptyEntries);
 
     /// <summary>
     /// The commands the program-valued names among <paramref name="assignments"/> run, each value read as a script, and
-    /// the substitutions each prompt's (<see cref="PromptValued"/>) runs - and what git's configuration through the
+    /// the substitutions each prompt's (<see cref="PromptValued"/>) runs; the body of each function bash imports
+    /// (<see cref="ExportedFunction"/>), read as the script it is; what git's configuration through the
     /// environment sets, which git may run so too: each <c>GIT_CONFIG_VALUE_n</c> of a key git runs as a command line
-    /// (<see cref="RunsProgram"/>) or of none named, and each such setting <c>GIT_CONFIG_PARAMETERS</c> holds.
+    /// (<see cref="RunsProgram"/>) or of none named, and each such setting <c>GIT_CONFIG_PARAMETERS</c> holds - and the files
+    /// a shell or a loader runs as it starts (<see cref="StartupValued"/>, <see cref="ZshDirectory"/>,
+    /// <see cref="FunctionPath"/>, <see cref="LibraryValued"/>), each refused where what names it is what the shell that
+    /// reads it expands, or an open descriptor: what the expansion runs, and the file it then names, are both unknown.
     /// </summary>
-    private static IEnumerable<Step> ProgramsNamed(IReadOnlyList<string> assignments, IReadOnlyList<string> environment, IReadOnlyList<IReadOnlyList<string>>? wrappers, int level)
+    /// <exception cref="NotSupportedException">
+    /// An assignment makes what runs what this does not read: a file run as a shell starts, a library, zsh's startup
+    /// directory or the directories a function's file is loaded from named by what is expanded, or bash's options that change what a command's words run turned on
+    /// (<see cref="OptionsChangingWhatRuns"/>).
+    /// </exception>
+    private static IEnumerable<Step> ProgramsNamed(IReadOnlyList<string> assignments, IReadOnlyList<string> environment)
     {
         var pairs = assignments
             .Select(assignment => new[] { AssignedName(assignment), assignment.Split('=', 2)[1] })
@@ -1326,10 +1193,42 @@ public static partial class CommandAnalysis
             {
                 values.Add(pair[1]);
             }
-            else if (PromptValued.Contains(pair[0], StringComparer.Ordinal))
+            else if (PromptValued.Contains(pair[0], StringComparer.Ordinal) || StartupValued.Contains(pair[0], StringComparer.Ordinal))
             {
-                // A prompt's text in a double quote, its backslashes and quotes its own: what it substitutes runs.
+                // A prompt's text, or a startup file's name, in a double quote, its backslashes and quotes its own: what it
+                // substitutes runs.
                 values.Add($": \"{pair[1].Replace("\\", "\\\\", StringComparison.Ordinal).Replace("\"", "\\\"", StringComparison.Ordinal)}\"");
+
+                // The file a startup file's name names once it is expanded is the one the shell runs: one an expansion
+                // gives is no file this can name.
+                if (StartupValued.Contains(pair[0], StringComparer.Ordinal) && StartupUnread(pair[1]) is { } unread)
+                {
+                    throw new NotSupportedException($"'{pair[0]}={pair[1]}' names the file a shell runs as it starts by {unread}, which this does not read");
+                }
+            }
+            else if (pair[0] == ZshDirectory && StartupUnread(pair[1]) is { } directory)
+            {
+                throw new NotSupportedException($"'{pair[0]}={pair[1]}' names the directory zsh runs its startup files from by {directory}, which this does not read");
+            }
+            else if (pair[0] == FunctionPath && pair[1].Split(':').Select(StartupUnread).OfType<string>().FirstOrDefault() is { } functions)
+            {
+                throw new NotSupportedException($"'{pair[0]}={pair[1]}' names the directories a shell loads a function's file from by {functions}, which this does not read");
+            }
+            else if (LibraryValued.Contains(pair[0], StringComparer.Ordinal)
+                && Libraries(pair[1]).Select(library => StartupUnread(library)).OfType<string>().FirstOrDefault() is { } library)
+            {
+                throw new NotSupportedException($"'{pair[0]}={pair[1]}' names a library every program it starts loads by {library}, which this does not read");
+            }
+            else if (pair[0] == "SHELLOPTS" && pair[1].Split(':').FirstOrDefault(option => OptionsChangingWhatRuns.Contains(option, StringComparer.Ordinal)) is { } option)
+            {
+                throw new NotSupportedException($"'{pair[0]}={pair[1]}' turns on bash's {option}, with which {WhatTheOptionRuns(option)}, which this does not read");
+            }
+            else if (pair[0].StartsWith(ExportedFunction, StringComparison.Ordinal))
+            {
+                // The function's body, the '()' before it the form's own: what a command of its name runs.
+                var body = pair[1].TrimStart();
+
+                values.Add(body.StartsWith("()", StringComparison.Ordinal) ? body[2..] : body);
             }
             else if (pair[0].StartsWith("GIT_CONFIG_VALUE_", StringComparison.OrdinalIgnoreCase))
             {
@@ -1349,7 +1248,10 @@ public static partial class CommandAnalysis
             }
         }
 
-        return values.Count == 0 ? [] : GoneInto(values, environment, wrappers, level: level);
+        // Each variable the command is given, named by what it chooses, as the reading meets it (VariablesHanded).
+        var named = VariablesHanded(assignments).Select(Step.Naming);
+
+        return values.Count == 0 ? named : named.Concat(GoneInto(values, environment));
     }
 
     /// <summary>
@@ -1420,7 +1322,7 @@ public static partial class CommandAnalysis
         }
 
         // git config's own setting of such a key runs later, wherever git reads it - an alias a later command calls by a
-        // name no rule reads (git config alias.cf 'credential fill', then git cf) - so it is read where it is set. A key
+        // name that says nothing of it (git config alias.cf 'credential fill', then git cf) - so it is read where it is set. A key
         // the shell expands may be any, an alias among them: its value is read both ways.
         if (at < words.Count && words[at].Equals("config", StringComparison.OrdinalIgnoreCase) && ConfigSetting(words, at + 1) is (var configKey, var setValue))
         {
@@ -1507,9 +1409,9 @@ public static partial class CommandAnalysis
 
     /// <summary>
     /// git config's options that only read - a value got, every value listed - each an action git refuses beside any
-    /// other: printed by <c>help side-tasks</c>, open while a run works over the tree (<see cref="GitReadsOnly"/>).
+    /// other.
     /// </summary>
-    public static IReadOnlyList<string> GitConfigGets { get; } = ["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list"];
+    private static readonly string[] GitConfigGets = ["--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "-l", "--list"];
 
     /// <summary>git config's options that unset, rename, remove or edit.</summary>
     private static readonly string[] GitConfigUnsets = ["--unset", "--unset-all", "--rename-section", "--remove-section", "-e", "--edit"];
@@ -1517,30 +1419,12 @@ public static partial class CommandAnalysis
     /// <summary>git config's options that read, unset, rename, remove, list or edit rather than setting a value.</summary>
     private static readonly string[] GitConfigReads = [.. GitConfigGets, .. GitConfigUnsets];
 
-    /// <summary>git config's options that add or replace a value beside the ones a key holds.</summary>
-    private static readonly string[] GitConfigAdds = ["--add", "--replace-all"];
-
-    /// <summary>
-    /// git config's options that choose its file, the type of its values and what it prints, none of them an action: with
-    /// <see cref="GitConfigValued"/>, <see cref="GitConfigReads"/> and <see cref="GitConfigAdds"/>, every option of git
-    /// config's this knows, each by its whole name.
-    /// </summary>
-    private static readonly string[] GitConfigShaping =
-    [
-        "--global", "--system", "--local", "--worktree", "--bool", "--int", "--bool-or-int", "--bool-or-str", "--path", "--expiry-date",
-        "--no-type", "-z", "--null", "--name-only", "--includes", "--no-includes", "--show-origin", "--show-scope", "--fixed-value", "--all",
-        "--regexp",
-    ];
-
     /// <summary>git config's verbs, of which <c>set</c> alone sets.</summary>
     private static readonly string[] GitConfigVerbs = ["list", "get", "set", "unset", "rename-section", "remove-section", "edit"];
 
-    /// <summary>git config's verbs that only read: printed by <c>help side-tasks</c>.</summary>
-    public static IReadOnlyList<string> GitConfigReadVerbs { get; } = ["list", "get"];
-
     /// <summary>
     /// The command line <c>gh alias set</c> gives a name, read where it is given, for a later command calls it by a name
-    /// no rule reads (<c>gh alias set tk 'auth token'</c>, then <c>gh tk</c>): its expansion as the gh command it is, or,
+    /// that says nothing of it (<c>gh alias set tk 'auth token'</c>, then <c>gh tk</c>): its expansion as the gh command it is, or,
     /// marked <c>!</c> or given <c>--shell</c>, as the shell script gh runs. Null where the words are no <c>gh alias set</c>.
     /// </summary>
     /// <param name="words">One command's words, its program first.</param>
@@ -1628,10 +1512,9 @@ public static partial class CommandAnalysis
     /// The commands each script runs, one level further in, however deep: each gone into as a step of its own
     /// (<see cref="Flattened"/>), known by its text, so a script met again while it is still being read - one that runs
     /// itself - ends there, every command it holds read by the reading that met it first. Each reads the input
-    /// <paramref name="inputGiven"/> says the script is given - one it is given where nothing says it is not - and stands
-    /// at <paramref name="level"/> and the levels its own subshells add (<see cref="AnalyzedCommand.Level"/>).
+    /// <paramref name="inputGiven"/> says the script is given - one it is given where nothing says it is not.
     /// </summary>
-    private static IEnumerable<Step> GoneInto(IReadOnlyList<string> scripts, IReadOnlyList<string> environment, IReadOnlyList<IReadOnlyList<string>>? wrappers, bool inputGiven = true, int level = 1)
+    private static IEnumerable<Step> GoneInto(IReadOnlyList<string> scripts, IReadOnlyList<string> environment, bool inputGiven = true)
     {
         // A script that is a word another program fills in as it runs - a file's name find puts in sh -c's place, what
         // xargs reads - is text this cannot read.
@@ -1642,7 +1525,7 @@ public static partial class CommandAnalysis
 
         foreach (var script in scripts)
         {
-            yield return Step.Into(FromScript(script, environment, wrappers, inputGiven, level), ScriptKey(script));
+            yield return Step.Into(FromScript(script, environment, inputGiven), ScriptKey(script));
         }
     }
 
@@ -1882,8 +1765,8 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
-    /// The commands a git subcommand's own options run, each read as the command it is, so a rule
-    /// meets what git would run as it meets what <c>find -exec</c> runs: the pack program a
+    /// The commands a git subcommand's own options run, each read as the command it is, as what
+    /// <c>find -exec</c> runs is: the pack program a
     /// transport runs through the shell (<c>--upload-pack</c> of a fetch, pull, clone, ls-remote or
     /// fetch-pack, <c>--receive-pack</c> of a push or send-pack, their <c>--exec</c> synonyms and
     /// clone's <c>-u</c>, archive's <c>--exec</c> with <c>--remote</c>), difftool's <c>--extcmd</c>
@@ -1895,16 +1778,19 @@ public static partial class CommandAnalysis
     /// git runs as the program and arguments they are; <c>submodule foreach</c>'s as the one script
     /// the shell evaluates. Each a shell-run value is <c>sh -c &lt;value&gt;</c>, read as the script
     /// it is - so a value an expansion gives is refused as any such script is. git's global options
-    /// before the subcommand are passed over as <see cref="Plain"/> passes them.
+    /// before the subcommand are passed over by their one grammar (<see cref="GitGlobalOptions.SubcommandAt"/>).
     /// </summary>
+    /// <param name="words">A git command's words, git its program (<see cref="GitWords"/>).</param>
     private static IEnumerable<IReadOnlyList<string>> GitExecuted(IReadOnlyList<string> words)
     {
-        var (command, _, _) = Plain(words, program: false, []);
+        var subcommandAt = GitGlobalOptions.SubcommandAt(words, from: 1);
 
-        if (command.Count < 2 || !Is(Name(command[0]), "git"))
+        if (subcommandAt < 0)
         {
             yield break;
         }
+
+        IReadOnlyList<string> command = ["git", .. words.Skip(subcommandAt)];
 
         var subcommand = Name(command[1]).ToLowerInvariant();
 
@@ -2244,16 +2130,16 @@ public static partial class CommandAnalysis
     {
         var pairs = new List<string>();
         var directories = new List<(string Directory, int Word)>();
-        var unsets = new List<(string Name, int Word)>();
-        var cleared = false;
 
-        EnvRead Read(int at, string? split) => new(pairs, at, split, directories, unsets, cleared);
+        EnvRead Read(int at, string? split) => new(pairs, at, split, directories);
 
         for (var at = 1; at < words.Count; at++)
         {
             var option = words[at];
 
-            if (IsAssignment(option))
+            // GNU env sets every word with an '=' before its command, whatever its name: BASH_FUNC_x%%=..., which no shell's
+            // assignment spells, among them.
+            if (IsEnvPair(option))
             {
                 pairs.Add(option);
                 continue;
@@ -2264,9 +2150,9 @@ public static partial class CommandAnalysis
                 return Read(at + 1, null);
             }
 
+            // A '-' starts its command with no environment, as -i does: a word of env's own.
             if (option == "-")
             {
-                cleared = true;
                 continue;
             }
 
@@ -2288,7 +2174,6 @@ public static partial class CommandAnalysis
                 {
                     if (EnvFlags.Contains(option[letter], StringComparison.Ordinal))
                     {
-                        cleared |= option[letter] == 'i';
                         continue;
                     }
 
@@ -2317,7 +2202,6 @@ public static partial class CommandAnalysis
 
             if (!valued)
             {
-                cleared |= name == "ignore-environment";
                 continue;
             }
 
@@ -2338,10 +2222,6 @@ public static partial class CommandAnalysis
             {
                 directories.Add((value, word));
             }
-            else if (name is "u" or "unset")
-            {
-                unsets.Add((value, word));
-            }
 
             at = word;
         }
@@ -2350,30 +2230,35 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
+    /// Whether <paramref name="word"/> is a pair GNU env sets before its command: any word with an <c>=</c> that is no
+    /// option of its own, whatever its name holds - env sets <c>BASH_FUNC_x%%=() { ...; }</c>, which bash imports as a
+    /// function, as surely as a name a shell's assignment spells (<see cref="IsAssignment"/>).
+    /// </summary>
+    private static bool IsEnvPair(string word) => word.Length > 0 && word[0] != '-' && word.Contains('=', StringComparison.Ordinal);
+
+    /// <summary>
     /// env's own words, as <see cref="EnvWords"/> reads them.
     /// </summary>
     /// <param name="Pairs">Its NAME=value pairs.</param>
     /// <param name="At">Where its command begins: after the split string where one is given, or past every word where a help or a version runs nothing.</param>
     /// <param name="Split">The split string <c>-S</c> gives, or null.</param>
     /// <param name="Directories">The directories <c>-C</c> and <c>--chdir</c> start its command in, each with the word that names it, in the order given.</param>
-    /// <param name="Unsets">The names <c>-u</c> and <c>--unset</c> take away from its command's environment, each with the word that names it.</param>
-    /// <param name="Cleared">Whether it starts its command with no environment of its own: <c>-i</c>, <c>-</c>, <c>--ignore-environment</c>.</param>
-    private sealed record EnvRead(List<string> Pairs, int At, string? Split, List<(string Directory, int Word)> Directories, List<(string Name, int Word)> Unsets, bool Cleared);
+    private sealed record EnvRead(List<string> Pairs, int At, string? Split, List<(string Directory, int Word)> Directories);
 
     /// <summary>
-    /// What env, as the program <paramref name="words"/> begin with, does to the environment of the command it starts: the
-    /// names its <c>-u</c> and <c>--unset</c> take away, each with the word that names it, and whether it clears the
-    /// environment whole (<c>-i</c>, <c>-</c>, <c>--ignore-environment</c>); nothing where the program is no env.
+    /// The commands that move the commands after them to another directory, by their names in any case: the shell's
+    /// <c>cd</c>, <c>pushd</c> and <c>chdir</c>, and PowerShell's <c>Set-Location</c> and <c>Push-Location</c> with their
+    /// aliases - <c>sl</c>, and the shell's three names, which PowerShell gives them too. A program that starts what it
+    /// runs elsewhere - env's <c>-C</c>, pwsh's <c>-WorkingDirectory</c> - is read as a <c>cd</c> before it
+    /// (<see cref="MovesOf"/>), so this is the one list of every move, which the heavy check and a set-up's confinement read.
     /// </summary>
-    /// <param name="words">The words, env's name first.</param>
-    internal static (IReadOnlyList<(string Name, int Word)> Unsets, bool Cleared) EnvironmentTakenAway(IReadOnlyList<string> words)
-        => words.Count > 0 && Is(Name(words[0]), "env") && EnvWords(words) is var read ? (read.Unsets, read.Cleared) : ([], false);
+    internal static IReadOnlyList<string> Movers { get; } = ["cd", "pushd", "chdir", "Set-Location", "sl", "Push-Location"];
 
     /// <summary>
     /// The directories the program <paramref name="words"/> begin with starts what it runs in, or works in - env's
-    /// <c>-C</c> and <c>--chdir</c>, PowerShell's <c>-WorkingDirectory</c>, tar's, make's, ninja's and git's <c>-C</c>,
-    /// patch's <c>-d</c> (<see cref="OwnDirectories"/>) - each a move the policy follows as it follows a <c>cd</c>
-    /// (<see cref="Moved"/>); none where the program moves nothing.
+    /// <c>-C</c> and <c>--chdir</c>, cmake's <c>-E chdir</c>, PowerShell's <c>-WorkingDirectory</c>, tar's, make's,
+    /// ninja's and git's <c>-C</c>, patch's <c>-d</c> (<see cref="OwnDirectories"/>) - each a move read as a <c>cd</c>
+    /// is (<see cref="Moved"/>); none where the program moves nothing.
     /// </summary>
     private static IReadOnlyList<string> MovesOf(IReadOnlyList<string> words)
         => [.. MoveWordsOf(words).Select(move => move.Directory)];
@@ -2382,34 +2267,9 @@ public static partial class CommandAnalysis
     private static IReadOnlyList<(string Directory, int Word)> MoveWordsOf(IReadOnlyList<string> words)
         => words.Count == 0 ? []
             : Is(Name(words[0]), "env") ? EnvWords(words).Directories
+            : Is(Name(words[0]), "cmake") ? (CMakeRuns(words)?.Moved is { } moved ? [moved] : [])
             : Is(Name(words[0]), "powershell", "pwsh") ? PowerShellDirectories(words)
             : OwnDirectories(words);
-
-    /// <summary>
-    /// The words of <paramref name="command"/> that name a directory its program starts what it runs in, or works in
-    /// (<see cref="MovesOf"/>), each followed as a <c>cd</c> before the command (<see cref="Moved"/>), by where each stands:
-    /// a word that moves reads nothing where it goes. Read of the command's own program, and of a program a program that
-    /// runs its words starts (<c>setsid tar -C x</c>, <c>stdbuf env -C x</c>) - among any other program's words such a word
-    /// is that program's data (<c>grep -r x env -C dir</c>), which a move of its own never excuses.
-    /// </summary>
-    /// <param name="command">A command's words, its environment before them.</param>
-    public static IReadOnlySet<int> MoveWords(IReadOnlyList<string> command)
-    {
-        ArgumentNullException.ThrowIfNull(command);
-
-        var moving = new HashSet<int>();
-        var environment = EnvironmentOf(command);
-
-        for (var at = environment; at < command.Count && RunsAt(command, at); at++)
-        {
-            if (MayMove(command[at]))
-            {
-                moving.UnionWith(MoveWordsOf([.. command.Skip(at)]).Select(move => at + move.Word));
-            }
-        }
-
-        return moving;
-    }
 
     /// <summary>
     /// Whether the word of <paramref name="command"/> at <paramref name="at"/> may be a program that runs: the command's own
@@ -2433,7 +2293,7 @@ public static partial class CommandAnalysis
     /// at each of its words.
     /// </summary>
     private static bool MayMove(string word)
-        => Is(Name(word), "env", "powershell", "pwsh", "tar", "gtar", "bsdtar", "make", "gmake", "bmake", "ninja", "git", "patch");
+        => Is(Name(word), "env", "cmake", "powershell", "pwsh", "tar", "gtar", "bsdtar", "make", "gmake", "bmake", "ninja", "git", "patch");
 
     /// <summary>
     /// A move to <paramref name="directory"/>, as the command it is - <c>cd -- directory</c>, before the command it starts
@@ -2454,77 +2314,41 @@ public static partial class CommandAnalysis
     /// <param name="quoted">How each word's characters stand to the shell, kept in step with <paramref name="words"/>.</param>
     /// <param name="redirects">The redirects the shell makes for the command the words stand in.</param>
     /// <param name="program">Whether the words are a command's own, its program first, rather than another program's arguments.</param>
-    /// <param name="scriptFile">Told each word the program reads as its script file, where one does (<see cref="ScriptFilesOf"/>).</param>
     /// <param name="inputGiven">Whether the command's input is given by what stands around it (<see cref="AnalyzedCommand.InputGiven"/>).</param>
-    private static IReadOnlyList<string>? Into(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, Action<string>? scriptFile = null, bool inputGiven = true)
+    /// <param name="files">Where each script file it runs by its name is added, unseen here (<see cref="ScriptFile"/>); none where null.</param>
+    private static IReadOnlyList<string>? Into(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven = true, List<string>? files = null)
     {
         if (Is(name, "fish"))
         {
-            return FishScripts(name, words, redirects, program, scriptFile, inputGiven);
+            return FishScripts(name, words, redirects, program, inputGiven);
         }
 
-        // A help or a version runs nothing, where the program reads it as its own option: before what it runs, or, for a
-        // program that reads its options wherever they stand (script, flock), anywhere.
-        if (Is(name, Shells))
+        // cross-env-shell hands the words after its pairs (CrossEnvSetters) to a shell as one command line: each rewritten as
+        // cross-env rewrites its command's words (CrossEnvRewritten), joined with spaces as node joins what it hands a shell,
+        // read as a POSIX shell's and as cmd's, which runs it on Windows.
+        if (Is(name, "cross-env-shell"))
         {
-            for (var at = 1; at < words.Count; at++)
+            var command = CrossEnvSetters(words).At;
+
+            if (command >= words.Count)
             {
-                var option = words[at];
-
-                if (option is "--help" or "--version")
-                {
-                    return null;
-                }
-
-                if (option == "--")
-                {
-                    return at + 1 < words.Count ? ScriptFile(words[at + 1], name, redirects, program, quoted: At(quoted, at + 1), seen: scriptFile, inputGiven: inputGiven) : Input(name, redirects, program, inputGiven: inputGiven, seen: scriptFile);
-                }
-
-                if (!(option.StartsWith('-') || option.StartsWith('+')))
-                {
-                    return ScriptFile(option, name, redirects, program, quoted: At(quoted, at), seen: scriptFile, inputGiven: inputGiven);
-                }
-
-                // An option that takes a value in the next word: the value is no script and no option - an o or an O
-                // in a short cluster too (-eo pipefail), each taking a word.
-                if (ShellValueTaking.Contains(option, StringComparer.Ordinal))
-                {
-                    at++;
-                    continue;
-                }
-
-                if (!option.StartsWith("--", StringComparison.Ordinal) && option.Length > 1 && !option.Contains('c', StringComparison.Ordinal)
-                    && option.Count(letter => letter is 'o' or 'O') is var valued and > 0)
-                {
-                    at += valued;
-                    continue;
-                }
-
-                // The option that carries c takes the next word as its script, alone (-c) or glued
-                // into a short cluster (-lc); a long option (--norc among them) is never a short
-                // cluster, however many letters it holds. The words after the script go with it
-                // (ScriptAndArguments).
-                var cluster = !option.StartsWith("--", StringComparison.Ordinal) && option.Length > 1;
-
-                if (option == "-c" || (cluster && option.Contains('c', StringComparison.Ordinal)))
-                {
-                    return at + 1 < words.Count ? ScriptAndArguments(words[at + 1], words.Skip(at + 2)) : null;
-                }
-
-                // -s reads the script from the input, the words after it its arguments.
-                if (cluster && option.Contains('s', StringComparison.Ordinal))
-                {
-                    break;
-                }
+                return null;
             }
 
-            return Input(name, redirects, program, inputGiven: inputGiven, seen: scriptFile);
+            var line = string.Join(' ', CommandWords.From(words, command).Select(CrossEnvRewritten));
+
+            return [.. new[] { line, CmdAsPosix(line) }.Distinct(StringComparer.Ordinal)];
+        }
+
+        // A shell's words before its script are read by its own grammar (ShellGrammars), a help or a version running nothing.
+        if (Is(name, Shells))
+        {
+            return ShellScripts(name, words, quoted, redirects, program, inputGiven, files);
         }
 
         if (Is(name, "source", "."))
         {
-            return words.Count > 1 ? ScriptFile(words[1], name, redirects, program, quoted: At(quoted, 1), seen: scriptFile, inputGiven: inputGiven) : null;
+            return words.Count > 1 ? ScriptFile(words[1], name, redirects, program, quoted: At(quoted, 1), inputGiven: inputGiven, files: files) : null;
         }
 
         if (Is(name, "cmd"))
@@ -2536,8 +2360,8 @@ public static partial class CommandAnalysis
                     return null;
                 }
 
-                // /k runs what it is given as /c does, and stays open after: what it runs is what
-                // the rules must meet. cmd takes the command glued to either too.
+                // /k runs what it is given as /c does, and stays open after: what it runs is read
+                // as /c's is. cmd takes the command glued to either too.
                 if (words[at].StartsWith("/c", StringComparison.OrdinalIgnoreCase) || words[at].StartsWith("/k", StringComparison.OrdinalIgnoreCase))
                 {
                     var glued = words[at][2..];
@@ -2547,7 +2371,7 @@ public static partial class CommandAnalysis
                 }
             }
 
-            return Input(name, redirects, program, CmdAsPosix, inputGiven: inputGiven, seen: scriptFile);
+            return Input(name, redirects, program, CmdAsPosix, inputGiven: inputGiven);
         }
 
         if (Is(name, "powershell", "pwsh"))
@@ -2562,7 +2386,7 @@ public static partial class CommandAnalysis
 
                 if (option == "-")
                 {
-                    return Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, seen: scriptFile);
+                    return Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven);
                 }
 
                 if (PowerShellParameter(option) is not { } parameter)
@@ -2604,14 +2428,14 @@ public static partial class CommandAnalysis
                 {
                     return at + 1 >= words.Count ? null
                         : words[at + 1] != "-" ? [PowerShellAsPosix(string.Join(' ', words.Skip(at + 1)))]
-                        : Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, seen: scriptFile);
+                        : Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven);
                 }
 
                 if ("file".StartsWith(parameter, StringComparison.Ordinal))
                 {
                     return at + 1 >= words.Count ? null
-                        : words[at + 1] == "-" ? Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, seen: scriptFile)
-                        : ScriptFile(words[at + 1], name, redirects, program, PowerShellAsPosix, seen: scriptFile, inputGiven: inputGiven);
+                        : words[at + 1] == "-" ? Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven)
+                        : ScriptFile(words[at + 1], name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, files: files);
                 }
 
                 // Windows PowerShell's other parameters: a valued one's value passed, a switch alone; one it does not
@@ -2639,8 +2463,8 @@ public static partial class CommandAnalysis
                 }
             }
 
-            return file is not null ? ScriptFile(file, name, redirects, program, PowerShellAsPosix, seen: scriptFile, inputGiven: inputGiven)
-                : Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, seen: scriptFile);
+            return file is not null ? ScriptFile(file, name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven, files: files)
+                : Input(name, redirects, program, PowerShellAsPosix, inputGiven: inputGiven);
         }
 
         // trap's first word is the command it runs at a signal; script's and flock's -c, and the
@@ -2675,10 +2499,23 @@ public static partial class CommandAnalysis
             return null;
         }
 
-        // -x runs the words as they are, each met by the rules on its own program.
+        // -x runs the words as they are, each read as its own program's. A word its grammar does not name refuses
+        // the command only where the words are a command's own: as another program's argument (cargo watch -s, grep watch
+        // -i) watch runs nothing.
         if (Is(name, "watch"))
         {
-            return WatchCommandAt(words) is { Exec: false, At: var at } && at < words.Count ? [string.Join(' ', words.Skip(at))] : null;
+            (int At, bool Exec)? watched;
+
+            try
+            {
+                watched = WatchCommandAt(words);
+            }
+            catch (NotSupportedException) when (!program)
+            {
+                return null;
+            }
+
+            return watched is { Exec: false, At: var at } && at < words.Count ? [string.Join(' ', words.Skip(at))] : null;
         }
 
         return null;
@@ -2691,12 +2528,10 @@ public static partial class CommandAnalysis
     /// <c>source $F</c>) or another open descriptor does (<c>/dev/fd/3</c>), where the words are a
     /// command's own, for what it runs is what another command printed. The expansion is read where
     /// the shell would make it: a file named in quotes is a file of that name, not one a variable
-    /// gave. <paramref name="seen"/> is told the file first, and the file the input is where it names the input.
+    /// gave. A file named plainly is added to <paramref name="files"/>, where its word names what runs.
     /// </summary>
-    private static IReadOnlyList<string>? ScriptFile(string file, string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, string? quoted = null, Action<string>? seen = null, bool inputGiven = true)
+    private static IReadOnlyList<string>? ScriptFile(string file, string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, string? quoted = null, bool inputGiven = true, List<string>? files = null)
     {
-        seen?.Invoke(file);
-
         // A word whose braces spell several files names each of them: none an expansion names is a script this reads,
         // and none of what they spell either.
         if (WordPattern.Braces(file, quoted) is { } braced)
@@ -2709,49 +2544,23 @@ public static partial class CommandAnalysis
                 }
             }
 
+            files?.Add(file);
             return null;
         }
 
-        return Folded(file) is "/dev/stdin" or "/dev/fd/0" or "/proc/self/fd/0" ? Input(name, redirects, program, spelled, inputGiven, seen)
-            : program && Unread(file, quoted) is { } unread ? throw new NotSupportedException($"'{file}' names the script it runs by {unread}, which this does not read")
-            : null;
-    }
-
-    /// <summary>
-    /// The script files the program <paramref name="words"/> start with reads and runs: a shell's, <c>source</c>'s and
-    /// PowerShell's script file, as <see cref="Into"/> reads their words - the file its input is, where it reads its
-    /// script from its input (<c>bash &lt; x.sh</c>, <c>sh -s &lt; x.sh</c>, <c>source /dev/stdin &lt; x.sh</c>) - and sed's
-    /// <c>-f</c> files - never a word a <c>-c</c> runs as a command line, nor the arguments after a script. None where it
-    /// reads none.
-    /// </summary>
-    /// <param name="words">The program and its words.</param>
-    /// <param name="quoted">How each word's characters stand to the shell, kept in step with <paramref name="words"/>.</param>
-    /// <param name="redirects">The redirects the shell makes for the command the words stand in.</param>
-    internal static IReadOnlyList<string> ScriptFilesOf(IReadOnlyList<string> words, IReadOnlyList<string> quoted, IReadOnlyList<ShellRedirect> redirects)
-    {
-        if (words.Count == 0)
+        if (Folded(file) is "/dev/stdin" or "/dev/fd/0" or "/proc/self/fd/0")
         {
-            return [];
+            return Input(name, redirects, program, spelled, inputGiven);
         }
 
-        var name = Name(words[0]);
-        var files = new List<string>();
-
-        try
+        if (program && Unread(file, quoted) is { } unread)
         {
-            if (Is(name, "sed", "gsed"))
-            {
-                return SedOf(words, quoted)?.Files ?? [];
-            }
-
-            _ = Into(name, words, quoted, redirects, program: false, files.Add);
-        }
-        catch (NotSupportedException)
-        {
-            // Words this cannot read are refused where the command is flattened, before a file of theirs is asked.
+            throw new NotSupportedException($"'{file}' names the script it runs by {unread}, which this does not read");
         }
 
-        return files;
+        // A file named plainly: what runs is what it holds, unseen here, which the word names.
+        files?.Add(file);
+        return null;
     }
 
     /// <summary>
@@ -2794,12 +2603,11 @@ public static partial class CommandAnalysis
     /// The script a program that reads one from its input is given: a here-string's or a
     /// here-document's text, spelled for the shell reader; null where a file is its input - a
     /// script file, unseen as any is. A program given no input of its own reads the one around it
-    /// (<paramref name="inputGiven"/>): what an earlier command printed, or the text the tool runtime
+    /// (<paramref name="inputGiven"/>): what an earlier command printed, or a text the command's starter
     /// writes to it, refused where the words are a command's own; or, where nothing gives it one -
-    /// the agent's own command's input - no script at all, null. <paramref name="seen"/> is told the
-    /// file its input is, as <see cref="ScriptFile"/> tells it a file a word names.
+    /// a set-up's line or a runner's step, given no input - no script at all, null.
     /// </summary>
-    private static IReadOnlyList<string>? Input(string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, bool inputGiven = true, Action<string>? seen = null)
+    private static IReadOnlyList<string>? Input(string name, IReadOnlyList<ShellRedirect> redirects, bool program, Func<string, string>? spelled = null, bool inputGiven = true)
     {
         // The shell reads what the last redirect of its descriptor 0 gives it: a text, or a file
         // unseen as any script file is; one duplicated from another descriptor, or named by one,
@@ -2809,7 +2617,6 @@ public static partial class CommandAnalysis
             case { Operator: "<<<" } text:
                 return [spelled is null ? text.Target : spelled(text.Target)];
             case { Operator: not "<&" } file when Unread(file.Target) is not { } || !program:
-                seen?.Invoke(file.Target);
                 return null;
             case { } other when program:
                 throw new NotSupportedException($"'{name}' reads the script it runs from '{other}', which this does not read");
@@ -2821,23 +2628,10 @@ public static partial class CommandAnalysis
     }
 
     /// <summary>
-    /// The programs that read their words as data and run none of them - a search's pattern, a printed text, a looked-up
-    /// name - whose words are never tried as the program of the words after them: <c>grep -rn http src/</c> fetches
-    /// nothing. rg's <c>--pre</c>, the one that runs a command, is read as the command it runs (<see cref="Executed"/>).
-    /// </summary>
-    public static IReadOnlyList<string> DataPrograms { get; } =
-        ["grep", "egrep", "fgrep", "rg", "echo", "printf", "which", "whereis", "type", "cat", "head", "tail", "wc", "ls", "stat", "file",
-         "basename", "dirname", "realpath", "readlink"];
-
-    /// <summary>Whether <paramref name="program"/> runs none of its words (<see cref="DataPrograms"/>), by its name in any case.</summary>
-    public static bool RunsNoWords(string program) => Is(Name(program), [.. DataPrograms]);
-
-    /// <summary>
     /// The programs that run the words after their own options as a command, which this does not strip - their options
-    /// are theirs to read - each tried by the rules on its own program as every word is: a check that holds only where a
-    /// program runs (a gh named by none of gh's own) holds past these too, and among any other program's words reads its
-    /// word as that program's data. The program each runs past its own options is read where a script the string wrote
-    /// may be it (<see cref="CommandAt"/>, <see cref="ProgramsAt"/>).
+    /// are theirs to read - each program each runs past its own options read as a program (<see cref="ProgramsAt"/>):
+    /// named by an expansion, refused as the command's own is; heavy by its name; and among any other program's words read
+    /// as that program's data (<see cref="CommandAt"/>).
     /// </summary>
     public static IReadOnlyList<string> CommandRunners { get; } =
         ["setsid", "stdbuf", "ionice", "chrt", "taskset", "unshare", "nsenter", "prlimit", "numactl", "cpulimit", "firejail", "flock",
@@ -2850,13 +2644,15 @@ public static partial class CommandAnalysis
     /// <summary>
     /// What fish runs, its options read as fish reads them, getopt's way - a short option's value glued after it or the
     /// next word, a long option's after an '=' or the next word, and a long option named by any prefix that begins it
-    /// alone: each <c>-c</c>'s script and each <c>-C</c>'s (<c>--init-command</c>, run before them) and the words
-    /// after the options, which a script may run; with no <c>-c</c>, the <c>-C</c> scripts and its script file or its
-    /// input. Its help is one more command it runs, the scripts after it still run; its version, or an option missing
-    /// its value, runs nothing.
+    /// alone. Its version, or an option missing its value, runs nothing. Any script it runs - a <c>-c</c>'s, a <c>-C</c>'s
+    /// (<c>--init-command</c>), its script file, its input - is run by fish's own grammar, whose quotes, escapes and
+    /// commands are no POSIX shell's (<c>'a\''</c> is one quoted word to fish, and <c>not</c> runs the command after it):
+    /// never read as a POSIX shell's script (<see cref="UnreadGrammar"/>).
     /// </summary>
-    /// <exception cref="NotSupportedException">The command's own fish is given an option this does not know, which may take a value.</exception>
-    private static IReadOnlyList<string>? FishScripts(string name, IReadOnlyList<string> words, IReadOnlyList<ShellRedirect> redirects, bool program, Action<string>? scriptFile = null, bool inputGiven = true)
+    /// <exception cref="NotSupportedException">
+    /// Where the words are a command's own: an option this does not know, which may take a value; and a script it runs.
+    /// </exception>
+    private static IReadOnlyList<string>? FishScripts(string name, IReadOnlyList<string> words, IReadOnlyList<ShellRedirect> redirects, bool program, bool inputGiven = true)
     {
         var scripts = new List<string>();
         var commanded = false;
@@ -2934,11 +2730,28 @@ public static partial class CommandAnalysis
             }
         }
 
-        var read = commanded ? [.. words.Skip(at).Where(word => word != InputWord)]
-            : at < words.Count ? ScriptFile(words[at], name, redirects, program, seen: scriptFile, inputGiven: inputGiven)
-            : Input(name, redirects, program, inputGiven: inputGiven, seen: scriptFile);
+        // fish's grammar is no POSIX shell's: a script it runs - a -c's or a -C's, a file, its input - is never read as one.
+        var fromFile = !commanded && at < words.Count;
+        var fromInput = !commanded && !fromFile && (inputGiven || redirects.Any(redirect => redirect.Descriptor == 0));
 
-        return scripts.Count > 0 ? [.. scripts, .. read ?? []] : read;
+        if (scripts.Count == 0 && !fromFile && !fromInput)
+        {
+            return null;
+        }
+
+        // What hands it its script: each -c's and -C's, and the words after them, which the script may run; or its file.
+        List<HandedRun> places = [.. scripts.Select(script => new HandedRun(script))];
+
+        if (commanded)
+        {
+            places.AddRange(words.Skip(at).Select(word => new HandedRun(word)));
+        }
+        else if (fromFile)
+        {
+            places.Add(new HandedRun(words[at], name, $"the script '{name}' runs"));
+        }
+
+        return UnreadGrammar(name, "fish", program, places);
     }
 
     /// <summary>fish's long options, each with the short option it stands for; one with no short option a letter fish has none of.</summary>
@@ -2963,15 +2776,16 @@ public static partial class CommandAnalysis
     private static IReadOnlyList<string> ScriptAndArguments(string script, IEnumerable<string> after)
         => [script, .. after.Where(word => word != InputWord)];
 
-    /// <summary>The shells whose <c>-c</c> takes a script - fish's read on their own (<see cref="FishScripts"/>).</summary>
-    internal static readonly string[] Shells =
-        ["sh", "bash", "zsh", "dash", "ksh", "mksh", "pdksh", "oksh", "ash", "yash", "posh", "rbash", "csh", "tcsh"];
-
-    /// <summary>Whether <paramref name="name"/>, as <see cref="Name"/> reads a program's name, is a shell whose script this reads: one of <see cref="Shells"/>, or fish.</summary>
-    internal static bool IsShell(string name) => Is(name, Shells) || Is(name, "fish");
-
-    /// <summary>The shells' own options that take a value in the next word.</summary>
-    private static readonly string[] ShellValueTaking = ["-o", "+o", "-O", "+O", "--rcfile", "--init-file"];
+    /// <summary>
+    /// The shells whose <c>-c</c> takes a script, each's options read by its own grammar (<see cref="ShellGrammars"/>), by the
+    /// names their packages install them under - fish's read on their own (<see cref="FishScripts"/>); a csh's script, and a
+    /// fish's, never read (<see cref="UnreadGrammar"/>).
+    /// </summary>
+    private static readonly string[] Shells =
+    [
+        "sh", "bash", "rbash", "bash-static", "zsh", "rzsh", "zsh-static", "dash", "ash", "hush", "ksh", "ksh93", "rksh", "mksh", "lksh",
+        "mksh-static", "pdksh", "oksh", "posh", "yash", "csh", "tcsh",
+    ];
 
     /// <summary>A decoded <c>-EncodedCommand</c>: base64 of the script as PowerShell writes it, UTF-16LE.</summary>
     private static string Decode(string encoded)
@@ -3038,16 +2852,19 @@ public static partial class CommandAnalysis
 
     /// <summary>
     /// The command with its wrapper stripped - <paramref name="name"/> and its own options and
-    /// values gone, so <c>nohup git push</c> is the <c>git push</c> every rule is matched against,
-    /// and <c>env A=1 git push</c> the <c>A=1 git push</c> it is - or null where
-    /// <paramref name="name"/> wraps nothing. What <c>xargs</c> hands its command from its input
+    /// values gone, so <c>nohup dotnet build</c> is the <c>dotnet build</c> it runs,
+    /// and <c>env A=1 git push</c> the <c>A=1 git push</c> it is, as <c>cmake -E env A=1 git push</c> is
+    /// (<see cref="CMakeRuns"/>) - or null where <paramref name="name"/> wraps nothing. What <c>xargs</c> hands its command from its input
     /// stands as <see cref="InputWord"/>, an expansion: at its replace string, else after the
-    /// command's words, so a rule its words would meet is not decided without it. How each word
-    /// stands to the shell is stripped with them, in step.
+    /// command's words, so what its words would run is not decided without it. How each word
+    /// stands to the shell is stripped with them, in step. env's, cross-env's and cmake <c>-E env</c>'s pairs are handed back
+    /// apart, the environment the command is given, and the words left are a view over the wrapper's own from where its
+    /// command begins (<see cref="CommandWords"/>), nothing copied - xargs' too, which reads what it fills in among them as
+    /// such (<see cref="CommandWords.Filled"/>).
     /// </summary>
-    private static (IReadOnlyList<string> Words, IReadOnlyList<string> Quoted)? Stripped(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted)
+    private static (IReadOnlyList<string> Pairs, IReadOnlyList<string> Words, IReadOnlyList<string> Quoted)? Stripped(string name, IReadOnlyList<string> words, IReadOnlyList<string> quoted)
     {
-        if (!Is(name, "env", "nohup", "time", "timeout", "nice", "xargs", "command", "builtin", "exec", "busybox"))
+        if (!Is(name, "env", "cross-env", "nohup", "time", "timeout", "nice", "xargs", "command", "builtin", "exec", "busybox", "cmake"))
         {
             return null;
         }
@@ -3056,150 +2873,114 @@ public static partial class CommandAnalysis
         // kinds writes them.
         name = name.ToLowerInvariant();
 
+        if (name == "cross-env")
+        {
+            // Its pairs, the command's environment as env's are - spelled as cross-env sets them, made here, so their spelling
+            // is not kept - then the command: it takes no option of its own.
+            var (pairs, command) = CrossEnvSetters(words);
+
+            return (pairs, CommandWords.From(words, command), CommandWords.From(quoted, command));
+        }
+
         if (name == "env")
         {
-            // Its pairs, kept as the command's environment, then the command; -S's command line is read by the
-            // flattener above this.
+            // Its pairs, the command's environment - spelled as env reads them, made here, so their spelling is not kept -
+            // then the command; -S's command line is read by the flattener above this.
             var read = EnvWords(words);
 
-            // The pairs are spelled as env reads them, made here: their spelling is not kept.
-            var envMade = Enumerable.Repeat(string.Empty, read.Pairs.Count);
+            return (read.Pairs, CommandWords.From(words, read.At), CommandWords.From(quoted, read.At));
+        }
 
-            return ([.. read.Pairs, .. words.Skip(read.At)], [.. envMade, .. quoted.Skip(read.At)]);
+        if (name == "cmake")
+        {
+            // A wrapper only where one of its commands runs another (-E env, time, chdir), env's pairs then the command's
+            // environment as env's are; where it starts in another directory, the move was followed before this.
+            if (CMakeRuns(words) is not { } cmake)
+            {
+                return null;
+            }
+
+            return (cmake.Pairs, CommandWords.From(words, cmake.At), CommandWords.From(quoted, cmake.At));
         }
 
         if (name == "xargs")
         {
             // A replace string - -I's, -i's or --replace's - is where the input goes; without one the input follows the
             // command's words. With no command of its own it echoes what it is handed.
-            var (start, replace) = XargsOptions(words);
-            IReadOnlyList<string> command = start < words.Count ? [.. words.Skip(start)] : ["echo"];
+            if (XargsOptions(words) is not { } xargs)
+            {
+                return null;
+            }
 
-            // What xargs fills from its input is an expansion, wherever it stands among these words: they are made
-            // here, not read from the command line, so their spelling is not kept.
-            IReadOnlyList<string> filled = replace is { Length: > 0 }
-                ? Filled(command, word => word.Contains(replace, StringComparison.Ordinal), adds: false)
-                : Filled(command, word => false, adds: true);
+            var (start, replace) = xargs;
 
-            return (filled, [.. filled.Select(_ => string.Empty)]);
+            // What xargs fills from its input is an expansion, wherever it stands among these words: a view over them that
+            // reads each such word as one, nothing copied, so an xargs within xargs is read in the same pass. They are
+            // made as it runs, not read from the command line, so their spelling is not kept.
+            var filled = start < words.Count ? CommandWords.Filled(words, start, replace) : CommandWords.Filled(["echo"], 0, replace);
+
+            return ([], filled, CommandWords.Blank(filled));
         }
 
         // A word xargs fills from its input is an expansion wherever the shell would leave it alone, so the words a
         // wrapper leaves keep the spelling it read them with. command -v and -V say what a name is and run nothing: no
         // wrapper, its words each tried as a program still.
-        return CommandAt(name, words) is { } at ? ([.. words.Skip(at)], [.. quoted.Skip(at)]) : null;
+        return CommandAt(name, words) is { } at ? ([], CommandWords.From(words, at), CommandWords.From(quoted, at)) : null;
     }
 
     /// <summary>
-    /// xargs' own options, each a word of its own and each that takes a value with it: where its command begins - the first
-    /// word that is none - and the replace string its <c>-I</c>, <c>-i</c> or <c>--replace</c> gives, where one does.
+    /// xargs' own options, read by its grammar in the one table of them (<see cref="WrapperReadings"/>): where its command
+    /// begins - the first word that is none, or past a <c>--</c> - and the replace string its <c>-I</c>, <c>-i</c> or
+    /// <c>--replace</c> gives, where one does; null where it runs none, its help or its version asked.
     /// </summary>
-    private static (int At, string? Replace) XargsOptions(IReadOnlyList<string> words)
+    /// <exception cref="NotSupportedException">A word names no option of xargs' alone.</exception>
+    private static (int At, string? Replace)? XargsOptions(IReadOnlyList<string> words)
     {
-        var at = 1;
+        var read = WrapperReadings["xargs"].Read(words);
+        var (at, given) = (read.At, read.Given);
         string? replace = null;
 
-        while (at < words.Count && words[at].StartsWith('-'))
+        foreach (var (option, value) in given)
         {
-            var option = words[at];
-
-            if (option == "-I" && at + 1 < words.Count)
+            replace = option switch
             {
-                replace = words[at + 1];
-                at += 2;
-                continue;
-            }
-
-            if (option.StartsWith("-I", StringComparison.Ordinal) || option.StartsWith("-i", StringComparison.Ordinal))
-            {
-                replace = option.Length > 2 ? option[2..] : "{}";
-                at++;
-                continue;
-            }
-
-            if (option.StartsWith("--replace", StringComparison.Ordinal))
-            {
-                replace = option.StartsWith("--replace=", StringComparison.Ordinal) ? option["--replace=".Length..] : "{}";
-                at++;
-                continue;
-            }
-
-            at += option is "-d" or "-P" or "-n" or "-s" or "-E" or "-L" or "-a" or "--arg-file" or "--delimiter"
-                or "--max-args" or "--max-procs" or "--max-chars" or "--process-slot-var" && at + 1 < words.Count ? 2 : 1;
+                "I" => value,
+                "i" or "--replace" => value ?? "{}",
+                _ => replace,
+            };
         }
 
-        return (at, replace);
+        return at is { } command ? (command, replace) : null;
     }
 
     /// <summary>
     /// Where the command a wrapper (<see cref="Stripped"/>) or a runner (<see cref="CommandRunners"/>) runs begins among
     /// <paramref name="words"/>, its own name first: past its own options, each with the value it takes, and the words it
-    /// reads before the command - timeout's duration, nice's niceness, taskset's mask, chrt's priority, chroot's root,
-    /// flock's lock, faketime's time, abduco's session (<see cref="RunnerReadings"/>). Null where it runs no command of those
+    /// reads before the command - timeout's duration whatever its form, taskset's mask, chrt's priority, chroot's root,
+    /// flock's lock, faketime's time, abduco's session - each as its own grammar reads them, by the one table of them
+    /// (<see cref="WrapperReadings"/>), nice's <c>-n10</c>, <c>--adjustment=5</c> and <c>-5</c>, exec's <c>-a</c> and GNU
+    /// time's <c>-f</c> and <c>-o</c> among them - the tool a .NET tool runner runs
+    /// (<see cref="ToolAt"/>), cross-env's command past its pairs (<see cref="CrossEnvSetters"/>), and the command cmake's
+    /// <c>-E env</c>, <c>-E time</c> and <c>-E chdir</c> run (<see cref="CMakeRuns"/>). Null where it runs no command of those
     /// words on this machine - ssh's runs on its host; wsl's without <c>-e</c> and watch's without <c>-x</c> are command
     /// lines read as scripts of their own (<see cref="ScriptsItRuns"/>, <see cref="Into"/>), and flock's <c>-c</c> and
     /// runuser's without <c>-u</c> run a shell's - where it runs none (<c>command -v</c>, a process's settings by its id),
     /// and where the program is neither. The one reading of a wrapper's and a runner's own options: the wrapper stripped,
-    /// and the program a runner runs (<see cref="ProgramsAt"/>), alike.
+    /// and the program a runner runs (<see cref="ProgramsAt"/>), alike. Read only as far as where the command begins, so a
+    /// walk of the programs a command's wrappers run reads each word once.
     /// </summary>
     /// <param name="name">The program's name, as <see cref="Name"/> reads it.</param>
     /// <param name="words">The program and its words.</param>
-    /// <exception cref="NotSupportedException">env is given an option it does not name alone (<see cref="EnvWords"/>).</exception>
+    /// <exception cref="NotSupportedException">
+    /// env is given an option it does not name alone (<see cref="EnvWords"/>), a wrapper or a runner whose grammar the table
+    /// holds whole an option none of it names (<see cref="WrapperReadings"/>), or cmake's <c>-E env</c> a change of the
+    /// environment this does not read (<see cref="CMakeRuns"/>).
+    /// </exception>
     private static int? CommandAt(string name, IReadOnlyList<string> words)
     {
-        var at = 1;
-
-        if (Is(name, "nohup", "exec", "busybox"))
-        {
-            return at;
-        }
-
-        if (Is(name, "timeout"))
-        {
-            // Its options, each with its value where it takes one, then the duration the command waits.
-            while (at < words.Count && words[at].StartsWith('-'))
-            {
-                at += words[at] is "--foreground" or "-f" or "-p" || words[at].Contains('=', StringComparison.Ordinal) ? 1
-                    : words[at] is "-k" or "-s" or "--kill-after" or "--signal" && at + 1 < words.Count ? 2
-                    : 1;
-            }
-
-            return at + 1 < words.Count && Duration.IsMatch(words[at]) ? at + 1 : at;
-        }
-
-        if (Is(name, "nice"))
-        {
-            return at < words.Count && (words[at] == "-n" || words[at] == "--adjustment") && at + 1 < words.Count ? at + 2
-                : at < words.Count && Niceness.IsMatch(words[at]) ? at + 1
-                : at;
-        }
-
-        if (Is(name, "time"))
-        {
-            return at < words.Count && words[at] == "-p" ? at + 1 : at;
-        }
-
-        if (Is(name, "command", "builtin"))
-        {
-            for (; at < words.Count && words[at] is "-v" or "-V" or "-p"; at++)
-            {
-                if (words[at] is "-v" or "-V")
-                {
-                    return null;
-                }
-            }
-
-            return at;
-        }
-
         if (Is(name, "env"))
         {
             return EnvWords(words) is { Split: null } read ? read.At : null;
-        }
-
-        if (Is(name, "xargs"))
-        {
-            return XargsOptions(words).At;
         }
 
         if (Is(name, "watch"))
@@ -3212,99 +2993,295 @@ public static partial class CommandAnalysis
             return WslCommandAt(words) is { Exec: true, At: var run } ? run : null;
         }
 
-        if (Is(name, "start"))
+        if (Is(name, "dotnet", "dnx"))
         {
-            return StartOptionsEnd(words, at);
+            return ToolAt(name, words);
         }
 
-        return RunnerReadings.TryGetValue(Name(name), out var reading) ? reading.CommandAt(words) : null;
+        if (Is(name, "cmake"))
+        {
+            return CMakeRuns(words)?.At;
+        }
+
+        if (Is(name, "cross-env"))
+        {
+            return CrossEnvSetters(words).At;
+        }
+
+        return WrapperReadings.TryGetValue(Name(name), out var reading) ? reading.Read(words).At : null;
+    }
+
+    /// <summary>
+    /// Where the tool a .NET tool runner runs begins among <paramref name="words"/>, its own name first: <c>dotnet tool run</c>'s
+    /// command, <c>dotnet tool exec</c>'s and <c>dnx</c>'s package past their own options, and this tool by the name dotnet runs
+    /// a local tool by (<c>dotnet dssharness</c>, <see cref="NamesThisTool"/>). Null for any other of dotnet's commands, whose
+    /// words it runs none of.
+    /// </summary>
+    private static int? ToolAt(string name, IReadOnlyList<string> words)
+    {
+        var at = 1;
+
+        if (Is(name, "dotnet"))
+        {
+            if (at < words.Count && NamesThisTool(words[at]))
+            {
+                return at;
+            }
+
+            if (at + 2 >= words.Count || words[at] != "tool" || words[at + 1] is not ("run" or "exec"))
+            {
+                return null;
+            }
+
+            if (words[at + 1] == "run")
+            {
+                return at + 2;
+            }
+
+            at += 2;
+        }
+
+        while (at < words.Count && words[at].StartsWith('-'))
+        {
+            at += ToolRunnerValued.Contains(words[at], StringComparer.Ordinal) ? 2 : 1;
+        }
+
+        return at < words.Count ? at : null;
+    }
+
+    /// <summary>
+    /// Whether <paramref name="word"/>, read as a program's name (<see cref="Name"/>), is this tool: its command - which its
+    /// package's name, as a .NET tool runner is told it, is but for case (<see cref="Hosts.ToolPackage"/>) - in any case, by
+    /// any path, and with the version a runner is told after an <c>@</c> (<c>dnx DssHarness@0.7.2</c>).
+    /// </summary>
+    /// <param name="word">The word.</param>
+    internal static bool NamesThisTool(string word)
+    {
+        var name = Name(word);
+        var version = name.IndexOf('@', StringComparison.Ordinal);
+        var named = version > 0 ? name[..version] : name;
+
+        return named.Equals(Hosts.ToolPackage.Command, StringComparison.OrdinalIgnoreCase);
     }
 
     /// <summary>
     /// The words of <paramref name="command"/> that may be a program it runs on this machine: its own, past its environment,
     /// and the one each wrapper or runner among them runs, past that one's own options (<see cref="CommandAt"/>) - for cmd's
-    /// start, the first word that is no option of its own and the next, for the first is its window's title where it was
-    /// quoted, which the words no longer say. Any other word a runner is given - an option's value, a remote command, a
-    /// command line of its own, an argument of the program it runs - is none.
+    /// start, by cmd's own syntax (<see cref="StartPrograms"/>) - and every word after one whose own words this cannot read.
+    /// Any other word a runner is given - an option's value, a remote command, a command line of its own, an argument of the
+    /// program it runs - is none.
     /// </summary>
     /// <param name="command">A command's words, its environment before them.</param>
-    internal static IReadOnlySet<int> ProgramsAt(IReadOnlyList<string> command)
+    /// <param name="quoted">How each word's characters stand to the shell, in step with the words; null where that was not kept.</param>
+    /// <param name="named">The word each program the walk reaches is read as, by where it stands (<see cref="ProgramsRead"/>); each as it is where null.</param>
+    internal static IReadOnlySet<int> ProgramsAt(IReadOnlyList<string> command, IReadOnlyList<string>? quoted = null, Func<int, string, string>? named = null)
+        => Programs(command, quoted, named).At;
+
+    /// <summary>
+    /// The words of <paramref name="command"/> that may be the program it runs in the end (<see cref="ProgramsAt"/>), in the
+    /// order they stand: the one its last wrapper or runner runs - its own, where it has none - each that cmd's start may run
+    /// where cmd's syntax leaves it open; and the first word, if any, whose own words this cannot read - a wrapper's or a
+    /// runner's option its grammar does not name (<see cref="WrapperReadings"/>), a switch cmd's start names none of
+    /// (<see cref="StartOptionsEnd"/>) - past which any word may be the program.
+    /// Each program of <see cref="ProgramsAt"/> runs one of these, or is one.
+    /// </summary>
+    /// <param name="command">A command's words, its environment before them.</param>
+    /// <param name="quoted">How each word's characters stand to the shell, in step with the words; null where that was not kept.</param>
+    internal static (IReadOnlyList<int> Run, int? Unread) ProgramsRun(IReadOnlyList<string> command, IReadOnlyList<string>? quoted = null)
+        => Programs(command, quoted) is var programs ? (programs.Run, programs.Unread) : default;
+
+    /// <summary>
+    /// The programs of <paramref name="command"/> (<see cref="ProgramsAt"/>), those it runs in the end and the first word
+    /// whose own words this cannot read (<see cref="ProgramsRun"/>): each wrapper's or runner's own words read where it
+    /// stands (<see cref="CommandAt"/>) through a view of the words from it on (<see cref="CommandWords"/>), nothing copied;
+    /// each word walked from once, however many readings of cmd's start reach it - so the walk is linear in the words,
+    /// however many wrappers stand in it. A runner whose word it reads before its command may itself be the command, as a
+    /// newer version reads it (<see cref="WrapperReading.BeforeMayRun"/>: chrt's priority), is walked on both ways. Why
+    /// that first word's own words cannot be read is said as its reading says it, where one cannot.
+    /// </summary>
+    /// <param name="command">A command's words, its environment before them.</param>
+    /// <param name="quoted">How each word's characters stand to the shell, in step with the words; null where that was not kept.</param>
+    /// <param name="named">The word each program the walk reaches is read as, by where it stands; each as it is where null.</param>
+    private static (IReadOnlySet<int> At, IReadOnlyList<int> Run, int? Unread, string? Why) Programs(IReadOnlyList<string> command, IReadOnlyList<string>? quoted, Func<int, string, string>? named = null)
     {
         ArgumentNullException.ThrowIfNull(command);
 
         var programs = new HashSet<int>();
+        var run = new List<int>();
+        var walks = new Stack<int>();
+        int? unread = null;
+        string? why = null;
 
-        for (var at = EnvironmentOf(command); at < command.Count && programs.Add(at);)
+        walks.Push(EnvironmentOf(command));
+
+        while (walks.TryPop(out var at))
         {
-            var name = Name(command[at]);
-            int? next;
-
-            try
+            // A walk that reaches a word walked from before goes on as that walk did.
+            for (; at < command.Count && programs.Add(at);)
             {
-                next = CommandAt(name, [.. command.Skip(at)]);
-            }
-            catch (NotSupportedException)
-            {
-                // An env this cannot read is refused where the command is flattened, before a program of its is asked.
-                next = null;
-            }
+                var name = Name(named is null ? command[at] : named(at, command[at]));
+                var words = CommandWords.From(command, at);
+                List<int>? started = null;
+                int? next = null;
+                int? also = null;
 
-            if (next is not { } run)
-            {
-                break;
-            }
+                try
+                {
+                    // cmd's start runs the program its own syntax names, walked on through it: one reading, or two where the
+                    // words no longer say whether one was its window's title.
+                    if (Is(name, "start"))
+                    {
+                        started = [.. StartPrograms(command, quoted, at)];
+                    }
+                    else
+                    {
+                        next = CommandAt(name, words);
+                        also = next is null ? null : AlsoAt(name, words);
+                    }
+                }
+                catch (NotSupportedException exception)
+                {
+                    // Its own words this cannot read: any word after it may be the program it runs - the first such word's
+                    // reading saying why.
+                    if (unread is null || at < unread)
+                    {
+                        why = exception.Message;
+                    }
 
-            if (Is(name, "start") && at + StartOptionsEnd([.. command.Skip(at)], run + 1) is var titled && titled < command.Count)
-            {
-                programs.Add(titled);
-            }
+                    unread = Math.Min(unread ?? at, at);
 
-            at += run;
+                    for (var after = at + 1; after < command.Count; after++)
+                    {
+                        programs.Add(after);
+                    }
+
+                    run.Add(at);
+                    break;
+                }
+
+                if (started is not null)
+                {
+                    foreach (var program in started)
+                    {
+                        walks.Push(program);
+                    }
+
+                    break;
+                }
+
+                if (next is not { } runs)
+                {
+                    run.Add(at);
+                    break;
+                }
+
+                // The word it reads first, which another version runs as the command: walked from as well.
+                if (also is { } other)
+                {
+                    walks.Push(at + other);
+                }
+
+                at += runs;
+            }
         }
 
-        return programs;
+        run.Sort();
+        return (programs, run, unread, why);
     }
 
     /// <summary>
-    /// Where cmd's start's own options end, from <paramref name="at"/> on: each a word that begins with <c>/</c>,
-    /// <c>/d</c>'s, <c>/node</c>'s and <c>/affinity</c>'s with the value each takes.
+    /// Where among <paramref name="words"/>, a runner's own words its name first, a word it reads before its command stands
+    /// that a newer version of it may run as the command instead (<see cref="WrapperReading.BeforeMayRun"/>); null where its
+    /// grammar has none, or no such word stands there.
     /// </summary>
+    /// <param name="name">The runner's name, as <see cref="Name"/> reads it.</param>
+    /// <param name="words">The runner and its words.</param>
+    private static int? AlsoAt(string name, IReadOnlyList<string> words)
+        => WrapperReadings.TryGetValue(Name(name), out var reading) && reading.BeforeMayRun ? reading.Read(words).Also : null;
+
+    /// <summary>
+    /// The words of <paramref name="command"/> cmd's start at <paramref name="at"/> may run, by cmd's own syntax: its first
+    /// word, where it stood in double quotes, is its window's title; then its own options (<see cref="StartOptionsEnd"/>);
+    /// then the program. A word quoted so after its options, or one whose quoting was not kept, may be the title or the
+    /// program, and both readings are taken; a word that is empty was quoted.
+    /// </summary>
+    private static IEnumerable<int> StartPrograms(IReadOnlyList<string> command, IReadOnlyList<string>? quoted, int at)
+    {
+        var next = at + StartOptionsEnd(CommandWords.From(command, at), 1);
+        var titled = false;
+
+        while (next < command.Count)
+        {
+            var word = command[next];
+            var mask = quoted is not null && next < quoted.Count && quoted[next].Length == word.Length ? quoted[next] : null;
+
+            // Whether the word is the title: surely, maybe, or surely not.
+            bool? title = titled ? false
+                : word.Length == 0 ? true
+                : mask is null ? (bool?)null
+                : mask[0] != WordQuoting.DoubleQuoted ? false
+                : next == at + 1 ? true
+                : (bool?)null;
+
+            if (title != true)
+            {
+                yield return next;
+            }
+
+            if (title == false)
+            {
+                yield break;
+            }
+
+            titled = true;
+            next = at + StartOptionsEnd(CommandWords.From(command, at), next - at + 1);
+        }
+    }
+
+    /// <summary>cmd's start's own switches that take the next word, as Windows' <c>start /?</c> names them: <c>/D</c>'s may be glued to it too.</summary>
+    private static readonly string[] StartValued = ["/d", "/node", "/affinity", "/machine"];
+
+    /// <summary>cmd's start's own switches that take no value, as Windows' <c>start /?</c> names them.</summary>
+    private static readonly string[] StartSwitches =
+        ["/i", "/min", "/max", "/separate", "/shared", "/low", "/normal", "/high", "/realtime", "/abovenormal", "/belownormal", "/wait", "/b"];
+
+    /// <summary>
+    /// Where cmd's start's own options end, from <paramref name="at"/> on, as Windows' <c>start /?</c> names them, in any
+    /// case: each a word that begins with <c>/</c> - <c>/D</c>'s, <c>/NODE</c>'s, <c>/AFFINITY</c>'s and <c>/MACHINE</c>'s with
+    /// the word each takes, <c>/D</c>'s glued to it alike.
+    /// </summary>
+    /// <exception cref="NotSupportedException">A word with a <c>/</c> names none of start's switches.</exception>
     private static int StartOptionsEnd(IReadOnlyList<string> words, int at)
     {
         while (at < words.Count && words[at].StartsWith('/'))
         {
-            at += words[at].ToLowerInvariant() is "/d" or "/node" or "/affinity" && at + 1 < words.Count ? 2 : 1;
+            var word = words[at].ToLowerInvariant();
+
+            if (StartValued.Contains(word, StringComparer.Ordinal))
+            {
+                at += at + 1 < words.Count ? 2 : 1;
+            }
+            else if (StartSwitches.Contains(word, StringComparer.Ordinal) || word.StartsWith("/d", StringComparison.Ordinal))
+            {
+                at++;
+            }
+            else
+            {
+                throw new NotSupportedException($"'{words[at]}' names none of cmd's start's switches, which start refuses or a later start may read as one of its own, which this does not read");
+            }
         }
 
         return at;
     }
 
     /// <summary>
-    /// Where the command watch runs begins among its words - past its own options, each with the value it takes - and
-    /// whether its <c>-x</c> runs those words as they are rather than as a shell's command line; null where it runs none,
-    /// its help or its version asked. The one reading of watch's own options.
+    /// Where the command watch runs begins among its words - past its own options, each with the value it takes, by its
+    /// grammar in the one table of them (<see cref="WrapperReadings"/>) - and whether its <c>-x</c> runs those words as they
+    /// are rather than as a shell's command line; null where it runs none, its help or its version asked.
     /// </summary>
+    /// <exception cref="NotSupportedException">A word names no option of watch's alone.</exception>
     private static (int At, bool Exec)? WatchCommandAt(IReadOnlyList<string> words)
-    {
-        var at = 1;
-        var exec = false;
-
-        while (at < words.Count && words[at].StartsWith('-'))
-        {
-            if (words[at] is "-h" or "--help" or "-v" or "--version")
-            {
-                return null;
-            }
-
-            exec |= words[at] is "-x" or "--exec";
-            at += words[at] is "-n" or "--interval" or "-q" or "--equexit" && at + 1 < words.Count ? 2 : 1;
-        }
-
-        return (at, exec);
-    }
-
-    /// <summary>A duration as timeout takes it: digits, with a unit and a fraction.</summary>
-    private static readonly System.Text.RegularExpressions.Regex Duration = LinearRegex.Compile(@"^\d+(\.\d+)?[smhd]?$");
+        => WrapperReadings["watch"].Read(words) is { At: { } at, Given: var given } ? (at, given.Any(option => option.Option is "x" or "--exec")) : null;
 
     /// <summary>Whether <paramref name="name"/> is one of <paramref name="programs"/>, without regard to case, as a program's name is read here.</summary>
     private static bool Is(string name, params string[] programs)
@@ -3316,69 +3293,6 @@ public static partial class CommandAnalysis
     /// </summary>
     private static string? At(IReadOnlyList<string> quoted, int at)
         => at >= 0 && at < quoted.Count && quoted[at].Length > 0 ? quoted[at] : null;
-
-    /// <summary>
-    /// How the part of the word at <paramref name="at"/> that begins at <paramref name="start"/>, <paramref name="length"/>
-    /// characters long, stands to the shell: the word's own mask from <paramref name="quoted"/> cut to the part, or null
-    /// where the word's spelling was not kept - a part taken by its place in its own word, never looked up by its text.
-    /// </summary>
-    private static string? Cut(IReadOnlyList<string> quoted, int at, int start, int length)
-        => At(quoted, at) is { } mask && start >= 0 && length >= 0 && start + length <= mask.Length ? mask.Substring(start, length) : null;
-
-    /// <summary>
-    /// How each of a command's words the rules read stands to the shell: the environment's words, then the words from
-    /// <paramref name="start"/>, as the policy reads the command - each word's own mask where the command's spelling was
-    /// kept, and an empty one where it was not, which reads as wholly open.
-    /// </summary>
-    /// <param name="command">The command, as <see cref="Commands(IReadOnlyList{string}, bool, bool)"/> flattened it.</param>
-    /// <param name="start">Which word the command's own program stands at.</param>
-    internal static IReadOnlyList<string> QuotedOf(AnalyzedCommand command, int start)
-    {
-        var quoted = command.Quoted ?? [];
-
-        // Padded to the command's words in one copy: a word at a time would copy the whole of it for each word.
-        if (quoted.Count < command.Words.Count)
-        {
-            quoted = [.. quoted, .. Enumerable.Repeat(string.Empty, command.Words.Count - quoted.Count)];
-        }
-
-        var environment = EnvironmentOf(command.Words);
-
-        // The environment's masks, then the masks from the start on, as one list: a view over the masks the command kept,
-        // nothing copied, for a program that runs its words is asked at each of them.
-        return new MasksFrom(quoted, environment, start);
-    }
-
-    /// <summary>
-    /// The masks of the words the rules read - the environment's, then the words from <paramref name="start"/> on - as one
-    /// list: a view over <paramref name="quoted"/>, nothing copied, so a program that runs its words is read at each of
-    /// them without a list as long as the command made for each.
-    /// </summary>
-    private readonly struct MasksFrom(IReadOnlyList<string> quoted, int environment, int start) : IReadOnlyList<string>
-    {
-        /// <inheritdoc/>
-        public int Count => environment + quoted.Count - start;
-
-        /// <inheritdoc/>
-        public string this[int at] => at < environment ? quoted[at] : quoted[start + at - environment];
-
-        /// <inheritdoc/>
-        public IEnumerator<string> GetEnumerator()
-        {
-            for (var at = 0; at < environment; at++)
-            {
-                yield return quoted[at];
-            }
-
-            for (var at = start; at < quoted.Count; at++)
-            {
-                yield return quoted[at];
-            }
-        }
-
-        /// <inheritdoc/>
-        System.Collections.IEnumerator System.Collections.IEnumerable.GetEnumerator() => GetEnumerator();
-    }
 
     /// <summary>
     /// <paramref name="part"/> as it stands in <paramref name="word"/>: how the shell reads it there, cut from
@@ -3397,22 +3311,19 @@ public static partial class CommandAnalysis
         return at >= 0 && at + part.Length <= quoted.Length ? quoted[at..(at + part.Length)] : null;
     }
 
-    /// <summary>A niceness as nice takes it: a dash and digits, one word.</summary>
-    private static readonly System.Text.RegularExpressions.Regex Niceness = LinearRegex.Compile(@"^-\d+$");
-
     /// <summary>
     /// The commands a script runs, read as the system's own shell reads it: split on its
     /// separators, its command substitutions and subshells read as commands of their own, each
     /// command then flattened again - its own words may name a script or carry a wrapper. Each reads the input the
     /// script is given (<paramref name="inputGiven"/>), or the one what stands around it in the script gives it.
     /// </summary>
-    private static IEnumerable<Step> FromScript(string script, IReadOnlyList<string> environment, IReadOnlyList<IReadOnlyList<string>>? wrappers = null, bool inputGiven = false, int level = 0)
+    private static IEnumerable<Step> FromScript(string script, IReadOnlyList<string> environment, bool inputGiven = false)
     {
         foreach (var command in Script(script, 0))
         {
             // What a command in the background runs - its own words, a script they name - runs in the background with it.
             yield return Step.Into(
-                FromWords(command.Words, [.. command.Quoted ?? command.Words.Select(_ => string.Empty)], command.Redirects, environment, wrappers, inputGiven || command.InputGiven, level + command.Level, command.Joined),
+                FromWords(command.Words, [.. command.Quoted ?? command.Words.Select(_ => string.Empty)], command.Redirects, environment, inputGiven || command.InputGiven),
                 background: command.Background);
         }
     }
@@ -3420,19 +3331,40 @@ public static partial class CommandAnalysis
     /// <summary>
     /// One step of reading what a command runs: a command read (<see cref="Command"/>), or what a script or a program
     /// another runs holds, read next as steps of its own (<see cref="Inner"/>) - known by its text where it is a script
-    /// (<see cref="Script"/>), and run in the background where the command that runs it is (<see cref="Background"/>).
+    /// (<see cref="Script"/>), and run in the background where the command that runs it is (<see cref="Background"/>) - or
+    /// a word that names what runs, unseen here (<see cref="Named"/>): a script file a shell runs by its name, a variable;
+    /// or what this does not read (<see cref="Refused"/>), with the places its words hand on (<see cref="Places"/>).
     /// </summary>
-    private readonly record struct Step(AnalyzedCommand? Command, IEnumerable<Step>? Inner, string? Script, bool Background)
+    private readonly record struct Step(
+        AnalyzedCommand? Command,
+        IEnumerable<Step>? Inner,
+        string? Script,
+        bool Background,
+        HandedRun? Named = null,
+        string? Refused = null,
+        IReadOnlyList<HandedRun>? Places = null)
     {
         /// <summary>A command read.</summary>
         public static Step Of(AnalyzedCommand command) => new(command, null, null, false);
 
         /// <summary>What a script or a program another runs holds, read next.</summary>
         public static Step Into(IEnumerable<Step> inner, string? script = null, bool background = false) => new(null, inner, script, background);
+
+        /// <summary>A word that names what runs, unseen here.</summary>
+        public static Step Naming(HandedRun named) => new(null, null, null, false, named);
+
+        /// <summary>
+        /// What this does not read, refused for what runs (<see cref="Flattened"/>), with each place its words hand on,
+        /// which what a command hands on is read for: a shell's script whose grammar is no POSIX shell's.
+        /// </summary>
+        public static Step Refusing(string why, IReadOnlyList<HandedRun> places) => new(null, null, null, false, Refused: why, Places: places);
     }
 
     /// <summary>What a script gone into is known by while it is read (<see cref="Flattened"/>): its text, apart from every words' key.</summary>
-    private static string ScriptKey(string script) => "script\n" + script;
+    private static string ScriptKey(string script) => ScriptKeyStart + script;
+
+    /// <summary>What every script's key (<see cref="ScriptKey"/>) begins with, and no words' key (<see cref="WordsKey"/>).</summary>
+    private const string ScriptKeyStart = "script\n";
 
     /// <summary>
     /// What the words of a command line another program splits or fills in are known by while they are read
@@ -3446,9 +3378,13 @@ public static partial class CommandAnalysis
     /// its own: each script or program another runs gone into as its step comes, however deep they nest, so no depth of
     /// going into overflows the stack or is refused. A script whose text is met again while it is still being read - one
     /// that runs itself - is not gone into again: the reading in progress reads every command it holds, and what it would
-    /// add is that reading's again. What a command in the background runs is in the background with it.
+    /// add is that reading's again. What a command in the background runs is in the background with it. Each script gone
+    /// into is told to <paramref name="handed"/> as it is, before a command of it is read, and each word a step names what
+    /// runs by (<see cref="Step.Named"/>) as the reading meets it; a step this does not read (<see cref="Step.Refused"/>) is
+    /// refused where none is given, and where one is, each place it names is told to it.
     /// </summary>
-    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps)
+    /// <exception cref="NotSupportedException">A step this does not read, where <paramref name="handed"/> is null.</exception>
+    private static IEnumerable<AnalyzedCommand> Flattened(IEnumerable<Step> steps, Action<HandedRun>? handed = null)
     {
         var reading = new Stack<(IEnumerator<Step> Steps, string? Script, bool Background)>();
         var inProgress = new HashSet<string>(StringComparer.Ordinal);
@@ -3482,9 +3418,37 @@ public static partial class CommandAnalysis
                     continue;
                 }
 
+                if (step.Named is { } named)
+                {
+                    handed?.Invoke(named);
+                    continue;
+                }
+
+                // What this does not read: refused where what runs is read; where what a command hands on is, each place its
+                // words hand on is told, as each word a step names what runs by is.
+                if (step.Refused is { } refused)
+                {
+                    if (handed is null)
+                    {
+                        throw new NotSupportedException(refused);
+                    }
+
+                    foreach (var place in step.Places ?? [])
+                    {
+                        handed(place);
+                    }
+
+                    continue;
+                }
+
                 if (step.Inner is not { } inner || (step.Script is { } text && !inProgress.Add(text)))
                 {
                     continue;
+                }
+
+                if (handed is not null && step.Script is { } key && key.StartsWith(ScriptKeyStart, StringComparison.Ordinal))
+                {
+                    handed(new HandedRun(key[ScriptKeyStart.Length..]));
                 }
 
                 reading.Push((inner.GetEnumerator(), step.Script, background || step.Background));

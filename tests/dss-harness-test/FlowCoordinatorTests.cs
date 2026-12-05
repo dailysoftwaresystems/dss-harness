@@ -2,6 +2,7 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -10,7 +11,7 @@ namespace DssHarness.Tests;
 /// a step holds on trees, all-or-nothing admission against the limits, the retries of an incomplete step, what a step
 /// that runs legs ends with, the failure policies, Skipped and NotRun, the always steps, and what a block gathers.
 /// </summary>
-public sealed class FlowCoordinatorTests
+public sealed partial class FlowCoordinatorTests
 {
     /// <summary>Parses a definition, refusing a file that does not read: these tests run one that does.</summary>
     private static WorkflowDefinition Parse(string text)
@@ -1090,6 +1091,187 @@ public sealed class FlowCoordinatorTests
     }
 
     /// <summary>
+    /// A test step in shards counts for as many of the run's parallel processes as it took as it started - as many as were
+    /// left, up to its shards - until it ends: what starts beside it never takes the run past its limit, and it takes none
+    /// that others free. Every other step counts for one, and so does a test step that is not split. Each works in a tree
+    /// of its own, so nothing but the limit holds it.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepInShards_CountsForTheProcessesItTookAsItStarted()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 5
+            maxOpenAgents: 5
+            steps:
+              - name: a
+                type: create-agent
+                agent: a
+              - name: b
+                type: create-agent
+                agent: b
+              - name: c
+                type: create-agent
+                agent: c
+              - name: d
+                type: create-agent
+                agent: d
+              - name: e
+                type: create-agent
+                agent: e
+              - name: first
+                type: test
+                in: a
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: second
+                type: test
+                in: b
+                dependsOn: [a, b, c, d, e]
+                shards: 4
+              - name: third
+                type: build
+                in: c
+                dependsOn: [a, b, c, d, e]
+              - name: fourth
+                type: test
+                in: d
+                dependsOn: [a, b, c, d, e]
+                shards: 8
+              - name: fifth
+                type: test
+                in: e
+                dependsOn: [a, b, c, d, e]
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner();
+        var held = new[] { "first", "second", "third", "fourth" }.ToDictionary(step => step, step => runner.Hold(step), StringComparer.Ordinal);
+        var records = new Snapshots();
+        Task<FlowSnapshot> Waits(string step) => records.SeenAsync(snapshot => snapshot.Steps.Any(record => record.Instance == step && record.WaitsOn.SequenceEqual([FlowWaits.ParallelProcesses])));
+        var full = Waits("third");
+        var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
+
+        // Four and one, so the build waits until the four are given back; it then takes one and the next test step three.
+        await Comes(full);
+        Assert.Equal([("first", 4), ("second", 1)], Taken(0));
+
+        var again = Waits("fifth");
+        held["first"].Done();
+        await Comes(runner.StartedAsync("fourth"));
+        await Comes(again);
+        Assert.Equal([("third", 1), ("fourth", 3)], Taken(2));
+
+        held["second"].Done();
+        await Comes(runner.StartedAsync("fifth"));
+        Assert.Equal([("fifth", 1)], Taken(4));
+
+        held["third"].Done();
+        held["fourth"].Done();
+        Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        // A step the limit lets start, or holds, where it should not fails here: nothing else would ever end the wait.
+        Task Comes(Task awaited) => awaited.WaitAsync(TimeSpan.FromMinutes(1), token);
+
+        // What each step that runs legs took, past the first so many to start.
+        IEnumerable<(string, int)> Taken(int past)
+            => runner.Runs.Where(run => run.Step.Type != "create-agent").Skip(past).Select(run => (run.Instance, run.Processes));
+    }
+
+    /// <summary>A run that says nothing of parallel processes lets one run, so its step in shards takes one, as it did before it was split.</summary>
+    [Fact]
+    public async Task ATestStepInShards_TakesTheOneProcessOfARunThatSaysNoMore()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: suite
+                type: test
+                shards: 4
+            """);
+        var runner = new FakeRunner();
+
+        await TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock()).RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(1, Assert.Single(runner.Runs).Processes);
+    }
+
+    /// <summary>
+    /// A shard-form step counts for as many processes as the shards its expression yields as it starts, and no more than
+    /// were left; one that yields a count its runner refuses counts for one. Its runner is handed what each of its
+    /// expressions yields there.
+    /// </summary>
+    [Fact]
+    public async Task AShardFormStep_CountsForTheShardsItsExpressionYields_AndIsHandedWhatItsKeysYield()
+    {
+        var definition = Parse("""
+            name: flow
+            maxParallelProcesses: 5
+            maxOpenAgents: 3
+            steps:
+              - name: a
+                type: create-agent
+                agent: a
+              - name: b
+                type: create-agent
+                agent: b
+              - name: c
+                type: create-agent
+                agent: c
+              - name: find
+                type: reason
+                dependsOn: [a, b, c]
+                prompt: find.md
+                outputs: find.json
+              - name: keep
+                type: shard-form
+                in: a
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: 'find.shards'
+                form: 'find.form'
+              - name: more
+                type: shard-form
+                in: b
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: '4'
+                form: 'find.form'
+              - name: refused
+                type: shard-form
+                in: c
+                dependsOn: [find]
+                leg: 'find.leg'
+                shards: '1'
+                form: 'find.form'
+            """);
+        var token = TestContext.Current.CancellationToken;
+        var runner = new FakeRunner()
+            .On("find", FlowStepResult.Ended(passed: true, HarnessExit.Success, output: Output("""{"leg": "native", "shards": "3", "form": {"list": ["--list"]}}""")));
+        var keep = runner.Hold("keep");
+        var more = runner.Hold("more");
+        var records = new Snapshots();
+        var full = records.SeenAsync(snapshot => snapshot.Steps.Any(record => record.Instance == "refused" && record.WaitsOn.SequenceEqual([FlowWaits.ParallelProcesses])));
+        var ran = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock(), records: records).RunAsync(token);
+
+        // A step the limit lets start, or holds, where it should not fails here: nothing else would ever end the wait.
+        await full.WaitAsync(TimeSpan.FromMinutes(1), token);
+        keep.Done();
+        more.Done();
+
+        Assert.Equal(FlowRunStatus.Done, (await ran).Status);
+
+        var forms = runner.Runs.Where(run => run.Step.Type == WorkflowStepTypes.ShardForm).ToList();
+
+        Assert.Equal([("keep", 3), ("more", 2), ("refused", 1)], forms.Select(run => (run.Instance, run.Processes)));
+        Assert.Equal(
+            ("native", "3", """{"list":["--list"]}"""),
+            (
+                forms[0].Read![ShardFormStepRunner.LegKey].AsTemplateText(),
+                forms[0].Read![ShardSplit.ShardsKey].AsTemplateText(),
+                forms[0].Read![ShardFormStepRunner.FormKey].ToNode()!.ToJsonString()));
+    }
+
+    /// <summary>
     /// A loop that ends where it decides starts nothing more of that iteration: a step drawn and waiting to start - here
     /// for the run's one reasoning slot the deciding step held - is NotRun saying the loop ended where it decided, never
     /// started in an iteration that has ended.
@@ -2158,6 +2340,38 @@ public sealed class FlowCoordinatorTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
 
+    /// <summary>
+    /// A red leg whose every red test the step's proof found red without the work item's own changes too fails nothing
+    /// under failOn red, as failOn never holds one: the step is done with what it found. One test of another verdict beside
+    /// them fails it as any red leg does, and so does a proof that did not end.
+    /// </summary>
+    [Theory]
+    [InlineData(FlowProofVerdicts.Before, true, FlowInstanceState.Done)]
+    [InlineData(FlowProofVerdicts.Own, true, FlowInstanceState.Failed)]
+    [InlineData(FlowProofVerdicts.Untold, true, FlowInstanceState.Failed)]
+    [InlineData(FlowProofVerdicts.Before, false, FlowInstanceState.Failed)]
+    public async Task ARedLegWhoseEveryTestWasRedBeforeTheItemsChanges_FailsNothing(string beside, bool ended, FlowInstanceState state)
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: suite
+                type: test
+            """);
+        static FlowProofTest Test(string name, string verdict) => new(name, null, verdict, null, "why", new FlowProofRuns("red", "red", null, null));
+        var proof = new FlowProof(FlowProof.CurrentSchema, "suite", 1, "i", [new FlowProofLeg("here", [Test("A", FlowProofVerdicts.Before), Test("B", beside)], null) { Told = true }]) { Ended = ended };
+        var runner = new FakeRunner().On("suite", Legs(("here", LegVerdict.Failed)) with { Proof = proof });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        var suite = coordinator.Instances["suite"];
+
+        Assert.Equal(state, suite.State);
+        Assert.Equal(HarnessExit.CommandFailed, suite.Exit);
+        Assert.Equal(state == FlowInstanceState.Done ? FlowRunStatus.Done : FlowRunStatus.Failed, end.Status);
+    }
+
     /// <summary>A step with no red leg and an incomplete one is run again by the table's row for its code, and a passing attempt ends it Done.</summary>
     [Fact]
     public async Task AStepWithAnIncompleteLeg_IsRunAgainByTheTablesRow()
@@ -2869,7 +3083,7 @@ public sealed class FlowCoordinatorTests
                 + "counted, up to the moment the limit passed however late the loop comes to it (`CountMinutes`) - and, once its runner has answered, ends `Failed` with 21 whatever it answered, its error saying "
                 + "`passed its timeoutMinutes (<n>)`: a machine or leg step runs again by the retry table's row for 21, a reasoning step goes to "
                 + "its handlers and its `onFailure`. A runner that does not end within `PointOfNoReturn.SafePauseDrain` of that stop fails the "
-                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of `others`, the "
+                + "step all the same, saying so; it goes to its handlers and its `onFailure` and is not retried - of a step of targets (`others`, or the recovery's `source`), the "
                 + "target whose turn it was fails so, and the step goes on with the next. What that attempt claimed stays held until its runner "
                 + $"answers (`{nameof(FlowInstance)}.{nameof(FlowInstance.Lingering)}`), a stop's drained step's too, so nothing that conflicts with what "
                 + "the runner may still write starts meanwhile, a later attempt of the step itself among it - each attempt's claims kept apart, "

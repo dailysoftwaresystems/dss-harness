@@ -81,8 +81,8 @@ public static class FlowClaims
     /// goes on with - where that is a reading step that goes on with its own work, whose every visit works in one agent,
     /// that agent named by the declaration, made yet or not. Null where the step names none, or the run has made or named
     /// none for it yet - the name the step wrote is then the tree, which is one tree for every instance that names it. For
-    /// a step of <c>others</c>, the target whose turn it is: its tree alone is the step's, never the main tree for it, and
-    /// none where no target is left.
+    /// a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>), the target whose turn it is: its tree alone is the
+    /// step's, never the main tree for it, and none where no target is left.
     /// </param>
     public static IReadOnlyList<FlowClaim> Of(WorkflowStep step, IFlowRunnerFacts runners, string? agent = null)
     {
@@ -90,7 +90,7 @@ public static class FlowClaims
         ArgumentNullException.ThrowIfNull(runners);
 
         var writesTree = step.Type == "run" && step.Runner is { } runner && runners.WritesTree(runner);
-        var tree = step.Others is not null ? agent : step.In is null && step.Of is null ? Main : agent ?? step.In ?? step.Of!;
+        var tree = step.WorksOnTargets ? agent : step.AgentStep is not { } named ? Main : agent ?? named;
         var claims = new List<FlowClaim>();
 
         foreach (var held in TypeOf(step)?.ClaimsOf ?? [])

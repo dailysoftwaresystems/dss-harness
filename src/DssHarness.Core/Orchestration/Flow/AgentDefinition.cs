@@ -65,11 +65,18 @@ public static class AgentDefinitionParser
     /// </summary>
     /// <param name="text">The file's whole text.</param>
     /// <param name="agent">The agent's name, as a step names it: the file's name, which the definition must say again.</param>
+    /// <param name="reading">
+    /// How the file is read: as one a person edits now, a retired rule refused; or as one an earlier release kept beside a
+    /// run - a remote workflow's, read from the run's own copy - each dropped and kept in what the reading says it dropped
+    /// (<see cref="DefinitionReading.Dropped"/>). <see cref="DefinitionReading.Edited"/> where none is given.
+    /// </param>
     /// <returns>The definition, or null where the file does not read; and every problem, each with its line.</returns>
-    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent)
+    public static (AgentDefinition? Definition, IReadOnlyList<string> Problems) Parse(string text, string agent, DefinitionReading? reading = null)
     {
         ArgumentNullException.ThrowIfNull(text);
         ArgumentException.ThrowIfNullOrWhiteSpace(agent);
+
+        reading ??= DefinitionReading.Edited;
 
         var problems = new List<string>();
         var split = Frontmatter.Of(text);
@@ -164,7 +171,7 @@ public static class AgentDefinitionParser
                     break;
 
                 case "restrictions":
-                    restrictions.AddRange(ListOf(value, "restrictions", null, problems));
+                    restrictions.AddRange(reading.Rules([.. ListOf(value, "restrictions", null, problems, reading.RuleProblem)], $"agent '{agent}'"));
                     break;
             }
         }
@@ -282,8 +289,12 @@ public static class AgentDefinitionParser
         return amount;
     }
 
-    /// <summary>A list of names, each of <paramref name="known"/> where it is given, none written twice; empty where the value does not read.</summary>
-    private static IEnumerable<string> ListOf(YamlNode node, string what, IReadOnlyList<string>? known, List<string> problems)
+    /// <summary>
+    /// A list of names, each of <paramref name="known"/> where it is given, none written twice, and each one
+    /// <paramref name="refused"/> says nothing against where it is given - a restriction a definition may declare
+    /// (<see cref="Agents.Policy.AgentRule.Problem(string?)"/>), read where the file is; empty where the value does not read.
+    /// </summary>
+    private static IEnumerable<string> ListOf(YamlNode node, string what, IReadOnlyList<string>? known, List<string> problems, Func<string, string?>? refused = null)
     {
         if (node is not YamlSequenceNode sequence)
         {
@@ -318,6 +329,12 @@ public static class AgentDefinitionParser
             if (string.IsNullOrWhiteSpace(name))
             {
                 problems.Add(YamlReading.At(item, $"'{what}' holds a name that is blank"));
+                continue;
+            }
+
+            if (refused?.Invoke(name) is { } problem)
+            {
+                problems.Add(YamlReading.At(item, $"'{what}': {problem}"));
                 continue;
             }
 

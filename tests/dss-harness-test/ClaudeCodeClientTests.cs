@@ -133,6 +133,35 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
+    /// A launch's settings leave a deny rule out for a root only as names compare beneath that root on its own volume,
+    /// whatever the machine's rule: a rule spelt in another case than the work directory it would cover is left out for
+    /// the root above it where that root's volume finds a name in any case, and written where it tells cases apart, for
+    /// there it names another place.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALaunchsDenyRules_AreLeftOutAsEachRootsVolumeComparesNames(bool folds)
+    {
+        using var kit = new Kit();
+        kit.Script([new JsonObject()]);
+        kit.FileSystem = new CaseOf(kit.Harness.FileSystem, kit.Temp.Path, folds);
+        var run = kit.Run(new AgentOutput("o", Schema)) with { Ground = kit.Ground() with { Restrictions = [new("Write(WORK)", AgentPolicySource.Config)] } };
+
+        var result = await kit.Client().RunAsync(run, new Sink(), Token);
+
+        Assert.Equal(AgentRunStatus.Completed, result.Status);
+        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
+        Assert.Equal(
+            new[] { kit.Worktree, kit.WorkDirectory }.Concat(folds ? [] : new[] { kit.Temp.Path }).Select(root => $"Edit({ClaudeForm(root)}/WORK)"),
+            settings["permissions"]!["deny"]!.AsArray().Select(rule => rule!.GetValue<string>()));
+    }
+
+    /// <summary>A directory as Claude Code spells it in a rule: a Windows drive a lowercase segment of its own, its colon gone.</summary>
+    private static string ClaudeForm(string directory)
+        => directory.Length > 1 && directory[1] == ':' ? $"//{char.ToLowerInvariant(directory[0])}{directory[2..].Replace('\\', '/')}" : "/" + directory;
+
+    /// <summary>
     /// How long a launch's requests are cached is its client's entry's <c>cacheTtl</c>, in the launch's settings' env and
     /// in its environment alike, and five minutes where the entry says none or the configuration declares no entry; a
     /// person's <c>ENABLE_PROMPT_CACHING_1H</c>, which the lifetimes outrank, changes nothing.
@@ -334,7 +363,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         kit.Own["MCP_GITHUB_TOKEN"] = "mcp-1";
         kit.Own["CLAUDE_CODE_MESSAGING_TOKEN"] = "session-1";
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Commands = AgentCommandSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Child = AgentChildSettings.Default with { KeepEnvironment = ["NPM_TOKEN", "MCP_GITHUB_TOKEN"] } }, new Sink(), Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
 
@@ -429,15 +458,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A Claude Code launch serves commands and reads through the harness: <c>--tools</c> names none of Claude Code's own -
-    /// no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the runtime's command tool and
-    /// file tools, each with an ask rule; a served <c>run_command</c> runs through the tool runtime - its answer the
-    /// runtime's, its output kept where the runtime keeps every command's - and a served read and write go through it too.
-    /// Red where a launch keeps Claude Code's own shell or file tools: <c>--tools</c> names them, the init offers them, and
-    /// the served list holds no <c>run_command</c>.
+    /// A Claude Code launch serves reads and writes through the harness, and no command: <c>--tools</c> names none of
+    /// Claude Code's own - no <c>Bash</c>, <c>Read</c>, <c>Edit</c> or <c>Write</c> - and the launch is served the
+    /// runtime's file tools, each with an ask rule, and no tool that runs a command, <c>run_command</c> retired; a served
+    /// read and write go through the tool runtime. Red where a launch keeps Claude Code's own shell or file tools:
+    /// <c>--tools</c> names them, or the init offers them.
     /// </summary>
     [Fact]
-    public async Task AClaudeCodeLaunch_ServesCommandsAndReadsThroughTheHarness()
+    public async Task AClaudeCodeLaunch_ServesReadsAndWritesThroughTheHarness_AndNoCommand()
     {
         using var kit = new Kit();
         kit.Script(
@@ -446,8 +474,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             {
                 ["calls"] = new JsonArray(
                     new JsonObject { ["tool"] = ViewFile, ["input"] = new JsonObject { ["path"] = "a.txt" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } },
-                    new JsonObject { ["tool"] = "mcp__dssharness__run_command", ["input"] = new JsonObject { ["program"] = "git", ["args"] = new JsonArray("--version") } }),
+                    new JsonObject { ["tool"] = "mcp__dssharness__create_file", ["input"] = new JsonObject { ["path"] = "made.txt", ["content"] = "made\n" } }),
             },
         ]);
         var sink = new Sink();
@@ -462,22 +489,46 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.Equal(Given, settings["permissions"]!["ask"]!.AsArray().Select(rule => rule!.GetValue<string>()));
 
         var offered = Assert.Single(sink.Of<SessionStarted>()).Tools;
-        Assert.Contains("mcp__dssharness__run_command", offered);
+        Assert.DoesNotContain("mcp__dssharness__run_command", offered);
         Assert.Contains(ViewFile, offered);
         Assert.Contains("mcp__dssharness__create_file", offered);
         Assert.DoesNotContain(offered, tool => tool is "Bash" or "Read" or "Edit" or "Write" or "Grep" or "Glob" or "NotebookEdit");
 
-        // Each call ran through the runtime: the read its lines, the write its file, the command its answer and its log.
+        // Each call ran through the runtime: the read its lines, the write its file.
         Assert.Equal(0, result.Denials);
         Assert.Equal(1, result.FilesWritten);
         Assert.Equal("made\n", File.ReadAllText(Path.Combine(kit.Worktree, "made.txt")));
 
         var finished = sink.Of<ToolCallFinished>();
-        Assert.Equal([true, true, true], finished.Select(call => call.Ok));
+        Assert.Equal([true, true], finished.Select(call => call.Ok));
         Assert.All(finished, call => Assert.True(call.Ran));
         Assert.Contains("1\talpha", finished[0].Result, StringComparison.Ordinal);
-        Assert.Matches(@"^exit 0, after \d+[.,]\d s:\ngit version", finished[2].Result);
-        Assert.True(File.Exists(AgentCallRecords.ResultFile(kit.StepDirectory, finished[2].Id)), "the command's output was not kept where the runtime keeps every command's");
+    }
+
+    /// <summary>
+    /// A stream an earlier release's Claude Code launch stored holds its calls of <c>run_command</c> by the name the
+    /// engine's tool server served it by, <c>mcp__dssharness__run_command</c>: each is read as the runtime's tool it was -
+    /// paired with its answer, its input as written - by the one reading of a stream's calls, so the account and
+    /// class-closure read it as they read an API client's. No launch is served it now.
+    /// </summary>
+    [Fact]
+    public void AStoredCallOfRunCommand_IsReadAsTheRuntimesTool()
+    {
+        var served = ClaudeCodeTools.ServedName("run_command");
+        AgentEvent[] stream =
+        [
+            new RunStarted(1),
+            new AssistantMessage("checking", [new AgentToolCall("toolu_1", served)]),
+            new ToolCallFinished("toolu_1", Ok: true, TimeSpan.Zero, """{"program":"git","args":["status"]}""", "clean"),
+        ];
+
+        Assert.Equal("mcp__dssharness__run_command", served);
+        Assert.Equal("run_command", AgentStreamCalls.ToolOf(served));
+
+        var call = Assert.Single(AgentStreamCalls.Answered(stream));
+
+        Assert.Equal(("toolu_1", "run_command", "git"), (call.Id, call.Tool, call.Input["program"]!.GetValue<string>()));
+        Assert.DoesNotContain(served, Given);
     }
 
     /// <summary>
@@ -690,11 +741,14 @@ public sealed class ClaudeCodeClientTests : IDisposable
     {
         using var kit = new Kit();
         var asked = new List<AgentMeasureCall>();
-        var measure = new AgentMeasureSupport((call, _) =>
+        var measure = new AgentLegs
         {
-            asked.Add(call);
-            return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
-        });
+            Measure = (call, _) =>
+            {
+                asked.Add(call);
+                return Task.FromResult(new AgentMeasureAnswer(Measured: true, Passed: true, "passed", "the tests passed", Reason: null) { RunDirectory = "/runs/r1" });
+            },
+        };
 
         kit.Script([new JsonObject { ["calls"] = new JsonArray(new JsonObject
         {
@@ -706,7 +760,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var result = await kit.Client().RunAsync(kit.Run() with
         {
             Ground = kit.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Write, AgentCapability.Run] },
-            Measure = measure,
+            Legs = measure,
         }, sink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
@@ -734,7 +788,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
         var reviewed = await readOnly.Client().RunAsync(readOnly.Run() with
         {
             Ground = readOnly.Ground() with { Capabilities = [AgentCapability.Read, AgentCapability.Web] },
-            Measure = measure,
+            Legs = measure,
         }, readOnlySink, Token);
 
         Assert.Equal(AgentRunStatus.Completed, reviewed.Status);
@@ -2024,7 +2078,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
             $"client 'claude-code' was not started: the launch takes {string.Join(", ", Given.Select(tool => tool["mcp__dssharness__".Length..]))} from the engine's tool server, and this client was given no tool runtime to serve them with",
             result.Error);
         Assert.Equal(
-            "client 'claude-code' was not started: the launch takes find_files, read_result, search_files, view_file from the engine's tool server, and this client was given no tool runtime to serve them with",
+            "client 'claude-code' was not started: the launch takes find_files, git_history, harness_read, read_result, search_files, view_file from the engine's tool server, and this client was given no tool runtime to serve them with",
             reading.Error);
         Assert.Empty(kit.Launches());
     }
@@ -2890,23 +2944,21 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// A launch whose run was given an isolation that starts none inside a layer of its own - macOS's sandbox - starts Claude
-    /// Code's own process outside it, where it reads its login and key, and hands it no command: no shell of Claude Code's
-    /// own and no file tool is given (<c>--tools ""</c>), every command and file of the agent's the runtime's, served by the
-    /// engine's tool server and run under the isolation of the agent's commands. Nothing hands a command over - no shell
-    /// prefix, no isolation file, no receipts, no temporary directory of the launch's - nothing is said of a command run
-    /// outside, and Claude Code's own sandbox is left to the user's settings, for it has no shell to hold.
+    /// A launch whose run was given no isolation for Claude Code's own process - on a machine with none - starts that process
+    /// with none, where it reads its login and key: no shell of Claude Code's own and no file tool is given
+    /// (<c>--tools ""</c>), every file the agent reads or writes the runtime's, served by the engine's tool server, and no
+    /// agent runs a command. Nothing hands a command over - no shell prefix, no isolation file, no receipts, no temporary
+    /// directory of the launch's - the client says nothing, the launch's own notice said where it started, and Claude
+    /// Code's own sandbox is left to the user's settings, for it has no shell to hold.
     /// </summary>
     [Fact]
-    public async Task UnderAMechanismThatStartsNoneInside_ClaudeCodeRunsOutside_GivenNoShellOrFileOfItsOwn()
+    public async Task ALaunchGivenNoIsolation_StartsClaudeCodeWithNone_GivenNoShellOrFileOfItsOwn()
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { Unnested = DssHarness.Core.Processes.SandboxExec.NoSandboxInside };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []) { Temp = "/home/me/.cache/dssharness-isolation/tmp/abc" };
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null).Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", null, "this machine has none", "install one").ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
@@ -2928,70 +2980,46 @@ public sealed class ClaudeCodeClientTests : IDisposable
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-receipts")));
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, "claude-tmp")));
         Assert.Empty(sink.Of<Notice>());
-        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch outside makes nothing of Claude Code's own");
+        Assert.False(File.Exists(Path.Combine(kit.ClaudeDirectory, ".claude.json")), "a launch with no isolation makes nothing of Claude Code's own");
     }
 
     /// <summary>
-    /// Under a mechanism that holds a layer around a program of its own - bubblewrap - a launch runs Claude Code's own
-    /// process in its outer layer, its own sandbox off, saying nothing of running outside and handing it no command; where
-    /// Claude Code never ran, its own directory and the file it keeps its state in are made first - the file holding no
-    /// state, and its own temporary directory, which the profile names in the run's temp, with them - for inside the outer
-    /// layer it could make none of them.
+    /// Under every mechanism - bubblewrap's layer, macOS's sandbox, and MXC's container, which gives the child a temporary
+    /// directory of its own - a launch runs Claude Code's own process inside its one profile, its own sandbox off, saying
+    /// nothing and handing it no command: no prefix, no isolation file, the files the agent reads and writes the runtime's
+    /// as on every machine. Where Claude Code never ran, its own directory and the file it keeps its state in are made
+    /// first - the file holding no state - and its own temporary directory, which the profile names in the run's temp,
+    /// with them, for inside it could make none of them.
     /// </summary>
-    [Fact]
-    public async Task UnderAMechanismThatHoldsALayerOfItsOwn_ALaunchRunsClaudeCodeInItsOuterLayer_MakingWhatItCannotMakeInside()
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task UnderEveryMechanism_ALaunchRunsClaudeCodeInsideItsProfile_MakingWhatItCannotMakeInside(bool ownTemp)
     {
         using var kit = new Kit();
         kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism();
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath(kit.ClaudeDirectory, Directory: true)], []);
+        var mechanism = new PassThroughMechanism { OwnTemp = ownTemp };
         var claudeTemp = Path.Combine(kit.Temp.Path, "the-run", DssHarness.Core.Repository.HarnessLayout.OrchestratorTempDirectoryName, "a1b2c3d4e5f6-" + DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory);
-        var outer = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Outer = true, Temp = claudeTemp };
+        var profile = new DssHarness.Core.Processes.IsolationProfile([], [new DssHarness.Core.Processes.IsolatedWrite(kit.ClaudeDirectory, Directory: true, Writable: true)]) { Temp = claudeTemp };
         Directory.Delete(kit.ClaudeDirectory);
         var sink = new Sink();
 
-        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = outer }.Processes }, sink, Token);
+        var result = await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, null, null) { ClaudeCode = profile }.ForClaudeCode }, sink, Token);
 
         var request = Assert.Single(kit.Runner.Requests);
         var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
 
         Assert.Equal(AgentRunStatus.Completed, result.Status);
-        Assert.Equal((mechanism, outer), (request.Isolation!.Mechanism, request.Isolation.Profile));
+        Assert.Equal((mechanism, profile), (request.Isolation!.Mechanism, request.Isolation.Profile));
         Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
         Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
         Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
+        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
         Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
         Assert.Equal("{}\n", File.ReadAllText(Path.Combine(kit.ClaudeDirectory, ".claude.json")));
         Assert.True(Directory.Exists(claudeTemp), "Claude Code's own temporary directory is made where its profile names it, in the run's temp");
         Assert.False(Directory.Exists(Path.Combine(kit.StepDirectory, DssHarness.Core.Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory)), "nothing of a temporary directory is made in the launch's own records");
         Assert.Empty(sink.Of<Notice>());
-    }
-
-    /// <summary>
-    /// Under a mechanism that takes no command handed to it one by one - MXC's on Windows - a launch runs Claude Code's whole
-    /// process inside, with the profile that reads its directories, its own sandbox turned off, and no tool of its own: no
-    /// prefix, no isolation file, its commands and files the runtime's as on every machine.
-    /// </summary>
-    [Fact]
-    public async Task UnderAMechanismTakingNoHandedCommand_ALaunchRunsWholeInside_HandingNothingOver()
-    {
-        using var kit = new Kit();
-        kit.Script([new JsonObject()]);
-        var mechanism = new PassThroughMechanism { TakesHandedCommands = false, OwnTemp = true };
-        var commands = new DssHarness.Core.Processes.IsolationProfile([new DssHarness.Core.Processes.IsolatedPath("/home/me/.claude", Directory: true)], []);
-        var whole = new DssHarness.Core.Processes.IsolationProfile([], []);
-
-        await kit.Client().RunAsync(kit.Run() with { Isolation = new DssHarness.Core.Agents.Isolation.LaunchIsolation("required", mechanism, commands, null, null) { ClaudeCode = whole }.Processes }, new Sink(), Token);
-
-        var request = Assert.Single(kit.Runner.Requests);
-        var settings = JsonNode.Parse(File.ReadAllText(Path.Combine(kit.StepDirectory, ClaudeLaunch.SettingsFileName)))!;
-
-        Assert.Equal((mechanism, whole), (request.Isolation!.Mechanism, request.Isolation.Profile));
-        Assert.Equal("""{"enabled":false}""", settings["sandbox"]!.ToJsonString());
-        Assert.False(request.Environment.ContainsKey("CLAUDE_CODE_SHELL_PREFIX"));
-        Assert.Null(settings["env"]!["CLAUDE_CODE_SHELL_PREFIX"]);
-        Assert.False(File.Exists(Path.Combine(kit.StepDirectory, "claude-isolation.json")));
-        Assert.Equal(string.Empty, Value(request.Arguments, "--tools"));
     }
 
     /// <summary>
@@ -3102,8 +3130,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     }
 
     /// <summary>
-    /// The run's reporter is given the engine's tool server's tools that read and no other, whatever capabilities its ground
-    /// names, and none of Claude Code's own.
+    /// The run's reporter is given the engine's tool server's tools that read inside its one root and no other, whatever
+    /// capabilities its ground names, and none of Claude Code's own.
     /// </summary>
     [Fact]
     public async Task TheRunsReporter_IsGivenTheToolsThatReadAlone()
@@ -3149,7 +3177,7 @@ public sealed class ClaudeCodeClientTests : IDisposable
 
         var denied = Assert.Single(sink.Of<PermissionDenied>());
         Assert.Equal(
-            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
+            ("Bash", ClaudeToolDecider.ToolsRule, $"'Bash' is no tool this agent was given; it was given: mcp__dssharness__find_files, mcp__dssharness__git_history, mcp__dssharness__harness_read, mcp__dssharness__read_result, mcp__dssharness__search_files, {ViewFile}"),
             (denied.Tool, denied.Rule, denied.Reason));
 
         Assert.Equal("sk-work", launch.Environment["ANTHROPIC_API_KEY"]);
@@ -3844,8 +3872,8 @@ public sealed class ClaudeCodeClientTests : IDisposable
     [
         .. new[]
         {
-            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "insert_in_file", "move_path",
-            "read_result", "replace_in_file", "run_command", "search_files", "view_file", "web_fetch",
+            "create_directory", "create_file", "delete_directory", "delete_file", "find_files", "git_history", "harness_read", "insert_in_file",
+            "move_path", "read_result", "replace_in_file", "search_files", "view_file", "web_fetch",
         }.Select(tool => "mcp__dssharness__" + tool),
     ];
 

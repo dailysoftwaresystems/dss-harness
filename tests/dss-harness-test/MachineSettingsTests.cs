@@ -179,7 +179,7 @@ public sealed class MachineSettingsTests
     }
 
     /// <summary>
-    /// The machine steps a machine runs at once are its own logical processors where no section declares a count - which
+    /// The process units a machine runs at once are its own logical processors where no section declares a count - which
     /// only that machine knows: an ssh host's rule, read on the machine that surveys it, says so rather than the surveying
     /// machine's own count, and carries no count for the host to admit by; a count a section declares is that count.
     /// </summary>

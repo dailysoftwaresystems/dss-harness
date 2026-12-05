@@ -113,6 +113,23 @@ public sealed class CodeGraphContractTests
         Red(() => CodeGraphContract.Tolerant(new Toy { Answer = input => Toy.Read(input) with { Dynamic = [.. Toy.Read(input).Dynamic.Select(mark => mark with { Kind = "other-call" })] } }, [marked]), "as 'other-call'");
     }
 
+    /// <summary>A member marked a test that says nothing a runner lists it by fails, but for one that holds a test: a group of them.</summary>
+    [Fact]
+    public void Sound_Fails_OnATestThatSaysNothingARunnerListsItBy()
+    {
+        var fixture = new CodeGraphFixture("src/c.toy", "class C\n");
+
+        CodeGraphContract.Sound(new Toy { Answer = _ => Grouped(new ExtractTest([]) { Name = "adds" }) }, [fixture]);
+        Red(() => CodeGraphContract.Sound(new Toy { Answer = _ => Grouped(null) }, [fixture]), "marks 'toy:group.adds' of src/c.toy a test, and nothing of it says what a runner lists it by");
+
+        static FileExtract Grouped(ExtractTest? listed)
+            => new(
+                [
+                    new("toy:group", CodeNodeKinds.Member, "group", "group", 1, 1, "group") { Test = true },
+                    new("toy:group.adds", CodeNodeKinds.Member, "adds", "group.adds", 1, 1, "adds") { Parent = "toy:group", Test = true, Listed = listed },
+                ]);
+    }
+
     /// <summary>An exception on an empty file, and an unsound extract of a cut of a fixture, each fail.</summary>
     [Fact]
     public void Tolerant_Fails_OnAnExceptionOrAnUnsoundExtract_OfACutOrAnEmptyFile()

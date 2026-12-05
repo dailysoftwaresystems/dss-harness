@@ -41,7 +41,8 @@ Where a line says that the item audit left no output, it was skipped in the firs
 own and were audited with the plan; or it failed, or a person had it passed over, and what it would have found is
 unknown - say so under unverified, never as a pass.
 
-The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` shows all of it.
+The work is in the main tree, committed, as your tree holds it - the main tree's `HEAD` as your step started;
+`git_history` shows all of it, its `diff` from `{orient.startCommit}` to `HEAD`.
 
 ## What the engine recorded
 
@@ -53,7 +54,13 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
 
 {run.notRun}
 
-- What is known to be red:
+- What is known to be red - each red test a test step ran again after its leg, saying whose it was proved to be: at a
+  work item's step, the item's own, red without the item's changes too (and, where one is proved, which other item broke
+  it), a result that changes from run to run, or one that could not be told; at the gate, which work items selected it
+  and how it came out in each one's own run, the one item whose changes alone broke it where one is proved, red only in
+  the combined code where each item passed it alone, or selected by no item. One red without its item's changes too
+  went to no item's repair, nor did any the gate found: they are yours to judge, and one that was there before the run
+  goes to the triage:
 
 {run.red}
 
@@ -61,6 +68,13 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
   all (it is `{input.finalTests}`). Passed: {gate.passed}. Red legs:
 
 {gate.red}
+
+- The baseline: the tests the plan names that were there already, run before any item was built. Passed:
+  {baseline.passed}. Red legs:
+
+{baseline.red}
+
+{text.baseline}
 
 - The mutation sweep, which proves the tests can fail. Passed: {mutations.passed}. Arms that are not as they should be:
 
@@ -90,7 +104,8 @@ The work is in the main tree, committed; `git diff {orient.startCommit} HEAD` sh
 {text.fixes}
 
 Where a line says that a step left no output, that thing was not read or did not run in this run: it is unknown, and never a pass.
-Name it under unverified; it is a finding only where the line says the step failed, not where it was skipped.
+Name it under unverified; it is a finding only where the line says the step failed, not where it was skipped - and
+never of the baseline, whose failing to run is no part of what was asked: it is unverified alone.
 
 ## What to do
 
@@ -102,13 +117,15 @@ Name it under unverified; it is a finding only where the line says the step fail
 3. A red gate, an arm of the sweep that is not as it should be and a finding of the registry's checks are findings,
    and so is each finding of the item audit above that the tree does not settle: a site it found that still decides on
    its own, a cell of the universe still left out. Give every finding a work item that repairs it, unless only a
-   person can: say so in the finding, and give it no item.
+   person can: say so in the finding, and give it no item. A red test of the gate is a finding even where the baseline
+   shows the same failure: say so in the finding and in its item, whose builder then looks for a cause older than
+   the items' work, and do not report it in `preExisting` too.
 4. Read the class records above for a class left open: a diff that touches one site and whose closing names a case -
    one format, one target, one form - instead of a universe; the same theme in earlier commit subjects of the run
-   (`git log {orient.startCommit}..HEAD --format=%s` shows them); a path among the hotspots above; a pin that lists
+   (`git_history`'s `log` from `{orient.startCommit}` shows them); a path among the hotspots above; a pin that lists
    the reported case by hand. Disprove it where you can - search the data across every tier, format and file kind and
    compare what you find with the records, and measure two cells of the universe the pin does not name, plus the
-   optimised form, with the measure tool on each leg and reference it reaches - and where you cannot, a site still
+   optimised form, with `measure` on each leg and reference it reaches - and where you cannot, a site still
    deciding the same thing, or a neighbour that fails, is a finding, green or not, and gets a work item.
 5. Each issue the run owes its next round, listed above, becomes a work item of that round, listed and started first,
    built beside the rest - no other item may need its result. Make it one built to the issue's size - the files its
@@ -122,15 +139,25 @@ Name it under unverified; it is a finding only where the line says the step fail
 
 Each item names the tests its change affects in tests, one unit to an entry - the test classes that test what it
 changes, the tests it writes among them - each written in what every leg's test runner takes after its filter option;
-or, where its change affects no test, leaves tests empty and says why in noTests. The engine tests an item on its
-units alone, with any its builder adds, and on none where it names none. The legs this run tests on, each with its
-runner, the option a filter is given through, and what the leg leaves out:
+or, where its change affects no test, leaves tests empty and says why in noTests. The items you give are a later
+round's: they run what their changes affect and the units they name, together. This run's affectedFrom, for the
+plan's items, is `{input.affectedFrom}`:
+
+{text.affected}
+
+The legs this run tests on, each with its runner, the option a filter is given through, and what the leg leaves out:
 
 {orient.tests}
 
-A unit may name only tests that are there or that the item writes, and none a leg leaves out. An item whose change
-reaches code a test reads names that test: a noTests whose reason does not hold is a finding, and the work item
-that repairs it names the tests.
+What this run's record of affected tests kept, item by item - what each leg chose, each doubt, and each change the
+read in full that reached no test, with what it reached:
+
+{run.affected}
+
+A unit may name only tests that are there or that the item writes, and none a leg leaves out. Judge each change that
+reached no test, beside changes that reached one: where it reaches code a test reads, or adds a behaviour no test
+pins, that is a finding, and the work item that repairs it names the tests. A noTests whose reason does not hold is a
+finding too.
 
 ## What to return
 

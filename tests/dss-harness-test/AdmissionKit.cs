@@ -154,7 +154,7 @@ internal static class AdmissionKit
 {
     /// <summary>
     /// An admission over the slots kept at <paramref name="record"/>, on <paramref name="fileSystem"/> or the real one;
-    /// see <see cref="Admission(MachineDispatchQueue, IMemoryGauge, ManualClock, TimeSpan?, Action?)"/>.
+    /// see <see cref="Admission(MachineDispatchQueue, IMemoryGauge, ManualClock, TimeSpan?, Action?, string?)"/>.
     /// </summary>
     public static LegAdmission Admission(
         HarnessFactory harness,
@@ -163,15 +163,23 @@ internal static class AdmissionKit
         ManualClock clock,
         TimeSpan? settle = null,
         Action? onWait = null,
-        IFileSystem? fileSystem = null)
-        => Admission(Slots(harness, record, fileSystem), gauge, clock, settle, onWait);
+        IFileSystem? fileSystem = null,
+        string? under = null)
+        => Admission(Slots(harness, record, fileSystem), gauge, clock, settle, onWait, under);
 
     /// <summary>
     /// An admission over <paramref name="slots"/>, whose every wait moves <paramref name="clock"/> by what it waits and
     /// then does <paramref name="onWait"/>, and whose every settle lasts <paramref name="settle"/>, or its least where
     /// none is given. A wait that runs past any a machine allows, or turns without end, fails the test rather than hang it.
+    /// Its process runs under the process slot kept in the record <paramref name="under"/> names, or under none.
     /// </summary>
-    public static LegAdmission Admission(MachineDispatchQueue slots, IMemoryGauge gauge, ManualClock clock, TimeSpan? settle = null, Action? onWait = null)
+    public static LegAdmission Admission(
+        MachineDispatchQueue slots,
+        IMemoryGauge gauge,
+        ManualClock clock,
+        TimeSpan? settle = null,
+        Action? onWait = null,
+        string? under = null)
     {
         var turns = 0;
 
@@ -192,7 +200,8 @@ internal static class AdmissionKit
                 onWait?.Invoke();
                 return Task.CompletedTask;
             },
-            (least, _) => settle ?? least);
+            (least, _) => settle ?? least,
+            name => name == LegAdmission.ProcessSlotVariable ? under : null);
     }
 
     /// <summary>Longer than any machine lets a leg wait: a test's wait past it would never have ended.</summary>
@@ -204,6 +213,13 @@ internal static class AdmissionKit
     /// <summary>The slots kept at <paramref name="record"/>, on <paramref name="fileSystem"/> or the real one.</summary>
     public static MachineDispatchQueue Slots(HarnessFactory harness, string record, IFileSystem? fileSystem = null)
         => new(fileSystem ?? harness.FileSystem, harness.Output, harness.Identity, record);
+
+    /// <summary>
+    /// What takes a process slot for a program this tool starts outside any leg's work - a typed up or down's line - over the
+    /// slots kept at <paramref name="record"/>, by the built-in values, its every wait passing at once; charged to no repository.
+    /// </summary>
+    public static CommandSlots ForCommands(HarnessFactory harness, string record)
+        => new(Admission(harness, record, new ScriptedGauge(10), new ManualClock()), (_, _) => Task.FromResult((Rule(), (string?)null)), harness.FileSystem);
 
     /// <summary>A rule with the numbers a test gives, the rest the built-in values a section left out takes.</summary>
     public static AdmissionRule Rule(

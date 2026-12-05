@@ -7,7 +7,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 
 /// <summary>
 /// The <c>validate-plan</c> step: the work items its <c>items</c> yields, checked by <see cref="PlanValidator"/>; its
-/// answer is an output - <c>ok</c>, each problem as a line, and the items it checked - never a failure. The pieces of a
+/// answer is an output - <c>ok</c>, each problem as a line, the items it checked, and the test units they name that are
+/// there before any is built (<see cref="PlanValidator.ExistingTests"/>) - never a failure. The pieces of a
 /// plan update its <c>scope</c> yields are checked with them, and with the items of the round they join, the main tree as
 /// it now is asked of every item still to be built and of none an opened round holds that nothing is to build again,
 /// whose names the engine hands the check (<c>opened</c>), nor any a removed piece takes back
@@ -56,6 +57,7 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
                     ["ok"] = found.Problems.Count == 0,
                     ["problems"] = new JsonArray([.. found.Problems.Select(problem => (JsonNode)problem)]),
                     ["items"] = found.Items!.DeepClone(),
+                    ["existingTests"] = new JsonArray([.. PlanValidator.ExistingTests(found.Items).Select(unit => (JsonNode)unit)]),
                 });
     }
 
@@ -101,9 +103,9 @@ public sealed class PlanCheckRunner(IHarnessContextLoader contextLoader, IHostPl
         var problems = new List<string>();
         var checkedItems = items;
 
-        // The names every instance of the work-item group carries, over every round: the run knows a work item by its name
-        // alone - its tests, its updates and its account are kept under it - so no round opens with one of them, and no
-        // added piece takes one.
+        // The names every instance of the work-item group carries, over every round: an update finds a work item by its
+        // name, and its tests and its updates are kept under it, so no round opens with one of them, and no added piece takes
+        // one.
         var carried = Names(read, "carried");
 
         // The names of the work items opened rounds hold that nothing owed is to build again: each was checked as its round

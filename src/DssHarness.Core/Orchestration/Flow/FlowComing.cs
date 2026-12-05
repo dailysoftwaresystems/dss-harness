@@ -157,10 +157,11 @@ internal sealed class FlowComing
 
     /// <summary>
     /// Whether the schedule draws <paramref name="member"/> of the scope at <paramref name="scope"/>: never a handler, which
-    /// its source's ending raises, nor a step a pre-existing issue raises, nor the step that plans a plan update.
+    /// its source's ending raises, nor a step a pre-existing issue raises, nor a take-in a step sent back raises
+    /// (<see cref="WorkflowStep.IsRaised"/>), nor the step that plans a plan update.
     /// </summary>
     private bool Drawn(string? scope, WorkflowStep member)
-        => member.On is null && member.Raised is null && !string.Equals(_definition.Amend?.Step, PathIn(scope, member), StringComparison.Ordinal);
+        => !member.IsRaised && !string.Equals(_definition.Amend?.Step, PathIn(scope, member), StringComparison.Ordinal);
 
     /// <summary>Whether the recovery can take a failure of the step at <paramref name="path"/>: the workflow declares one, and the policy that decides for the step is <c>recover</c>.</summary>
     private bool Recoverable(string path)

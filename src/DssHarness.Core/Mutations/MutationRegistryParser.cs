@@ -14,14 +14,17 @@ namespace DssHarness.Core.Mutations;
 /// <list type="bullet">
 /// <item><c>A | arm | site | before | after | red kind | target | runner | cases | diag | why</c> - an arm;</item>
 /// <item><c>C | arm | case | why</c> - a case its mutation must redden;</item>
-/// <item><c>G | arm | case | why</c> - a neighbour that must run and stay green;</item>
+/// <item><c>G | arm | case | why</c> - a neighbour that must run, not be skipped, and stay green;</item>
 /// <item><c>B | arm | control before | control after | why</c> - a BUILD-RED arm's paired positive control;</item>
 /// <item><c>M | arm | site | before | after | why</c> - another site, mutated together with the arm's own: another file,
 /// or a further text of a file the arm already mutates;</item>
 /// <item><c>S | arm | legs | why</c> - the legs the arm runs on, in the <c>--legs</c> syntax.</item>
 /// </list>
 /// before, after, diag and a control's texts name files holding the text, relative to the repository root, so a
-/// mutation can span lines and hold any byte a field could not.
+/// mutation can span lines and hold any byte a field could not. An arm <c>prove-affected-tests</c> alone reads gives
+/// <c>-</c> for its target, runner, cases and diag (<see cref="LeftOut"/>), all four, and is TEST-RED: the proof builds
+/// its legs as each builds and runs their tests whole, so it reads none of them, and its C and G rows name tests, never a
+/// count. <c>check-mutations</c> refuses such an arm.
 /// </para>
 /// <para>
 /// Strict, and every problem is collected and returned together, each with its line: a registry is a declaration of
@@ -39,6 +42,13 @@ public static class MutationRegistryParser
 
     /// <summary>What a BUILD-RED arm's runner says: nothing runs.</summary>
     public const string NoRunner = "-";
+
+    /// <summary>
+    /// What an arm <c>prove-affected-tests</c> alone reads gives for its target, its runner, its cases and its diag, each
+    /// left out: the proof builds the arm's legs as each builds and runs their tests whole, so none of the four is read,
+    /// and nothing of them is kept to go stale (<see cref="MutationArm.OnlyProved"/>).
+    /// </summary>
+    public const string LeftOut = "-";
 
     /// <summary>How the registry spells <see cref="RedKind.TestRed"/>.</summary>
     public const string TestRed = "TEST-RED";
@@ -338,7 +348,7 @@ public static class MutationRegistryParser
 
             Cite(fields[3], fields[4]);
 
-            if (fields[9] != PairedControlToken)
+            if (fields[9] is not (PairedControlToken or LeftOut))
             {
                 Cite(fields[9]);
             }
@@ -376,12 +386,43 @@ public static class MutationRegistryParser
                     + "inferred from what happened, which would make a build-red arm and a broken harness one thing");
             }
 
+            var runner = fields[7];
+
+            // An arm prove-affected-tests alone reads leaves out all four of what a sweep builds, runs and judges it by - a
+            // BUILD-RED arm's runner is '-' as well, so the other three say it - and one a sweep reads leaves out none.
+            var leftOut = new[] { fields[6], fields[8], fields[9] }.Count(field => field == LeftOut);
+            var onlyProved = leftOut == 3 && runner == LeftOut;
+
+            if (leftOut > 0 && !onlyProved)
+            {
+                Problems.Add(
+                    $"line {line}: arm '{id}' leaves out some of its target, runner, cases and diag: an arm prove-affected-tests "
+                    + $"alone reads gives '{LeftOut}' for all four, and one check-mutations sweeps for none of target, cases and diag");
+            }
+
+            if (onlyProved)
+            {
+                if (kind == RedKind.BuildRed)
+                {
+                    Problems.Add(
+                        $"line {line}: arm '{id}' is {BuildRed} and leaves out its target, runner, cases and diag: prove-affected-tests "
+                        + $"judges the tests an arm reddens, so an arm it alone reads is {TestRed}");
+                }
+
+                var proved = new ArmDraft(id, line, new SiteDraft(new MutationSite(fields[2], fields[3], fields[4], line)), kind, LeftOut, LeftOut, 0, LeftOut, fields[10])
+                {
+                    OnlyProved = true,
+                };
+
+                _byId.Add(id, proved);
+                Arms.Add(proved);
+                return;
+            }
+
             if (!TargetCharacters().IsMatch(fields[6]))
             {
                 Problems.Add($"line {line}: target '{fields[6]}' holds a character a CMake target cannot, outside [A-Za-z0-9_.+-]");
             }
-
-            var runner = fields[7];
 
             if (runner != NoRunner && !TargetCharacters().IsMatch(runner))
             {
@@ -655,6 +696,9 @@ public static class MutationRegistryParser
 
         public ArmScope? Scope { get; set; }
 
+        /// <summary>Whether its A row leaves out what a sweep reads, for prove-affected-tests alone reads it.</summary>
+        public bool OnlyProved { get; init; }
+
         public MutationArm Build() => new()
         {
             Id = Id,
@@ -665,6 +709,7 @@ public static class MutationRegistryParser
             Runner = runner,
             Cases = cases,
             Diagnostic = diagnostic,
+            OnlyProved = OnlyProved,
             Why = why,
             Reds = [.. Reds],
             Greens = [.. Greens],

@@ -43,7 +43,10 @@ namespace DssHarness.Core.Agents;
 /// policy's own refusal (<see cref="AgentPolicy.RefusedWhileElevated"/>), for every rule of that policy assumes a user's
 /// powers. So is where a step whose policy resolves the agent's paths from another directory than the one it starts in -
 /// or from one that cannot be compared with it, blank or holding a character no path does - is recorded
-/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about.
+/// <see cref="AgentNotStartedBecause.ConfigurationWrong"/>: that policy would decide for places it is not asked about. And
+/// so is one whose ground holds a place the user keeps credentials in that no reader can tell - a variable naming it on a
+/// device that is no drive and no share (<see cref="Isolation.HiddenPlace.Unplaced"/>) - in those words, naming the
+/// variable: no action could be kept from it.
 /// </para>
 /// <para>
 /// A result is what <c>result.json</c> says and what the engine reads: one a client answers that does not hold together
@@ -125,6 +128,9 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         _fileSystem.DeleteFile(Path.Combine(directory, OrchestratorLayout.StepNotesFileName));
         var stream = StoredStream.Open(_fileSystem, directory, mask);
 
+        // The launch's isolation is said, and taken, by the attempt that starts a process of the agent's alone.
+        var isolated = new IsolationToSay(step.Isolation);
+
         try
         {
             var pump = new AgentEventPump(stream, _clock, cancellationToken);
@@ -138,24 +144,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
                 await pump.PostOwnAsync(new RunStarted(step.Attempt)).ConfigureAwait(false);
 
-                // A launch that runs on the words policy alone, or inside a mechanism that leaves something reached, says so at
-                // its start, every time, in its own stream.
-                if (step.Isolation?.Notice is { } unisolated)
-                {
-                    await pump.PostOwnAsync(new Notice(unisolated)).ConfigureAwait(false);
-                }
+                (var worked, thrown) = await WorkAsync(step, directory, mask, pump, isolated, cancellationToken).ConfigureAwait(false);
 
-                // A launch over a linked worktree an earlier version of this tool made says so at its start, every time:
-                // inside the isolation git add and git fetch fail there, and the remedy names the verbs that replace it.
-                foreach (var legacy in step.Isolation?.LegacyWorktrees ?? [])
-                {
-                    await pump.PostOwnAsync(new Notice(legacy)).ConfigureAwait(false);
-                }
-
-                (var worked, thrown) = await WorkAsync(step, directory, mask, pump, cancellationToken).ConfigureAwait(false);
-
-                // What the agent's commands left in the trees' git directories that no git may go on over fails the run - looked
-                // at however the run ended, a stop among the ways, within the look's own bound.
+                // What the launch left in the trees' git directories that no git may go on over fails the run - looked at
+                // however the run ended, a stop among the ways, within the look's own bound.
                 if (step.Isolation is { } isolation && await isolation.AfterwardAsync(CancellationToken.None).ConfigureAwait(false) is { } made)
                 {
                     worked = worked.FailedFor(made);
@@ -207,9 +199,10 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         }
 
         // The record is whole, closed, and the run has ended: the result is written after the stream that says how it
-        // went, so the two cannot disagree - with the isolation the launch ran under, as the engine decided it. Then the
-        // client's own failure is raised, and else what a listener or a callback on the run's stop raised.
-        result = result with { Isolation = step.Isolation?.Record };
+        // went, so the two cannot disagree - with the isolation a process of the agent's ran under, where an attempt started
+        // one, and else that none was needed. Then the client's own failure is raised, and else what a listener or a
+        // callback on the run's stop raised.
+        result = result with { Isolation = step.Isolation?.RecordFor(isolated.Started) };
         Ended(directory, result);
 
         if (thrown is not null)
@@ -293,12 +286,14 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
+    /// <param name="isolated">The launch's isolation, said and taken by the attempt that starts a process of the agent's.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<(AgentRunResult Result, Exception? Thrown)> WorkAsync(
         AgentStepRequest step,
         string directory,
         ILineMask mask,
         AgentEventPump pump,
+        IsolationToSay isolated,
         CancellationToken cancellationToken)
     {
         if (_platform.IsPrivilegedProcess)
@@ -326,6 +321,17 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                 null);
         }
 
+        if (step.Ground is { } placed && Isolation.UserCredentials.UnplacedOf(placed.CredentialPlaces) is { } unplaced)
+        {
+            // Never begun: a place the user keeps credentials in that no reader can tell could be hidden from no action.
+            return (new AgentRunResult(
+                AgentRunStatus.NotStarted,
+                AgentNotStartedBecause.ConfigurationWrong,
+                Model: step.Model,
+                Error: $"The step's agent was not started: {unplaced}: {Isolation.UserCredentials.UnplacedRemedy}."),
+                null);
+        }
+
         if (step.Output is { } output && output.SchemaProblems() is [_, ..] unreadable)
         {
             // Never begun: an answer held to a schema the harness cannot read could never be checked, so no model is
@@ -342,7 +348,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         // and counts it once, the event and the count one fact: a run that ends before any launch began it - one never
         // started, by the runner, its client or the provider, or held at the gate - compacted nothing.
         var compaction = new CompactionToSay(step.Compaction);
-        var (worked, thrown) = await ClientsAsync(step, directory, mask, pump, compaction, cancellationToken).ConfigureAwait(false);
+        var (worked, thrown) = await ClientsAsync(step, directory, mask, pump, new LaunchStart(compaction, isolated), cancellationToken).ConfigureAwait(false);
 
         return (compaction.Said ? worked with { Compactions = worked.Compactions + 1 } : worked, thrown);
     }
@@ -411,6 +417,65 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         }
     }
 
+    /// <summary>What a launch says as it begins (<see cref="InLaneAsync"/>): the step's compaction and the launch's isolation.</summary>
+    /// <param name="Compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="Isolation">The launch's isolation, said and taken by the attempt that starts a process of the agent's.</param>
+    private sealed record LaunchStart(CompactionToSay Compaction, IsolationToSay Isolation);
+
+    /// <summary>
+    /// The launch's isolation as its attempts take it (<see cref="Isolation.LaunchIsolation.StartsAProcess"/>): an attempt on the
+    /// client that starts a process of the agent's - Claude Code's - says, as it is handed its run and the first time, the
+    /// notice of a launch with no isolation of the operating system's or under a mechanism that leaves something reached,
+    /// and each linked worktree's; an attempt served from the tool's own process - an API client's - says none, and runs
+    /// under none. The run's record then names the mechanism only where a process ran under it
+    /// (<see cref="Isolation.LaunchIsolation.RecordFor"/>).
+    /// </summary>
+    /// <param name="isolation">The launch's isolation; null where it has none, and nothing is said.</param>
+    private sealed class IsolationToSay(Isolation.LaunchIsolation? isolation)
+    {
+        private bool _said;
+
+        /// <summary>Whether an attempt of the run started a process of the agent's, which ran under the launch's isolation.</summary>
+        public bool Started { get; private set; }
+
+        /// <summary>
+        /// An attempt on <paramref name="client"/> is about to be handed its run: whether it starts a process of the agent's,
+        /// the launch's notices said to <paramref name="events"/> the first time one does.
+        /// </summary>
+        /// <param name="client">The attempt's client.</param>
+        /// <param name="events">Where the attempt's events go.</param>
+        public async ValueTask<bool> StartingAsync(IAgentClient client, IAgentEventSink events)
+        {
+            if (!Isolation.LaunchIsolation.StartsAProcess(client.Name))
+            {
+                return false;
+            }
+
+            if (!_said)
+            {
+                _said = true;
+
+                if (isolation?.Notice is { } unisolated)
+                {
+                    await events.EmitAsync(new Notice(unisolated)).ConfigureAwait(false);
+                }
+
+                // Inside the isolation git add and git fetch fail in a linked worktree an earlier version of this tool made,
+                // and the remedy names the verbs that replace it.
+                foreach (var legacy in isolation?.LegacyWorktrees ?? [])
+                {
+                    await events.EmitAsync(new Notice(legacy)).ConfigureAwait(false);
+                }
+            }
+
+            return true;
+        }
+
+        /// <summary>An attempt ended: <paramref name="started"/>, whether a process of the agent's ran.</summary>
+        /// <param name="started">Whether the attempt started one.</param>
+        public void Ran(bool started) => Started |= started;
+    }
+
     /// <summary>
     /// Has the step's clients work it: its whole order walked where it has one, else the one client it names. A client
     /// that threw has ended too, as <see cref="WorkAsync"/> says.
@@ -419,21 +484,21 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<(AgentRunResult Result, Exception? Thrown)> ClientsAsync(
         AgentStepRequest step,
         string directory,
         ILineMask mask,
         AgentEventPump pump,
-        CompactionToSay compaction,
+        LaunchStart start,
         CancellationToken cancellationToken)
     {
         if (step.Order is { Count: > 0 } order)
         {
             // The step's whole order is the engine's to walk: a decline, a limit and a refused key move it from entry
             // to entry, across clients as within one, until an ending stands.
-            return await OrderedAsync(order, step, directory, mask, pump, compaction, cancellationToken).ConfigureAwait(false);
+            return await OrderedAsync(order, step, directory, mask, pump, start, cancellationToken).ConfigureAwait(false);
         }
 
         if (Client(step) is not { } client)
@@ -460,7 +525,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         {
             var resolved = Resolved(step, directory, mask, messages);
             WroteUserMd(step, resolved, NewConversation(client, resolved));
-            var result = await InLaneAsync(client, resolved, pump, pump, compaction).ConfigureAwait(false);
+            var result = await InLaneAsync(client, resolved, pump, pump, start).ConfigureAwait(false);
 
             return (Holding(client, result, step, mask), null);
         }
@@ -495,7 +560,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// <param name="directory">The step's own directory.</param>
     /// <param name="mask">What masks the secrets the run's text may carry.</param>
     /// <param name="pump">The run's pump, the sink the client is handed.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
     /// <param name="cancellationToken">The hard stop.</param>
     private async Task<(AgentRunResult Result, Exception? Thrown)> OrderedAsync(
         IReadOnlyList<AgentRunEntry> order,
@@ -503,7 +568,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         string directory,
         ILineMask mask,
         AgentEventPump pump,
-        CompactionToSay compaction,
+        LaunchStart start,
         CancellationToken cancellationToken)
     {
         var totals = new WalkTotals();
@@ -600,7 +665,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
                             launchSession);
 
                         WroteUserMd(step, resolved, NewConversation(client, resolved));
-                        var answered = await InLaneAsync(client, resolved, watching, pump, compaction).ConfigureAwait(false);
+                        var answered = await InLaneAsync(client, resolved, watching, pump, start).ConfigureAwait(false);
 
                         // An answer that does not hold together is no ending the engine could read, and no ending to
                         // move on from either.
@@ -974,14 +1039,16 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     /// waits and ended by the run's pause, which leaves a run that never began with no handoff to give, and by what ends
     /// a run before its launch begins (<see cref="Unbegun"/>), which begins none; the answer's
     /// tokens are charged once they are had, and an account limit the run met holds the lane until it lifts. The step's
-    /// compaction is said as the launch begins the conversation (<see cref="CompactionToSay"/>), never before.
+    /// compaction is said as the launch begins the conversation (<see cref="CompactionToSay"/>), never before; the launch's
+    /// isolation as the client that starts a process of the agent's is handed the run (<see cref="IsolationToSay"/>), past
+    /// every wait, and by no other.
     /// </summary>
     /// <param name="client">The client.</param>
     /// <param name="run">The run, resolved.</param>
     /// <param name="events">Where the run's events go.</param>
     /// <param name="pump">The run's pump, whose stop the run is held to.</param>
-    /// <param name="compaction">The step's compaction, said as the first launch given it begins.</param>
-    private async Task<AgentRunResult> InLaneAsync(IAgentClient client, AgentRun run, IAgentEventSink events, AgentEventPump pump, CompactionToSay compaction)
+    /// <param name="start">What a launch says as it begins: the step's compaction and the launch's isolation.</param>
+    private async Task<AgentRunResult> InLaneAsync(IAgentClient client, AgentRun run, IAgentEventSink events, AgentEventPump pump, LaunchStart start)
     {
         // A run the person ended before its client was given it - a chat left, a one shot's turn interrupted - begins no
         // launch, here or after the gate's wait.
@@ -1079,8 +1146,26 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         async Task<AgentRunResult> LaunchedAsync(AgentRun given)
         {
             given = given.Chat && given.Interrupt is { Asked.IsCompleted: true } ? given with { Interrupt = null } : given;
-            var launch = compaction.Launching(given, events);
-            var ended = await client.RunAsync(given, launch, pump.Stopping).ConfigureAwait(false);
+            var starts = await start.Isolation.StartingAsync(client, events).ConfigureAwait(false);
+
+            // Only an attempt that starts a process of the agent's is handed the isolation it runs under.
+            given = starts ? given : given with { Isolation = null };
+            var launch = start.Compaction.Launching(given, events);
+            AgentRunResult ended;
+
+            try
+            {
+                ended = await client.RunAsync(given, launch, pump.Stopping).ConfigureAwait(false);
+            }
+            catch
+            {
+                // A process the client started ran under the launch's isolation however the attempt ended, a throw among the
+                // ways; one it never started ran under none.
+                start.Isolation.Ran(starts);
+                throw;
+            }
+
+            start.Isolation.Ran(starts && ended.Status != AgentRunStatus.NotStarted);
             await launch.EndedAsync(ended).ConfigureAwait(false);
 
             return ended;
@@ -1308,8 +1393,9 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
     /// <summary>
     /// Why a policy resolving the agent's paths from <paramref name="resolvedFrom"/> is not the agent's, which starts in
-    /// <paramref name="startsIn"/>: the two are other directories, or one is no directory the two could be compared by
-    /// (blank, or holding a character no path does); null where they are the same.
+    /// <paramref name="startsIn"/>: the two are other directories - compared as the file system where the agent starts
+    /// compares names, exactly where it cannot say (<see cref="PathCase.Permitting"/>) - or one is no directory the two could be
+    /// compared by (blank, or holding a character no path does); null where they are the same.
     /// </summary>
     /// <param name="resolvedFrom">The directory the step's policy resolves the agent's paths from.</param>
     /// <param name="startsIn">The directory the agent starts in.</param>
@@ -1317,7 +1403,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
     {
         try
         {
-            return PathContainment.AreSame(resolvedFrom, startsIn, _platform.PathComparison)
+            return PathContainment.AreSame(resolvedFrom, startsIn, PathCase.Permitting(_fileSystem, startsIn))
                 ? null
                 : $"The step's policy resolves the agent's paths from '{resolvedFrom}', but the agent starts in '{startsIn}'.";
         }
@@ -1418,17 +1504,17 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
         {
             Ground = step.Ground,
             Graph = step.Graph,
-            Measure = step.Measure,
+            Legs = step.Legs,
             Codebase = step.Codebase,
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = step.Credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
             SessionId = step.SessionId,
             Withheld = step.Withheld,
-            Commands = step.Commands,
+            Child = step.Child,
             WebSearch = step.WebSearch,
             SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentSessionsDirectory(step.Agent),
             Entries = step.Entries,
@@ -1482,18 +1568,18 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
             step.Compaction is { BeforeItsTask: false } whole ? whole.Record : null)
         {
             Ground = step.Ground,
-            Isolation = step.Isolation?.Processes,
+            Isolation = step.Isolation?.ForClaudeCode,
             Credential = credential,
             Program = step.Program,
             ProgramVersion = step.ProgramVersion,
             SessionId = session,
             Withheld = step.Withheld,
             Graph = step.Graph,
-            Measure = step.Measure,
+            Legs = step.Legs,
             Codebase = step.Codebase,
             Map = step.Map,
             CodebaseChanges = step.CodebaseChanges,
-            Commands = step.Commands,
+            Child = step.Child,
             WebSearch = step.WebSearch,
             SessionsDirectory = step.SessionsDirectory ?? Layout(step).AgentSessionsDirectory(step.Agent),
             Entries = entry.Entries,

@@ -15,7 +15,7 @@ public sealed record IsolatedWrite(string Path, bool Directory, bool Writable);
 /// What the operating system lets a contained child do beyond reading the machine, which it reads whole and writes
 /// nowhere: every place in <see cref="Hidden"/> neither read nor written, the writes <see cref="Writes"/> decides - each
 /// place's rule standing over the rule of any place above it, so a place written by nobody inside a writable root stays
-/// so - the launch's own <see cref="Temp"/> written, and every directory of <see cref="Anchors"/> neither renamed nor
+/// so - the child's own <see cref="Temp"/> written, and every directory of <see cref="Anchors"/> neither renamed nor
 /// removed. The network is the user's.
 /// </summary>
 /// <param name="Hidden">The places neither read nor written - each seen empty, or refused, as the mechanism hides it.</param>
@@ -27,19 +27,19 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
 
     /// <summary>
     /// The places the child reads as they stand wherever the mechanism gives it a place of its own in their stead - on
-    /// Linux the system's temporary directory, which the child sees as its launch's own: the trees and roots the agent
+    /// Linux the system's temporary directory, which the child sees as its own: the trees and roots the agent
     /// works over, which may stand under it.
     /// </summary>
     public IReadOnlyList<string> Reads { get; init; } = [];
 
     /// <summary>
     /// The places - directories or files - read again inside a hidden place, each beneath one: what a program reads there by
-    /// itself, Claude Code's shell snapshots and ssh's <c>known_hosts</c> and <c>config</c> among them.
+    /// itself, ssh's <c>known_hosts</c> and <c>config</c> among them.
     /// </summary>
     public IReadOnlyList<string> Reopened { get; init; } = [];
 
     /// <summary>
-    /// The launch's own temporary directory, written and handed the child as <c>TMPDIR</c> - on Linux also the system's
+    /// The child's own temporary directory, written and handed it as <c>TMPDIR</c> - on Linux also the system's
     /// temporary directory inside, so nothing another process keeps there is reached; null where it has none.
     /// </summary>
     public string? Temp { get; init; }
@@ -48,15 +48,8 @@ public sealed record IsolationProfile(IReadOnlyList<IsolatedPath> Hidden, IReadO
     public IReadOnlyList<KeyValuePair<string, string>> Environment { get; init; } = [];
 
     /// <summary>
-    /// Whether the child is a program's outer layer, which holds the program alone: nothing is started inside it, for the
-    /// program it holds runs no command of the agent's, and each command runs in a layer of its own started outside it -
-    /// so it allows no further namespace as every layer does. False for every other child.
-    /// </summary>
-    public bool Outer { get; init; }
-
-    /// <summary>
     /// The Unix sockets outside the child reaches, each alone wherever it stands - inside a hidden place or the system's
-    /// temporary directory among them: a push's SSH agent's. None for an agent's own commands.
+    /// temporary directory among them: a push's SSH agent's. None for an agent's launch.
     /// </summary>
     public IReadOnlyList<string> Sockets { get; init; } = [];
 
@@ -197,25 +190,11 @@ public interface IIsolationMechanism
     bool HoldsAnAbsentFile { get; }
 
     /// <summary>
-    /// Whether the mechanism gives the child a temporary directory of its own, removed with it - so a profile names none
-    /// (<see cref="IsolationProfile.Temp"/>) and sets no variable for one.
+    /// Whether the mechanism gives the child a temporary directory of its own, removed with it - so an execution's profile
+    /// names none (<see cref="IsolationProfile.Temp"/>) and sets no variable for one. A Claude Code launch's names its own
+    /// all the same, in the run's temp, for Claude Code to keep what it leaves there with the run.
     /// </summary>
     bool OwnTemp { get; }
-
-    /// <summary>
-    /// Whether a program's shell commands are handed to the mechanism one by one, as this tool starts them itself
-    /// (bubblewrap, macOS's sandbox), rather than the whole program running inside one placement of it (MXC's
-    /// container) - so a launch of Claude Code, whose every command the tool runtime starts, runs in an outer layer
-    /// where it does, and whole inside where it does not.
-    /// </summary>
-    bool TakesHandedCommands { get; }
-
-    /// <summary>
-    /// Why a program inside the mechanism cannot be held inside it as an outer layer of its own, tighter over it - macOS's
-    /// sandbox starts none inside another - so a program that runs in an outer layer where the mechanism holds one (a
-    /// Claude Code launch) runs outside every layer instead, with the user's rights; null where it can.
-    /// </summary>
-    string? Unnested { get; }
 
     /// <summary>
     /// The command line that runs <paramref name="program"/> with <paramref name="arguments"/> inside

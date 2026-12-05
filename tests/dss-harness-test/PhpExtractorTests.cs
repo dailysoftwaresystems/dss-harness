@@ -1,6 +1,7 @@
 using System.Globalization;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Codebase.Lexing;
 
 namespace DssHarness.Tests;
 
@@ -192,6 +193,51 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         });
 
         test('the path', fn () => app_path('x'));
+        """;
+
+    internal const string PestFile = """
+        <?php
+
+        uses(Tests\TestCase::class)->in('Feature');
+
+        dataset('names', ['a', 'b']);
+
+        expect()->extend('toBeUpper', fn () => app_path($this->value));
+        """;
+
+    internal const string PriceTest = """
+        <?php
+        namespace Tests\Unit;
+
+        #[Group('prices')]
+        abstract class PriceCase extends \PHPUnit\Framework\TestCase
+        {
+            protected function setUp(): void
+            {
+                $this->files = scandir(__DIR__ . '/../../src/Models');
+            }
+
+            public static function prices(): array
+            {
+                return require dirname(__DIR__) . "/data/{$kind}.php";
+            }
+
+            /**
+             * @testdox Reads each price.
+             * @dataProvider prices
+             */
+            public function testEach(int $price): void
+            {
+            }
+        }
+
+        final class EuroPriceTest extends PriceCase
+        {
+            public function testRounds(): void
+            {
+                $this->testEach(1);
+            }
+        }
         """;
 
     internal const string View = """
@@ -441,6 +487,32 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 new("php:tests/Feature/StrTest.php.'the path'", "php:app_path", CodeEdgeKinds.Tests, 11, CodeConfidences.Exact),
             ],
         },
+        new("tests/Pest.php", PestFile)
+        {
+            Nodes = [new("php:tests/Pest.php.(script)", CodeNodeKinds.Member, (1, 7)), new("php:tests/Pest.php.names", CodeNodeKinds.Member, (5, 5))],
+            Edges =
+            [
+                // What Pest loads before its tests is given to each of them.
+                new("php:tests/Pest.php.(script)", "php:app_path", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact),
+                new("php:tests/Feature/StrTest.php.'the path'", "php:tests/Pest.php.(script)", CodeEdgeKinds.References, 11, CodeConfidences.Exact),
+            ],
+        },
+        new("tests/Unit/PriceTest.php", PriceTest)
+        {
+            Nodes =
+            [
+                new("php:Tests.Unit.PriceCase", CodeNodeKinds.Type, (4, 24)),
+                new("php:Tests.Unit.PriceCase.testEach", CodeNodeKinds.Member, (21, 23)),
+                new("php:Tests.Unit.EuroPriceTest.testRounds", CodeNodeKinds.Member, (28, 31)),
+            ],
+            Edges =
+            [
+                // A data provider an annotation names, a folder the code lists and the files an inclusion it computes may be of.
+                new("php:Tests.Unit.PriceCase.testEach", "php:Tests.Unit.PriceCase.prices", CodeEdgeKinds.Calls, 19, CodeConfidences.Exact),
+                new("php:Tests.Unit.EuroPriceTest.testRounds", "php:Tests.Unit.PriceCase.testEach", CodeEdgeKinds.Tests, 30, CodeConfidences.Exact),
+                new("php:Tests.Unit.PriceCase.setUp", "files:src/Models/**", CodeEdgeKinds.Reads, 9, CodeConfidences.Exact),
+            ],
+        },
         new("resources/views/home.phtml", View)
         {
             Nodes = [new("php:resources/views/home.phtml.(script)", CodeNodeKinds.Member, (1, 6))],
@@ -578,6 +650,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
         Assert.Equal(["final"], Node(extract, "php:Shop.Cart").Modifiers);
         Assert.Equal(["readonly"], Node(extract, "php:Shop.Point").Modifiers);
         Assert.Equal(["final", "public", "static"], Node(extract, "php:Shop.Cart.make").Modifiers);
+        Assert.Equal(["public", "const"], Node(extract, "php:Shop.Cart.MAX").Modifiers);
         Assert.Equal(["protected", "static"], Node(extract, "php:Shop.Cart.$items").Modifiers);
         Assert.Equal(["private", "readonly"], Node(extract, "php:Shop.Cart.$store").Modifiers);
         Assert.Equal("Shop.Store", Node(extract, "php:Shop.Cart.$store").ValueType);
@@ -813,8 +886,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>
     /// <c>require</c>, <c>include</c> and their <c>_once</c> forms of a path the code writes - a text, or one joined to
-    /// <c>__DIR__</c> or to <c>dirname(__DIR__)</c> - import it once, by its path from the file's directory; a URL or an
-    /// absolute path is no file of the tree; one interpolated is dynamic.
+    /// <c>__DIR__</c> or to <c>dirname(__DIR__)</c> - import it once, by its path from the file's directory, a text's end
+    /// of a path standing in for it; a URL or an absolute path is no file of the tree; one interpolated is dynamic.
     /// </summary>
     [Fact]
     public void AnInclusion_OfAPathTheCodeWrites_IsAnImportOfIt()
@@ -833,9 +906,12 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             """);
 
         Assert.Equal(
-            [("lib/a.php", 2), ("b.php", 3), ("../c.php", 4), ("../../d.php", 5), ("f.php", 10)],
-            extract.Imports.Select(import => (import.Target, import.Line)));
-        Assert.All(extract.Imports, import => Assert.Equal(CodeImportForms.Relative, import.Form));
+            [
+                ("lib/a.php", 2, CodeImportForms.Relative, false), ("lib/a.php", 2, CodeImportForms.Ending, true), ("b.php", 3, CodeImportForms.Relative, false),
+                ("../c.php", 4, CodeImportForms.Relative, false), ("../../d.php", 5, CodeImportForms.Relative, false),
+                ("f.php", 10, CodeImportForms.Relative, false), ("f.php", 10, CodeImportForms.Ending, true),
+            ],
+            extract.Imports.Select(import => (import.Target, import.Line, import.Form, import.Fallback)));
         Assert.Equal([9], extract.Dynamic.Select(dynamic => dynamic.Line));
 
         var linked = Link(("src/boot/start.php", "<?php\nrequire __DIR__ . '/../lib/x.php';\n"), ("src/lib/x.php", "<?php\nfunction x() {}\n"));
@@ -844,9 +920,102 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     }
 
     /// <summary>
-    /// A class that extends a TestCase, or is named for a test and extends a class, is a test class: its public methods
-    /// named test..., and any method marked <c>#[Test]</c> or <c>@test</c>, are tests; a <c>#[\Override]</c> method
-    /// overrides its base's.
+    /// An inclusion of a path that names nothing - a blank text, alone or joined to a directory - is an import of none, and
+    /// its file's extract is a sound one.
+    /// </summary>
+    [Theory]
+    [InlineData("include ' ';")]
+    [InlineData("include(' ');")]
+    [InlineData("require \"\\t\";")]
+    [InlineData("require __DIR__ . ' ';")]
+    [InlineData("require __DIR__ . '/ ';")]
+    [InlineData("require dirname(__DIR__) . ' ';")]
+    public void AnInclusion_OfABlankPath_IsNoImport(string code)
+    {
+        var text = $"<?php\n{code}\n";
+        var extract = Read("src/i.php", text);
+
+        Assert.Empty(extract.Imports);
+        Assert.Empty(extract.Dynamic);
+        Assert.Null(extract.Problem("php", CodeFileText.Lines(text).Count));
+    }
+
+    /// <summary>
+    /// The path an inclusion names is whole text of one kind of line ending, whatever its file's are, and so is the name a
+    /// <c>define</c> gives: a character its escape cuts from its pair is the replacement character in both.
+    /// </summary>
+    [Theory]
+    [InlineData("\n")]
+    [InlineData("\r\n")]
+    [InlineData("\r")]
+    public void AnInclusionsPath_AndADefinesName_AreWholeText_WhateverTheFilesLineEndings(string ending)
+    {
+        const char Replacement = (char)0xFFFD;
+        var text = $"<?php{ending}include __DIR__ . '/a{ending}b.php';{ending}include __DIR__ . \"/c\\u{{D83D}}.php\";{ending}define(\"D\\u{{D83D}}\", 1);{ending}";
+        var extract = Read("src/i.php", text);
+
+        Assert.Equal(["a\nb.php", $"c{Replacement}.php"], extract.Imports.Select(import => import.Target));
+        Assert.Equal([$"D{Replacement}"], extract.Nodes.Where(node => node.SubKind == "constant").Select(node => node.Name));
+        Assert.Null(extract.Problem("php", CodeFileText.Lines(text).Count));
+    }
+
+    /// <summary>
+    /// An inclusion in the code of another's path is read too, and what ends one is what ends its statement, or parts or
+    /// closes the code it is in: a comma, a parenthesis, a bracket, a brace. PHP's <c>dirname</c> is its own after a
+    /// <c>\</c> too, and what follows an inclusion's path in its code - of a file outside the tree, too - is none of it.
+    /// </summary>
+    [Fact]
+    public void AnInclusion_EndsWhereItsCodeDoes()
+    {
+        var extract = Read("src/i.php", """
+            <?php
+            $a = [include 'a.php', include 'b.php', f(include 'c.php')];
+            $d = fn () => [include(__DIR__ . '/d.php')];
+            require find(include 'e.php');
+            require \dirname(__DIR__) . '/f.php';
+            g(include(\dirname(__DIR__, 9) . '/out.php'), last());
+            require 'h.php' . tail();
+            """);
+
+        Assert.Equal(["a.php", "b.php", "c.php", "d.php", "e.php", "../f.php"], extract.Imports.Where(import => !import.Fallback).Select(import => import.Target));
+        Assert.Equal(["f", "find", "g", "last", "tail"], Calls(extract, "php:src/i.php.(script)"));
+        Assert.Equal(
+            [
+                (4, "an inclusion of a file whose path the code computes"), (6, "an inclusion of a file outside the tree: dirname climbs 9 directories, above the tree's root"),
+                (7, "an inclusion of a file whose path the code computes"),
+            ],
+            extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
+        Assert.Equal(["h.php"], (extract.Literals ?? []).Select(literal => literal.Value));
+    }
+
+    /// <summary>
+    /// A hundred thousand inclusions, each of what the next gives, are each read in work linear in its own code's length -
+    /// each token scanned a counted step (<see cref="LinearWork.Holds"/>), never by a clock - and marked, in a child given
+    /// a small stack: one whose end was looked for past all those it is of would take steps by the square of how many there are.
+    /// </summary>
+    [Fact]
+    public async Task AHundredThousandInclusions_EachOfTheNext_AreReadInWorkLinearInTheirLength()
+        => Assert.Equal(new ChildRunAnswer(0, "1 0", ""), await ChildRun.MethodAsync(typeof(PhpExtractorTests), nameof(InclusionsAHundredThousandDeep), TestContext.Current.CancellationToken));
+
+    /// <summary>
+    /// The child of <see cref="AHundredThousandInclusions_EachOfTheNext_AreReadInWorkLinearInTheirLength"/>: how many lines
+    /// they mark dynamic, and how many files they import.
+    /// </summary>
+    internal static string InclusionsAHundredThousandDeep() => SmallStack.Run(() =>
+    {
+        static FileExtract Inclusions(int many) => Read("src/i.php", "<?php " + string.Concat(Enumerable.Repeat("include ", many)) + "$x;");
+
+        LinearWork.Holds(many => () => Inclusions(many), 2_000, "inclusions each of the next");
+
+        var extract = Inclusions(100_000);
+
+        return string.Create(CultureInfo.InvariantCulture, $"{extract.Dynamic.Select(dynamic => dynamic.Line).Distinct().Count()} {extract.Imports.Count}");
+    });
+
+    /// <summary>
+    /// A class that extends a TestCase, or is named for a test and extends a class, is a test class, and a test itself: its
+    /// public methods named test..., and any method marked <c>#[Test]</c> or <c>@test</c>, are tests; a <c>#[\Override]</c>
+    /// method overrides its base's.
     /// </summary>
     [Fact]
     public void ATestClassesTestMethods_AreTests_AndAnOverrideOverrides()
@@ -872,7 +1041,10 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             """);
 
         Assert.Equal(
-            ["php:Tests.CartTest.testAdds", "php:Tests.CartTest.removes", "php:Tests.CartTest.empties", "php:Tests.ShopTest.testOpen", "php:Tests.FeatureTestCase.testInherited"],
+            [
+                "php:Tests.CartTest", "php:Tests.CartTest.testAdds", "php:Tests.CartTest.removes", "php:Tests.CartTest.empties", "php:Tests.ShopTest", "php:Tests.ShopTest.testOpen",
+                "php:Tests.FeatureTestCase", "php:Tests.FeatureTestCase.testInherited",
+            ],
             extract.Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
 
         var linked = Link(
@@ -884,7 +1056,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>
     /// In a file under tests/ or test/, each of Pest's test, it and describe calls is a node of its own, named by its
-    /// description as written, held by the group it is in, what its closure calls its own; elsewhere they are calls.
+    /// description as written, held by the group it is in, what its closure calls and what is chained on it its own;
+    /// elsewhere they are calls.
     /// </summary>
     [Fact]
     public void ATestFilesPestCalls_AreTests_NamedByTheirDescriptions()
@@ -908,8 +1081,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 extract.Nodes.Select(node => (node.Name, node.SubKind!, node.Start, node.End)));
             Assert.All(extract.Nodes, node => Assert.True(node.Test));
             Assert.Equal(extract.Nodes[0].Id, extract.Nodes[1].Parent);
-            Assert.Equal(["beforeEach", "setup", "skip"], Calls(extract, extract.Nodes[0].Id.Whole()));
-            Assert.Equal(["run"], Calls(extract, extract.Nodes[1].Id.Whole()));
+            Assert.Equal(["beforeEach", "setup"], Calls(extract, extract.Nodes[0].Id.Whole()));
+            Assert.Equal(["run", "skip"], Calls(extract, extract.Nodes[1].Id.Whole()));
         }
 
         Assert.DoesNotContain(Read("src/x.php", Text).Nodes, node => node.Test);
@@ -1175,7 +1348,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             }
             """);
 
-        Assert.Equal(["php:Checks.marked", "php:OrderTest.orders"], extract.Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
+        Assert.Equal(["php:Checks.marked", "php:OrderTest", "php:OrderTest.orders"], extract.Nodes.Where(node => node.Test).Select(node => node.Id.Whole()));
     }
 
     /// <summary>
@@ -1236,7 +1409,8 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>
     /// A property's hooks are read past their attributes, <c>final</c> and <c>&amp;</c>; a static property's or a variable
-    /// member's call is a value of no name; and <c>&lt;?</c> before white space opens code.
+    /// member's call is a value of no name, the variable member marked dynamic; and <c>&lt;?</c> before white space opens
+    /// code.
     /// </summary>
     [Fact]
     public void AHooksHead_IsPassedOver_AndAComputedReceiverIsAValueOfNoName()
@@ -1260,7 +1434,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
         // The call of m on Foo::$bar's value is a value's; the static property read before it is a use of $bar through Foo.
         Assert.Equal([("$bar", "type", "Foo"), ("m", "value", null), ("n", "value", null)], extract.References.Where(reference => reference.From == "php:H.go").Select(reference => (reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
-        Assert.Empty(extract.Dynamic);
+        Assert.Equal([(10, "a property the code names by the variable $b")], extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
     }
 
     /// <summary>
@@ -1290,7 +1464,7 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(PhpReading.UnfollowedInclude, 3), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new PhpExtractor(), extract, "src/i.php");
-        Assert.Equal(["c\\d.php", "e$f.php"], extract.Imports.Select(import => import.Target));
+        Assert.Equal(["c\\d.php", "e$f.php"], extract.Imports.Where(import => !import.Fallback).Select(import => import.Target));
     }
 
     /// <summary>
@@ -1663,7 +1837,9 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
     /// <summary>
     /// An anonymous class's head, traits and member types are references of the code it is written in - an attributed property's and one a
     /// visibility of setting modifies alike, the attribute and the <c>set</c> of its <c>private(set)</c> no use - and the names it declares
-    /// - its constants, a hooked property's hooks - no use, what a hook calls and reads the code's; <c>new readonly class</c> and
+    /// - its constants, a hooked property's hooks - no use, what a hook calls and reads the code's. Its body is not the code around's:
+    /// <c>$this</c> in a hook of the anonymous class names a member of the anonymous class, which is no node, so the member is linked
+    /// to nothing - never to the type the anonymous class is written in, whose own <c>$z</c> stays apart. <c>new readonly class</c> and
     /// <c>new #[A] class</c> are anonymous classes too, their <c>readonly</c> and their attribute no class and their clauses clauses.
     /// </summary>
     [Fact]
@@ -1681,10 +1857,18 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
                 (CodeEdgeKinds.Uses, "N", "scope", "Made", 10),
                 (CodeEdgeKinds.References, "Foo", "type", "Made", 11), (CodeEdgeKinds.References, "Bar", "type", "Made", 12),
                 (CodeEdgeKinds.References, "Foo", "type", "Made", 13), (CodeEdgeKinds.Calls, "helper", "scope", "Made", 13),
-                (CodeEdgeKinds.Uses, "$z", "this", null, 13),
+                (CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, null, 13),
             ],
             extract.References.Where(reference => reference.From == "php:Made.make")
                 .Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, extract.Written(reference.Qualifier), reference.Line)));
+
+        // In a method of a type that declares a member of the same name, the anonymous class's $this->z is still its own: linked to nothing.
+        const string Inside = "<?php\nclass Outer {\n    public int $z = 1;\n    public function make() {\n        return new class { public int $z { get => $this->z; } };\n    }\n}\n";
+
+        Assert.Equal(
+            [(CodeEdgeKinds.Uses, "$z", CodeQualifierKinds.Anonymous, 5)],
+            Read("src/inside.php", Inside).References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Line)));
+        Assert.DoesNotContain(Link(("src/inside.php", Inside)).Edges, edge => edge.Kind == CodeEdgeKinds.Uses);
 
         var readonlyClass = Read("src/r.php", "<?php\nfunction f() { return new readonly class extends Base {}; }\nfunction g() { return new #[A] class extends Base {}; }\n");
 
@@ -1999,5 +2183,5 @@ public sealed class PhpExtractorTests : CodeGraphExtractorContractTests<PhpExtra
 
     /// <summary>The files linked together, each read by PHP's implementation.</summary>
     private static CodeGraphLinked Link(params (string Path, string Text)[] files)
-        => CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]);
+        => CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. files.Select(file => new CodeGraphFile(file.Path, "php", Read(file.Path, file.Text)))]));
 }

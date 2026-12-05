@@ -60,7 +60,7 @@ All in [`tests/dss-harness-test`](../../../../tests/dss-harness-test):
 | `HostTestDoubles` | Scripted hosts and copies (`ScriptedHostCommands`, `NoHosts`, `NoHostCopies`, `RecordingLauncher`) |
 | `QuietProcessRunner`, `QuietProcessTable` | A program that says one line, stays silent for a given life and exits 0 (for stall bounds); a machine running only this test process and any others given |
 | `OrchestrationKit`, `SyncKit`, `AdmissionKit`, `ActionKit` | Ready-made scenes for those areas |
-| `ManualClock`, `JumpingClock`, `SteppingClock`, `TimerClock`, `ClockWatch` | `TimeProvider` doubles; `TimerClock`'s timers fire only when the test moves it past them - every wait, or only the waits it is told to hold, the rest on the system's timer - so a test passes a bound (a handoff turn's, a drain's, a retry's) once it is armed and never waits it out; `ClockWatch` tells a test the wall clock stepped, and real-build tests skip on it |
+| `ManualClock`, `JumpingClock`, `SteppingClock`, `TimerClock`, `LateTimers`, `ClockWatch` | `TimeProvider` doubles; `TimerClock`'s timers fire only when the test moves it past them - every wait, or only the waits it is told to hold, the rest on the system's timer - so a test passes a bound (a handoff turn's, a drain's, a retry's) once it is armed and never waits it out, and `AdvanceAsync` returns once what the move fired has run; `LateTimers` moves only when told and its timers never fire, so a test shows what the clock alone decides; a test whose verdict hangs on time steps one of these to where it asserts, never sleeping or waiting the machine's time; `ClockWatch` tells a test the wall clock stepped, and real-build tests skip on it |
 | `PathAssert`, `Prose`, `TestLinks`, `HeapWatch` | Path equality across platforms, prose matching and the repository's documents, links where the system allows them, memory measured |
 | `WorkflowFiles` | The embedded workflows, read as lines, jobs and steps — see [release-and-ci.md](release-and-ci.md) §7 |
 | `BuildTools` | Skip or fail a test that needs real build tools |
@@ -77,6 +77,9 @@ the real client and intercept one call.
   since macOS and Windows fold case and Linux does not.
 - `BuildTools.Need(...)` skips a test whose tools are missing, naming them, and fails it instead when
   `DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS` is set. Visual Studio on a machine that cannot hold it always skips.
+  `BuildTools.LacksRunner(...)` is the same for another test runner, by `DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS`. A
+  test that skips for a tool it lacks runs on one continuous integration runner at least, which installs the tool and
+  sets its variable.
 - Tests that measure memory or count system instances sit in non-parallel collections.
 
 ## 5. Documents and help are held to the code

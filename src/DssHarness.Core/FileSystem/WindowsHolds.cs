@@ -69,17 +69,29 @@ internal static class WindowsHolds
     /// <summary>The entry at <paramref name="path"/> where another program holds it; otherwise <see langword="null"/>.</summary>
     /// <param name="path">A fully qualified path.</param>
     /// <param name="isDirectory">Whether it is a directory.</param>
-    public static HeldEntry? Held(string path, bool isDirectory)
+    public static HeldEntry? Held(string path, bool isDirectory) => Held(path, isDirectory, (access, flags) => Open(path, access, flags));
+
+    /// <summary>
+    /// <see cref="Held(string, bool)"/>, the entry opened by <paramref name="open"/> - given the access asked for and the
+    /// Win32 flags beside a link opened as itself, and answering the error that refused it, or zero - as an entry of a held
+    /// directory is opened relative to it (<see cref="IHeldNative.HeldAt"/>).
+    /// </summary>
+    /// <param name="path">The entry, as what is held names it.</param>
+    /// <param name="isDirectory">Whether it is a directory.</param>
+    /// <param name="open">Opens the entry as a deletion opens it, sharing everything, and closes it.</param>
+    public static HeldEntry? Held(string path, bool isDirectory, Func<uint, uint, int> open)
     {
+        ArgumentNullException.ThrowIfNull(open);
+
         var error = isDirectory
-            ? Open(path, DeleteAccess, Win32Files.BackupSemantics)
-            : Open(path, DeleteAccess | WriteDataAccess, flags: 0);
+            ? open(DeleteAccess, Win32Files.BackupSemantics)
+            : open(DeleteAccess | WriteDataAccess, 0);
 
         // A read-only file, or one this user may not write, refuses the writing alone, which is no hold: it is asked
         // again for its deletion only, as git deletes it once it has cleared the attribute.
         if (error == AccessDenied && !isDirectory)
         {
-            error = Open(path, DeleteAccess, flags: 0);
+            error = open(DeleteAccess, 0);
         }
 
         return error == SharingViolation ? new HeldEntry(path, SharingViolationMessage) : null;

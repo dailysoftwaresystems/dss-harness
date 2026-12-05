@@ -949,6 +949,38 @@ public sealed class ResultParsersTests
     }
 
     /// <summary>
+    /// A disabled test is no failure, where CTest's status line says it was not run for that, and where its list of the
+    /// tests that did not run is all that names it. One whose program is missing, which has the same status and no such
+    /// reason, is: by its status line, and by the failed list alone.
+    /// </summary>
+    [Fact]
+    public void CTestsDisabledTest_IsNoFailure_AndOneThatCouldNotRunIs()
+    {
+        var digest = Digested(
+            [
+                "    Start 1: off",
+                "1/3 Test #1: off ..............................***Not Run (Disabled)   0.00 sec",
+                "    Start 2: gone",
+                "2/3 Test #2: gone .............................***Not Run   0.00 sec",
+                string.Empty,
+                "0% tests passed, 2 tests failed out of 2",
+                string.Empty,
+                "The following tests did not run:",
+                "\t  1 - off (Disabled)",
+                "\t  4 - quiet (Disabled)",
+                string.Empty,
+                "The following tests FAILED:",
+                "\t  2 - gone (Not Run)",
+                "\t  3 - lost (Not Run)",
+                "Errors while running CTest",
+            ],
+            PhaseParsers.ForTests(new HarnessConfig(), "ctest", null))!;
+
+        Assert.Equal([("gone", "errored"), ("lost", "errored")], digest.Failures.Select(failure => (failure.Id, failure.Outcome)));
+        Assert.Empty(digest.Diagnostics);
+    }
+
+    /// <summary>
     /// A test binary that crashed under CTest after GoogleTest placed a failure is said once, as GoogleTest's test that
     /// crashed - its message the lines under its place, ended by CTest's next line, never CTest's lines after it.
     /// </summary>

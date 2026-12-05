@@ -43,12 +43,17 @@ public sealed class HostPlatformTests
         Assert.Equal(Running == PlatformId.Windows ? 260 : null, new HostPlatform().MaxPathLength);
     }
 
+    /// <summary>
+    /// The machine's comparison of paths is the one rule of whether two paths are one place
+    /// (<see cref="PathCase.Compared"/>): letter by letter on Linux alone, in any case on Windows, macOS and any
+    /// other system.
+    /// </summary>
     [Fact]
-    public void PathComparison_IgnoresCase_OnlyOnWindows()
+    public void PathComparison_IsTheOneRuleOfOnePlace_LetterByLetterOnLinuxAlone()
     {
-        var expected = Running == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal;
+        var expected = Running == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase;
 
-        Assert.Equal(expected, new HostPlatform().PathComparison);
+        Assert.Equal((expected, expected), (new HostPlatform().PathComparison, PathCase.Compared));
     }
 
     [Fact]
@@ -61,6 +66,133 @@ public sealed class HostPlatformTests
     public void ExecutableName_LeavesAnExplicitExtensionAlone()
     {
         Assert.Equal("tool.bat", new HostPlatform().ExecutableName("tool.bat"));
+    }
+
+    /// <summary>
+    /// The account's home is the one the system keeps for the account, as the system's own readers name it beside the
+    /// tool: on Windows the profile the registry's profile list records for the account's SID; elsewhere the passwd entry
+    /// getent reads on Linux and id -P prints on macOS - never a variable of the process's. The passwd entry of another
+    /// account, root's, is read alike, which no variable of this process names.
+    /// </summary>
+    [Fact]
+    public async Task AccountHome_IsTheHomeTheSystemKeepsForTheAccount_NeverAVariablesOwn()
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            var account = System.Security.Principal.WindowsIdentity.GetCurrent().User!.Value;
+            using var profile = Microsoft.Win32.Registry.LocalMachine.OpenSubKey(Path.Join("SOFTWARE", "Microsoft", "Windows NT", "CurrentVersion", "ProfileList", account));
+
+            Assert.Equal(profile?.GetValue("ProfileImagePath") as string, new HostPlatform().AccountHome, StringComparer.OrdinalIgnoreCase);
+            return;
+        }
+
+        var own = (await OutputOfAsync("id", "-u")).Trim();
+
+        Assert.Equal(await KeptHomeAsync(own), new HostPlatform().AccountHome);
+        Assert.Equal(await KeptHomeAsync("0"), HostPlatform.PasswdHomeOf(0));
+    }
+
+    /// <summary>
+    /// No variable of a process moves its account's home: a child started with <c>HOME</c>, <c>XDG_CACHE_HOME</c> and the
+    /// tool's state variable naming another directory - whose own home is that one - finds the home the passwd database
+    /// keeps for the account, as the system's own reader prints it, and the account's isolation directory below it as
+    /// this process finds it. A child, never this process's own environment, which every other test shares. On Windows the
+    /// account's home is the very call the process's home makes (<see cref="IHostPlatform.AccountHome"/>), so there is
+    /// nothing apart to ask.
+    /// </summary>
+    [Fact]
+    public async Task AChildGivenAnotherHome_FindsTheAccountsHomeTheSystemKeeps()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows' account home is the process's home, by one call.");
+
+        using var moved = new TempDirectory();
+        var start = TestHost.StartOf(TestHost.ChildRequest(AccountHomeChild));
+        start.RedirectStandardOutput = true;
+        start.Environment["HOME"] = moved.Path;
+        start.Environment["XDG_CACHE_HOME"] = moved.Combine("cache");
+        start.Environment[UserState.Variable] = moved.Combine("state");
+
+        using var child = System.Diagnostics.Process.Start(start)!;
+        var said = await child.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await child.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            (0, $"{await KeptHomeAsync((await OutputOfAsync("id", "-u")).Trim())}\n{UserState.AccountIsolationDirectory(new HostPlatform())}\n{moved.Path}\n"),
+            (child.ExitCode, said));
+    }
+
+    /// <summary>
+    /// A system call the runtime cannot make - its native library, or its entry point, not there - answers no account home,
+    /// as the machine's identifier beside it answers the machine's name, at every ask: the isolation alone refuses then,
+    /// and no command that only builds the records fails on it. Any other failure is not taken for one.
+    /// </summary>
+    [Fact]
+    public void ASystemCallThatCannotBeMade_AnswersNoAccountHome_AtEveryAsk()
+    {
+        using var temp = new TempDirectory();
+        var unloaded = new HostPlatform(() => throw new DllNotFoundException("libSystem.Native"));
+        var unexported = new HostPlatform(() => throw new EntryPointNotFoundException("SystemNative_GetPwUidR"));
+
+        Assert.Equal(
+            ((string?)null, (string?)null, (string?)null, (string?)null, (string?)temp.Path),
+            (unloaded.AccountHome, unloaded.AccountHome, unexported.AccountHome, unexported.AccountHome, new HostPlatform(() => temp.Path).AccountHome));
+        Assert.Equal("broken", Assert.Throws<InvalidOperationException>(() => new HostPlatform(() => throw new InvalidOperationException("broken")).AccountHome).Message);
+    }
+
+    /// <summary>The mode of the child <see cref="AccountHomeFromInside"/> runs as.</summary>
+    internal const string AccountHomeChild = "account-home";
+
+    /// <summary>
+    /// Run as a child: prints the account's home, the account's isolation directory and the process's own home, a line
+    /// each, as the machine names them in this process's environment.
+    /// </summary>
+    /// <param name="output">Where the lines are written.</param>
+    internal static int AccountHomeFromInside(TextWriter output)
+    {
+        var platform = new HostPlatform();
+        output.Write($"{platform.AccountHome}\n{UserState.AccountIsolationDirectory(platform)}\n{platform.HomeDirectory}\n");
+
+        return 0;
+    }
+
+    /// <summary>
+    /// A home the system names is the account's only where it stands: one that is not there - an account made with no home,
+    /// or one whose home was removed - or a file in its place, is no home, so nothing is kept below it nor the home made by
+    /// the tool; and none named is none.
+    /// </summary>
+    [Fact]
+    public void AHomeTheSystemNames_IsTheAccountsOnlyWhereItStands()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.Combine("file");
+        File.WriteAllText(file, "not a home");
+
+        Assert.Equal(
+            (temp.Path, (string?)null, (string?)null, (string?)null, (string?)null),
+            (HostPlatform.Standing(temp.Path), HostPlatform.Standing(temp.Combine("gone")), HostPlatform.Standing(file), HostPlatform.Standing(string.Empty), HostPlatform.Standing(null)));
+        Assert.False(Directory.Exists(temp.Combine("gone")));
+    }
+
+    /// <summary>The home the system's passwd database keeps for the account <paramref name="account"/>, as its own reader prints the entry.</summary>
+    private static async Task<string> KeptHomeAsync(string account)
+        => (OperatingSystem.IsMacOS() ? await OutputOfAsync("id", "-P", account) : await OutputOfAsync("getent", "passwd", account)).Trim().Split(':')[^2];
+
+    /// <summary>What <paramref name="program"/> prints, given <paramref name="arguments"/>, where it ends well.</summary>
+    private static async Task<string> OutputOfAsync(string program, params string[] arguments)
+    {
+        var start = new System.Diagnostics.ProcessStartInfo(program) { RedirectStandardOutput = true, UseShellExecute = false };
+
+        foreach (var argument in arguments)
+        {
+            start.ArgumentList.Add(argument);
+        }
+
+        using var process = System.Diagnostics.Process.Start(start)!;
+        var output = await process.StandardOutput.ReadToEndAsync(TestContext.Current.CancellationToken);
+        await process.WaitForExitAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(0, process.ExitCode);
+        return output;
     }
 }
 

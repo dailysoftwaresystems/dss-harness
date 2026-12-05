@@ -1,3 +1,4 @@
+using System.Text;
 using System.Text.Json;
 using NSubstitute;
 using DssHarness.Core.Configuration;
@@ -7,6 +8,7 @@ using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
 using DssHarness.Core.Worktrees;
 
@@ -78,6 +80,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     /// </summary>
     public bool LoginShellLeavesALineOpen { get; set; }
 
+    /// <summary>What a command waits for before it answers, as one still at work on its host does; by default, nothing.</summary>
+    public Func<HostCommand, Task> AtWork { get; init; } = _ => Task.CompletedTask;
+
     /// <summary>What the ssh shell probe answers; by default a shell that is not cmd.</summary>
     public ProcessResult ShellProbe { get; set; } = HostResults.Ok("%COMSPEC% %COMSPEC%\n");
 
@@ -138,7 +143,7 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
     public HostCommand Single(params string[] leadingArguments)
         => Assert.Single(Calls, call => call.Command.Arguments.Take(leadingArguments.Length).SequenceEqual(leadingArguments)).Command;
 
-    public Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
+    public async Task<ProcessResult> RunAsync(HostConnection connection, HostCommand command, CancellationToken cancellationToken = default)
     {
         lock (_calls)
         {
@@ -171,7 +176,9 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
             Mark(command, glued);
         }
 
-        return Task.FromResult(respond(connection, command));
+        await AtWork(command);
+
+        return respond(connection, command);
     }
 
     /// <summary>Writes the agent's start marker on both streams, where the command carries a request with a nonce.</summary>
@@ -232,6 +239,47 @@ internal sealed class ScriptedHostCommands(Func<HostConnection, HostCommand, Pro
 
         return Task.FromResult(SettingsPrinted(connection));
     }
+}
+
+/// <summary>
+/// The process on a host that runs a dispatched leg, as the machine that sent it there hears it and answers it: it says
+/// what it has to say of the leg's shards in notes, and reads its answers on the input held open for it.
+/// </summary>
+internal sealed class AskingHost(HostCommand command)
+{
+    /// <summary>The process that asks.</summary>
+    public static readonly HostProcess Agent = new(4242, "boot:17");
+
+    /// <summary>What the host was asked to run.</summary>
+    public HostAgentRequest Request { get; } = JsonSerializer.Deserialize<HostAgentRequest>(command.StandardInput.Read(), HostAgentProtocol.JsonOptions)!;
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once.</summary>
+    public void Ask(int shards, string ask = "ask") => Say(new ShardsNote(ask, shards, Agent).Write());
+
+    /// <summary>The next answer: the ask it answers, and what that let run.</summary>
+    public async Task<(string Ask, ShardsLet Let)> AnswerAsync(CancellationToken cancellationToken)
+    {
+        Assert.NotNull(command.StandardInputLines);
+
+        var line = await command.StandardInputLines.NextAsync(cancellationToken);
+
+        Assert.True(HostAgentProtocol.TryReadAnswerLine(line, Request.Nonce!, out var ask, out var text), line);
+        return (ask, ShardsLet.Read(text));
+    }
+
+    /// <summary>Asks how many of <paramref name="shards"/> may run at once, and waits for the answer.</summary>
+    public async Task<ShardsLet> AskAsync(int shards, CancellationToken cancellationToken)
+    {
+        Ask(shards);
+        return (await AnswerAsync(cancellationToken)).Let;
+    }
+
+    /// <summary>Says that none of them runs any more.</summary>
+    public void Ended(string ask = "ask") => Say(new ShardsNote(ask).Write());
+
+    /// <summary>Writes a note of the shards' kind that says <paramref name="text"/>.</summary>
+    public void Say(string text)
+        => command.OnErrorLine!(HostAgentProtocol.NoteLine(Request.Nonce!, ShardsNote.Kind, last: true, Convert.ToBase64String(Encoding.UTF8.GetBytes(text))));
 }
 
 /// <summary>Reports a fixed measurement for each host, and records which hosts were measured, and for which emulators.</summary>
@@ -475,8 +523,8 @@ internal sealed class RecordingLastResort : IHostAgentLastResort
 }
 
 /// <summary>
-/// An input that holds one request, then stays open: silent, until it is told to write a beat, to fail, or to end, as the
-/// machine that asked would.
+/// An input that holds one request, then stays open: silent, until it is told to write a beat or anything else, to fail,
+/// or to end, as the machine that asked would.
 /// </summary>
 internal sealed class BeatingReader(string line) : TextReader
 {
@@ -486,8 +534,14 @@ internal sealed class BeatingReader(string line) : TextReader
     /// <summary>Released each time the reader comes to read: once more than it has been answered, while it waits.</summary>
     private readonly SemaphoreSlim _asked = new(0);
 
+    /// <summary>What of the last thing written a read did not hold.</summary>
+    private ReadOnlyMemory<char> _rest;
+
     /// <summary>Writes a beat, as the machine that asked does while it is there.</summary>
-    public void Beat() => _events.Writer.TryWrite("beat");
+    public void Beat() => Write(HostAgentProtocol.BeatLine + "\n");
+
+    /// <summary>Writes <paramref name="text"/>, which no read gives together with anything else written.</summary>
+    public void Write(string text) => _events.Writer.TryWrite(text);
 
     /// <summary>
     /// Writes a beat and waits until it has been read and the reader has come back for more: whatever read it has
@@ -519,12 +573,23 @@ internal sealed class BeatingReader(string line) : TextReader
     {
         _asked.Release();
 
-        if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+        if (_rest.IsEmpty)
         {
-            return 0;
+            if (!await _events.Reader.WaitToReadAsync(cancellationToken).ConfigureAwait(false))
+            {
+                return 0;
+            }
+
+            var next = await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false);
+
+            _rest = next is Exception failure ? throw failure : ((string)next).AsMemory();
         }
 
-        return await _events.Reader.ReadAsync(cancellationToken).ConfigureAwait(false) is Exception failure ? throw failure : 1;
+        var read = Math.Min(_rest.Length, buffer.Length);
+
+        _rest[..read].CopyTo(buffer);
+        _rest = _rest[read..];
+        return read;
     }
 }
 
@@ -667,8 +732,11 @@ internal static class HostDoubles
             fileSystem ?? new Core.FileSystem.PhysicalFileSystem(FilePermissionsFactory.Create()),
             () => Path.Combine(UserState.DirectoryOf(UnnamedState), MachineSettingsFile.FileNameFor("tests")));
 
-    /// <summary>A machine that runs <paramref name="current"/> on <paramref name="processor"/>.</summary>
-    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null)
+    /// <summary>
+    /// A machine that runs <paramref name="current"/> on <paramref name="processor"/>, its home <paramref name="home"/> and
+    /// its account's as the system keeps it <paramref name="account"/>, the home where none is given.
+    /// </summary>
+    public static IHostPlatform Platform(PlatformId current = PlatformId.Linux, string processor = "x86_64", string? home = null, string? account = null)
     {
         var platform = Substitute.For<IHostPlatform>();
         platform.Current.Returns(current);
@@ -680,8 +748,9 @@ internal static class HostDoubles
             _ => throw new ArgumentOutOfRangeException(nameof(current), current, "Only Windows, Linux and macOS stand-ins are needed."),
         });
         platform.Processor.Returns(processor);
-        platform.PathComparison.Returns(current == PlatformId.Windows ? StringComparison.OrdinalIgnoreCase : StringComparison.Ordinal);
+        platform.PathComparison.Returns(current == PlatformId.Linux ? StringComparison.Ordinal : StringComparison.OrdinalIgnoreCase);
         platform.HomeDirectory.Returns(home ?? TestHost.TemporaryRoot);
+        platform.AccountHome.Returns(account ?? home ?? TestHost.AccountHome);
         return platform;
     }
 
@@ -797,7 +866,9 @@ internal sealed class RecordingLauncher : IDetachedProcessLauncher
 /// <summary>
 /// This machine as it is, but for whether this process runs elevated, which it answers as <paramref name="elevated"/>:
 /// whatever account runs the suite - an administrator's on a hosted Windows runner - a test of what an elevated tool
-/// refuses holds the answer it was given, and every other test runs its agents as a user's.
+/// refuses holds the answer it was given, and every other test runs its agents as a user's. Its account's home is the
+/// test process's own (<see cref="TestHost.AccountHome"/>), so no test keeps a place's lock or a launch's record in the
+/// machine user's.
 /// </summary>
 /// <param name="elevated">Whether this process is to be taken as running elevated.</param>
 internal sealed class Elevation(bool elevated) : IHostPlatform
@@ -814,6 +885,8 @@ internal sealed class Elevation(bool elevated) : IHostPlatform
     public string Processor => _machine.Processor;
 
     public string HomeDirectory => _machine.HomeDirectory;
+
+    public string? AccountHome => TestHost.AccountHome;
 
     public bool IsPrivilegedProcess => elevated;
 

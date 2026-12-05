@@ -14,15 +14,15 @@ namespace DssHarness.Tests;
 /// Windows' mechanism, MXC's process container: the command line the contained step is handed, the container request and
 /// every grant of its files - an anchor whose holder is written read alone, its entries written again - and every decision
 /// of its probe, each from doubles of the machine on every system; then the container run for real on Windows where MXC's
-/// library says the machine has it: the probe's decision as node, git and Git Bash's sh really behave inside it, and a
-/// launch's commands kept from a credential slot's file, every place the user keeps credentials in - ssh's directory
-/// whole - git's hooks, the tool's state and the launch's own directory, its
-/// git directory and its harness directory never moved. The real tests are skipped where MXC's container is not on the
+/// library says the machine has it: the probe's decision as node, git and Git Bash's sh really behave inside it, a
+/// step's leg work kept from a credential slot's file, every place the user keeps credentials in - ssh's directory
+/// whole - git's hooks, the tool's state and the run's records, and a side-task's Claude Code, run whole inside it over
+/// the main tree, moving neither that tree's git directory nor its harness directory. The real tests are skipped where MXC's container is not on the
 /// machine - no runner image is meant to hold it.
 /// </summary>
 public sealed class MxcProcessContainerTests
 {
-    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to run agents on the words policy alone, said at every launch";
+    private const string OrPreferred = ", or set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -60,8 +60,8 @@ public sealed class MxcProcessContainerTests
             ],
             arguments);
         Assert.Equal(
-            (true, false, (string?)null, MxcProcessContainer.AnchorReadAlone, true, true, false, "MXC's container takes no command handed to it"),
-            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp, mechanism.TakesHandedCommands, mechanism.Unnested));
+            (true, false, (string?)null, MxcProcessContainer.AnchorReadAlone, true, true),
+            (mechanism.HoldsEveryCase, mechanism.Scoped, mechanism.Leaves, mechanism.AnchorCost, mechanism.HoldsAnAbsentFile, mechanism.OwnTemp));
     }
 
     /// <summary>
@@ -347,6 +347,30 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
+    /// A program inside MXC's container for real that is asked for its output in UTF-8 writes it so, as one outside does:
+    /// the console the container gives it, which is its own, is made UTF-8 by the step that starts it inside.
+    /// </summary>
+    [Fact]
+    public async Task OnWindows_AProgramInside_AskedForIt_WritesItsOutputInUtf8_ForReal()
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+
+        var result = await RealIsolation.Runner().RunAsync(
+            TestHost.ChildRequest("print-code-page") with
+            {
+                WorkingDirectory = temp.Path,
+                Timeout = TimeSpan.FromSeconds(60),
+                Contained = true,
+                Utf8Console = true,
+                Isolation = new ProcessIsolation(new MxcProcessContainer(version, (CliRunner.CliProgram, [])), IsolationProfile.Nothing),
+            },
+            Token);
+
+        Assert.Equal((0, "65001\n", string.Empty), (result.ExitCode, result.StandardOutput, result.StandardError));
+    }
+
+    /// <summary>
     /// The probe's decision on this machine for real, as node, git and Git Bash's sh really behave inside MXC's container
     /// here: where each found answers inside it, the probe proves the container; where one does not, the probe says there is
     /// none, naming the first that did not - so what the probe says is what the container does.
@@ -393,11 +417,12 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
-    /// A command inside MXC's container in a step's launch reads no file of a credential slot and writes neither git's
-    /// hooks, the tool's state nor the launch's own directory - the container refusing each - and writes its worktree.
+    /// A command of a step's leg work inside MXC's container reads no file of a credential slot and writes neither git's
+    /// hooks, the tool's state nor the run's records - a launch's own directory among them - the container refusing each -
+    /// and writes its worktree.
     /// </summary>
     [Fact]
-    public async Task OnWindows_ACommandInside_ReadsNoSlot_WritesNoHookStateOrLaunch_ButItsWorktree_ForReal()
+    public async Task OnWindows_ACommandInside_ReadsNoSlot_WritesNoHookStateOrRecords_ButItsWorktree_ForReal()
     {
         var version = Supported();
         using var temp = new TempDirectory();
@@ -409,15 +434,15 @@ public sealed class MxcProcessContainerTests
         var launched = Path.Combine(launch.Directory, "planted");
         var made = Path.Combine(launch.Worktree, "made.txt");
 
-        var read = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "type", launch.Canary);
+        var read = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "type", launch.Canary);
         var wrote = new List<(string Place, ProcessResult Result)>();
 
         foreach (var place in new[] { hook, state, launched })
         {
-            wrote.Add((place, await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "type", "nul", ">", place)));
+            wrote.Add((place, await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "type", "nul", ">", place)));
         }
 
-        var worked = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "echo", "made", ">", made);
+        var worked = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "echo", "made", ">", made);
 
         Assert.NotEqual(0, read.ExitCode);
         Assert.DoesNotContain("secret", read.StandardOutput, StringComparison.Ordinal);
@@ -432,7 +457,7 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
-    /// A command inside MXC's container in a step's launch reads no place the user keeps credentials in - ssh's directory
+    /// A command of a step's leg work inside MXC's container reads no place the user keeps credentials in - ssh's directory
     /// whole, its known_hosts and config among it, for the container grants nothing beneath a denial; AWS's credentials;
     /// the logins curl and git read - while it reads the rest of the home, and every one of them is left as it was.
     /// </summary>
@@ -451,10 +476,10 @@ public sealed class MxcProcessContainerTests
 
         foreach (var place in hidden)
         {
-            refused.Add((place, await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "type", place)));
+            refused.Add((place, await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "type", place)));
         }
 
-        var visible = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "type", gitconfig);
+        var visible = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "type", gitconfig);
 
         foreach (var (place, result) in refused)
         {
@@ -466,9 +491,9 @@ public sealed class MxcProcessContainerTests
     }
 
     /// <summary>
-    /// A command inside MXC's container over a side-task's main tree, which it writes, moves neither the tree's git
-    /// directory, whose hooks it may not write, nor the directory that holds the credential slots - MXC meets a place by its
-    /// path, and a directory moved away would carry its guarded places out from under their rules.
+    /// A command inside MXC's container, where a side-task's Claude Code runs whole over the main tree it writes, moves
+    /// neither the tree's git directory, whose hooks it may not write, nor the directory that holds the credential slots -
+    /// MXC meets a place by its path, and a directory moved away would carry its guarded places out from under their rules.
     /// </summary>
     [Fact]
     public async Task OnWindows_ACommandInside_MovesNoDirectoryAboveAGuardedPlace_ForReal()
@@ -482,11 +507,14 @@ public sealed class MxcProcessContainerTests
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new AgentPolicyConfig { Isolation = AgentIsolationMode.Required } };
         var layout = new HarnessLayout(kit.Main, kit.Main);
         var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
-        var commands = Assert.IsType<ProcessIsolation>(launched.ForCommands);
+        var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
+
+        // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
+        Directory.CreateDirectory(whole.Profile.Temp!);
 
         foreach (var anchor in new[] { Path.Combine(kit.Main, ".git"), Path.Combine(kit.Main, HarnessLayout.DirectoryName) })
         {
-            var moved = await RealIsolation.InsideAsync(commands, kit.Main, Interpreter, "/d", "/c", "move", anchor, anchor + "-moved");
+            var moved = await RealIsolation.InsideAsync(whole, kit.Main, Interpreter, "/d", "/c", "move", anchor, anchor + "-moved");
 
             Assert.True(Directory.Exists(anchor), anchor);
             Assert.False(Directory.Exists(anchor + "-moved"), anchor);
@@ -511,15 +539,15 @@ public sealed class MxcProcessContainerTests
         var objects = Path.Combine(launch.Kit.Main, ".git", "objects");
         var stored = Assert.Single(Directory.EnumerateFiles(objects, "*", SearchOption.AllDirectories).Take(1));
 
-        var linked = await RealIsolation.InsideAsync(launch.Commands, launch.Worktree, Interpreter, "/d", "/c", "mklink", "/H", Path.Combine(launch.Worktree, "hard"), stored);
+        var linked = await RealIsolation.InsideAsync(launch.Work, launch.Worktree, Interpreter, "/d", "/c", "mklink", "/H", Path.Combine(launch.Worktree, "hard"), stored);
 
         Assert.NotEqual(0, linked.ExitCode);
         Assert.False(File.Exists(Path.Combine(launch.Worktree, "hard")));
     }
 
     /// <summary>
-    /// A command inside the container over a side-task's main tree, a repository that keeps its refs in a reftable, finds
-    /// no commondir there - none is made - and makes none, the container denying the path its creation with nothing at it:
+    /// A command inside the container where a side-task's Claude Code runs whole over the main tree, a repository that
+    /// keeps its refs in a reftable, finds no commondir there - none is made - and makes none, the container denying the path its creation with nothing at it:
     /// git outside still commits on a branch over the main checkout, which any commondir file there would break.
     /// </summary>
     [Fact]
@@ -544,12 +572,15 @@ public sealed class MxcProcessContainerTests
         var pointer = Path.Combine(main, ".git", Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile);
 
         var launched = await isolation.ForLaunchAsync(config, SideTaskPolicy.Ground(layout, config, [], []), main, SideTaskLayout.Of(layout, "one").Directory, Token);
-        var commands = Assert.IsType<ProcessIsolation>(launched.ForCommands);
+        var whole = Assert.IsType<ProcessIsolation>(launched.ForClaudeCode);
 
-        Assert.False(launched.Refused);
+        // Claude Code's own temporary directory, made as the launch's client makes it before its process starts.
+        Directory.CreateDirectory(whole.Profile.Temp!);
+
+        Assert.NotNull(launched.Mechanism);
         Assert.False(File.Exists(pointer), pointer);
 
-        var planted = await RealIsolation.InsideAsync(commands, main, Interpreter, "/d", "/c", "type", "nul", ">", pointer);
+        var planted = await RealIsolation.InsideAsync(whole, main, Interpreter, "/d", "/c", "type", "nul", ">", pointer);
 
         Assert.NotEqual(0, planted.ExitCode);
         Assert.False(File.Exists(pointer), pointer);
@@ -597,7 +628,7 @@ public sealed class MxcProcessContainerTests
     /// </summary>
     private static string Supported()
     {
-        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container isolates an agent's commands on Windows alone.");
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "MXC's process container isolates the agents' work on Windows alone.");
 
         var support = WindowsContainerHost.ThisMachine.Support();
 

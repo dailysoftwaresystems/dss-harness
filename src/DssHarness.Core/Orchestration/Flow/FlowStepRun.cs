@@ -21,7 +21,7 @@ public sealed record FlowAnswerGiven(string Question, string Answer, string? Tex
 /// <param name="Title">What it is, in a line.</param>
 /// <param name="Description">What it is, in the words the reporting agent gave.</param>
 /// <param name="Where">The paths or the command it is in, as the repository spells them.</param>
-/// <param name="Evidence">What the agent read or ran and saw: a file and line it quotes, a command and the output.</param>
+/// <param name="Evidence">What the agent read or ran and saw: a file and line it quotes, a tool call and what it answered.</param>
 /// <param name="Blocks">Whether the issue stops the reporting step's own work.</param>
 public sealed record FlowPreExistingReport(string Title, string Description, string Where, string Evidence, bool Blocks)
 {
@@ -193,7 +193,8 @@ public sealed record FlowMadeAgent(string Name, string? Model);
     /// step's records; null for a step that names none.
     /// </param>
 /// <param name="Target">
-/// The agent a refresh or a rebase of <c>others</c> works on in this attempt: each of its targets in turn, one at a time,
+/// The agent a step of targets (<see cref="WorkflowStep.WorksOnTargets"/>) - a refresh or a rebase of <c>others</c>, or of the
+/// recovery's <c>source</c> - works on in this attempt: each of its targets in turn, one at a time,
 /// each kept in the step's directory under <c>targets/&lt;agent&gt;/</c>; null for every other step.
 /// </param>
 /// <param name="WorkedFrom">
@@ -269,6 +270,12 @@ public sealed record FlowStepRun(
     public string DeclarationPath => Path ?? FlowInstanceId.PathOf(Instance);
 
     /// <summary>
+    /// How many of the run's parallel processes the step holds while it runs: one, and for a test step in shards as many
+    /// as its legs together may run at once.
+    /// </summary>
+    public int Processes { get; init; } = 1;
+
+    /// <summary>
     /// A reason step's: the earlier work its conversation goes on with, in the order that work went, oldest first - the
     /// step its resume names, then its own earlier visits of the same work item (within the recovery, of visits for the
     /// same failure or issue), the newest last - each that began once and no other. The one owner of what a step goes on with: its continuation record is the record of this work, the
@@ -304,6 +311,26 @@ public sealed record FlowStepRun(
     /// the step (<see cref="Agents.AgentOutput.Corrections"/>). Null where no check judges the answer.
     /// </summary>
     public Func<JsonNode, Task<IReadOnlyList<string>>>? AnswerCorrections { get; init; }
+
+    /// <summary>
+    /// A test step's that runs the run's work items together (<c>filterFrom: items</c>): what they kept, read together leg by
+    /// leg where the step started (<see cref="FlowAffectedTestsFile.Together"/>), each leg asked of as it runs. Null for
+    /// every other step.
+    /// </summary>
+    public FlowAffectedTogether? Together { get; init; }
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>): the units named for
+    /// the item, each once - its filter's under both, then those a check named - which run beside what its changes affect,
+    /// each leg's runner listing them. Empty for every other step.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
+
+    /// <summary>
+    /// A test step's whose units are its work item's changes': what the item's changes affect, asked by the step's own runner
+    /// before any of its legs runs and handed on to them. Null for every other step, and before the ask.
+    /// </summary>
+    public Testing.Affected.AffectedAsk? Asked { get; init; }
 }
 
 /// <summary>
@@ -593,7 +620,7 @@ public sealed record FlowDryRun(
     /// <summary>The agent the step works on, as its questions name it; null where a test says none.</summary>
     public string? Agent { get; init; }
 
-    /// <summary>The target a step of <c>others</c> works on now, which its questions name beside the step; null for every other step.</summary>
+    /// <summary>The target a step of targets works on now, which its questions name beside the step; null for every other step.</summary>
     public string? Target { get; init; }
 
     /// <summary>What the consent of <paramref name="kind"/> is about; nothing where the dry run lacks no such consent.</summary>
@@ -608,7 +635,7 @@ public sealed record FlowDryRun(
     /// <param name="dry">What the dry run answered with; its standing weighed.</param>
     /// <param name="outside">The paths it would write that the step's <c>within</c> leaves out.</param>
     /// <param name="agent">The agent the step works on.</param>
-    /// <param name="target">The target a step of <c>others</c> works on now; null for every other step.</param>
+    /// <param name="target">The target a step of targets works on now; null for every other step.</param>
     /// <exception cref="ArgumentException">The dry run's standing could not be weighed: no question is asked of it.</exception>
     public static FlowDryRun Of(AgentVerbFacts dry, IReadOnlyList<string> outside, string agent, string? target)
     {
@@ -675,6 +702,38 @@ public sealed record FlowStepResult
 
     /// <summary>The typed cause, where the exit code alone cannot say which kind of refusal it was.</summary>
     public OutcomeCause Cause { get; init; }
+
+    /// <summary>
+    /// The step found it had nothing to run and ended skipped, saying why - a work item's test step whose changes reach no
+    /// test and leave nothing in doubt, and whose item is named no unit - as a filter that reads no unit ends one. Never set
+    /// together with an ending; <see langword="null"/> for every other result.
+    /// </summary>
+    public string? Skipped { get; init; }
+
+    /// <summary>
+    /// What a work item's test step chose of its tests, leg by leg, for the run's record of affected tests: kept under the
+    /// item whatever the step then ends with, merged into what the item kept before and never smaller
+    /// (<see cref="FlowAffectedTests.With"/>). Its keeper and time, and each result's place in the record's own order
+    /// (<see cref="FlowAffectedRan.Order"/>), are the engine's to say. <see langword="null"/> for every
+    /// other result.
+    /// </summary>
+    public FlowAffectedTests? Affected { get; init; }
+
+    /// <summary>
+    /// What a test step's red legs were proved of - who broke each red test (<see cref="RedProof"/>) - read by the one owner
+    /// of a step's ending from its legs, and by nothing else for it: a leg whose every red test is red without the work
+    /// item's own changes too (<see cref="FlowProof.HeldOnly"/>) does not fail the step. <see langword="null"/> where no
+    /// proof was made, and every red leg is read as it stands.
+    /// </summary>
+    public FlowProof? Proof { get; init; }
+
+    /// <summary>
+    /// The units a check named for the work item the step is of - each test a review's finding names - kept in the run's
+    /// record of affected tests under the item, whatever the step then ends with: each runs in the item's next test step
+    /// that chooses by its changes, and at the run's gate, every leg given it (<see cref="FlowAffectedTests.Naming"/>). A
+    /// step of no work item keeps them under itself, given every leg at the gate. Empty for every other result.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.AffectedNamed> Named { get; init; } = [];
 
     /// <summary>
     /// The step's dry run stood short of applying: it lacks a consent, or it stands refused for conflicting merges
@@ -780,6 +839,28 @@ public sealed record FlowStepResult
         ArgumentNullException.ThrowIfNull(outcome);
         return Ended(passed: false, outcome.ExitCode, error ?? outcome.Message) with { Cause = outcome.Cause };
     }
+
+    /// <summary>
+    /// A result for a step that found it had nothing to run (<see cref="Skipped"/>): it ends skipped, saying
+    /// <paramref name="why"/>, with what a work item's test step chose for the run's record.
+    /// </summary>
+    /// <param name="why">Why it ran nothing, whole.</param>
+    /// <param name="affected">What a work item's test step chose; <see langword="null"/> for every other step.</param>
+    public static FlowStepResult SkippedFor(string why, FlowAffectedTests? affected = null)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(why);
+        return new() { Asked = null, Passed = true, Exit = HarnessExit.Success, Skipped = why, Affected = affected };
+    }
+
+    /// <summary>
+    /// Why a test step that runs no test ends skipped: what it read none of, <paramref name="none"/>, and its <c>noTests</c>
+    /// where it fills to something, else that none of its legs' tests ran - the one wording of every such skip, the
+    /// engine's where a filter reads no unit and its runner's where an ask selects nothing.
+    /// </summary>
+    /// <param name="none">What it read none of, as a clause.</param>
+    /// <param name="noTests">Its <c>noTests</c>, filled; <see langword="null"/> where it gives none.</param>
+    public static string NoTestsReason(string none, string? noTests)
+        => noTests is { Length: > 0 } ? $"{none}: {noTests}" : $"{none}, so none of its legs' tests ran";
 
     /// <summary>A result for a step that asks: no ending, the question open.</summary>
     public static FlowStepResult Asking(FlowQuestion question)

@@ -1,3 +1,5 @@
+using System.Globalization;
+using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Execution;
 using DssHarness.Core.Results;
 
@@ -29,10 +31,72 @@ public sealed record ResolvedInputs
     public IReadOnlyList<string> Refused { get; init; } = [];
 }
 
+/// <summary>Who gave the values a run's inputs were given (<see cref="ActionInputs"/>), which says what each value may be.</summary>
+public enum InputsGivenBy
+{
+    /// <summary>A person, with <c>run --input</c>: each value over what the runner's <c>.env</c> supplies and the input's default.</summary>
+    Person,
+
+    /// <summary>
+    /// An agent's <c>run_runner</c> call: never a value over one the runner's <c>.env</c> or secrets supply, and never one
+    /// that begins with <c>-</c>, which its program would read as an option, unless the input's own pattern takes it.
+    /// </summary>
+    Agent,
+}
+
+/// <summary>
+/// How each giver gives an action's inputs their values, as every refusal that says it words it: a person with
+/// <c>--input</c>, an agent's call in its <c>run_runner</c> call's inputs - the one owner of those words, so no refusal
+/// tells an agent's call of an option it never types.
+/// </summary>
+internal static class InputsGiven
+{
+    /// <summary>The tool an agent's call runs a runner with, whose inputs give its values.</summary>
+    private const string Tool = Agents.AgentLegCalls.RunRunnerToolName;
+
+    /// <summary>Where a value <paramref name="by"/> gave came from, as a refusal says it: <c>given with --input</c>, or by an agent's call.</summary>
+    /// <param name="by">Who gave it.</param>
+    public static string Said(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? "given by an agent's call" : $"given with {CommandLineInputs.Option}";
+
+    /// <summary>How <paramref name="by"/> gives an input a value, as a refusal says none was given: <c>with --input</c>, or in its call's inputs.</summary>
+    /// <param name="by">Who gives the run its values.</param>
+    public static string Way(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? $"in the {Tool} call's inputs" : $"with {CommandLineInputs.Option}";
+
+    /// <summary>How <paramref name="by"/> gives <paramref name="name"/> a value, as a refusal offers it, a clause ready for "or in" to follow.</summary>
+    /// <param name="by">Who gives the run its values.</param>
+    /// <param name="name">The input.</param>
+    public static string Offer(this InputsGivenBy by, string name)
+        => by == InputsGivenBy.Agent ? $"in the {Tool} call's inputs, named '{name}'," : $"with {CommandLineInputs.Option} {name}=<value>";
+
+    /// <summary>Why a runner a run check started is offered none of <paramref name="by"/>'s ways: what it gives reaches only the runner it names.</summary>
+    /// <param name="by">Who gave the run that started the check its values.</param>
+    public static string ReachesOnly(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent
+            ? $"a {Tool} call's inputs reach only the runner it names"
+            : $"{CommandLineInputs.Option} reaches only the runner the command line names";
+
+    /// <summary>What names an input <paramref name="by"/> gave, with its verb, as a refusal of the name says it: <c>--input names</c>, or the call's inputs name.</summary>
+    /// <param name="by">Who gave the values.</param>
+    public static string Naming(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent ? $"the {Tool} call's inputs name" : $"{CommandLineInputs.Option} names";
+
+    /// <summary>That what <paramref name="by"/> gives has nothing to give a value to, as a runner of phases, which declares no inputs, refuses it.</summary>
+    /// <param name="by">Who gave the values.</param>
+    public static string NothingToGive(this InputsGivenBy by)
+        => by == InputsGivenBy.Agent
+            ? $"the {Tool} call's inputs have nothing to give a value to"
+            : $"{CommandLineInputs.Option} has nothing to give a value to";
+}
+
 /// <summary>
 /// The one rule an action's inputs are given their values by - what <c>run --input</c> gave, else what the runner's
 /// <c>.env</c> directory supplies under that name, else the input's own default - and held to what each declares: a
-/// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts.
+/// value when it is <c>required</c>, its <c>pattern</c>, and the items its <c>separator</c> parts. What an agent's call
+/// gives (<see cref="InputsGivenBy.Agent"/>) is held to more: it never overrides a value the runner's <c>.env</c> or
+/// secrets supply - the runner's own values, which may name where its work is sent - and never begins with <c>-</c>,
+/// which the program it reaches would read as an option, unless the input's own pattern takes it.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -66,17 +130,25 @@ public static class ActionInputs
     /// to its declaration - it is the value every machine uses - and an input given nothing is that machine's to resolve,
     /// a required one with none its to refuse.
     /// </param>
+    /// <param name="givenBy">Who gave <paramref name="given"/>: a person, or an agent's call, whose values are held to more.</param>
+    /// <param name="secretNames">
+    /// The names the runner's secrets hold on the machine the steps run on, where <paramref name="values"/> is that
+    /// machine's: an agent's call never gives an input so named. None where left out.
+    /// </param>
     public static ResolvedInputs Resolve(
         ActionFile file,
         IReadOnlyDictionary<string, string> given,
-        IReadOnlyDictionary<string, string>? values)
+        IReadOnlyDictionary<string, string>? values,
+        InputsGivenBy givenBy = InputsGivenBy.Person,
+        IReadOnlyCollection<string>? secretNames = null)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(given);
 
         var missing = new List<string>();
         var refused = new List<string>();
-        var action = Resolve(file.Inputs, given, values, missing, refused, step: null);
+        var giver = new Giver(givenBy, secretNames ?? [], file);
+        var action = Resolve(file.Inputs, given, values, giver, missing, refused, step: null);
 
         // Each step's own, by the same rule - only the steps this run runs are in the file by now, so a step left out
         // never refuses a run over an input nothing gave it.
@@ -84,7 +156,7 @@ public static class ActionInputs
             .Where(step => step.Inputs.Count > 0)
             .ToDictionary(
                 step => step.Name,
-                step => Resolve(step.Inputs, given, values, missing, refused, step.Name),
+                step => Resolve(step.Inputs, given, values, giver, missing, refused, step.Name),
                 StringComparer.Ordinal);
 
         return new ResolvedInputs { Action = action, Steps = steps, Missing = missing, Refused = refused };
@@ -96,6 +168,10 @@ public static class ActionInputs
     /// <param name="missing">Each required input with no value.</param>
     /// <param name="refused">Each value its input refuses.</param>
     /// <param name="redact">Masks any secret a value quoted in the refusal holds.</param>
+    /// <param name="givenBy">
+    /// Who gives the run its values, which says how a missing one is given: a person with <c>--input</c>, an agent's call
+    /// in its <c>run_runner</c> call's inputs.
+    /// </param>
     /// <exception cref="HarnessException">
     /// An input is missing or refused (<see cref="HarnessExit.UsageError"/>, as every value a run is given that the
     /// action cannot take is): every such input named in one refusal.
@@ -105,7 +181,8 @@ public static class ActionInputs
         string valuesDirectory,
         IReadOnlyList<string> missing,
         IReadOnlyList<string> refused,
-        Func<string, string> redact)
+        Func<string, string> redact,
+        InputsGivenBy givenBy)
     {
         ArgumentNullException.ThrowIfNull(missing);
         ArgumentNullException.ThrowIfNull(refused);
@@ -120,8 +197,8 @@ public static class ActionInputs
 
         if (missing.Count > 0)
         {
-            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given with "
-                + $"{CommandLineInputs.Option}, found in {valuesDirectory} or declared as a default, so its "
+            said.Add($"'{path}' requires input(s) {string.Join(", ", missing)}, and none was given "
+                + $"{givenBy.Way()}, found in {valuesDirectory} or declared as a default, so its "
                 + "steps would run with nothing where a value belongs.");
         }
 
@@ -142,7 +219,11 @@ public static class ActionInputs
     /// <param name="fillable">The names each step's lines can have filled in (<see cref="SuppliedTo"/>).</param>
     /// <param name="values">What the runner value directories hold, for what the refusal says of them.</param>
     /// <param name="valuesDirectory">Where the runner's plain values were read, as the refusal names it.</param>
-    /// <param name="namedOnCommandLine">Whether the command line names the runner, and so reaches it with <c>--input</c>.</param>
+    /// <param name="namedOnCommandLine">
+    /// Whether the run names the runner - the command line, or an agent's <c>run_runner</c> call - and so reaches it with
+    /// the values its giver gives.
+    /// </param>
+    /// <param name="givenBy">Who gives the run its values, which says how one is given: a person with <c>--input</c>, an agent's call in its <c>run_runner</c> call's inputs.</param>
     /// <exception cref="HarnessException">
     /// A step names a declared input this run gave no value (<see cref="HarnessExit.ConfigInvalid"/>: the file names, where
     /// it runs a program, an input it lets go without a value - neither required nor given a default).
@@ -160,7 +241,8 @@ public static class ActionInputs
         Func<ActionStep, IEnumerable<string>> fillable,
         ActionValues values,
         string valuesDirectory,
-        bool namedOnCommandLine)
+        bool namedOnCommandLine,
+        InputsGivenBy givenBy)
     {
         ArgumentNullException.ThrowIfNull(file);
         ArgumentNullException.ThrowIfNull(fillable);
@@ -178,7 +260,7 @@ public static class ActionInputs
 
                     throw new HarnessException(
                         HarnessExit.ConfigInvalid,
-                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine)}");
+                        $"{setting} names '{{{name}}}', {owner}, which has no value: {HowToGive(name, values, valuesDirectory, namedOnCommandLine, givenBy)}");
                 }
             }
         }
@@ -204,7 +286,7 @@ public static class ActionInputs
     /// step's own over them, as <paramref name="resolved"/> gave them their values.
     /// </summary>
     /// <param name="values">What the runner value directories hold.</param>
-    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, IReadOnlyDictionary{string, string}, IReadOnlyDictionary{string, string})"/>.</param>
+    /// <param name="resolved">The inputs, given their values by <see cref="Resolve(ActionFile, IReadOnlyDictionary{string, string}, IReadOnlyDictionary{string, string}, InputsGivenBy, IReadOnlyCollection{string})"/>.</param>
     /// <param name="step">The step.</param>
     public static IReadOnlyDictionary<string, string> SuppliedTo(ActionValues values, ResolvedInputs resolved, ActionStep step)
     {
@@ -279,10 +361,11 @@ public static class ActionInputs
     /// Said from what the run read rather than as one sentence for every run, since that sentence was wrong in each of
     /// these: a secret was offered the command line, where it would leak, and the plain values, which refuse a name the
     /// secrets hold; a runner a run check starts was offered <c>--input</c>, which reaches only the runner the command line
-    /// names; a value written under another spelling was asked for where it already was; and "the runner value
-    /// directories" said neither which of the two, nor on which machine.
+    /// names; a value written under another spelling was asked for where it already was; "the runner value directories"
+    /// said neither which of the two, nor on which machine; and an agent's call was offered <c>--input</c>, which it never
+    /// types - its giver says how it gives one (<see cref="InputsGiven.Offer"/>).
     /// </remarks>
-    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine)
+    private static string HowToGive(string name, ActionValues values, string directory, bool namedOnCommandLine, InputsGivenBy givenBy)
     {
         if (values.SecretNames.FirstOrDefault(secret => string.Equals(secret, name, StringComparison.OrdinalIgnoreCase)) is { } secret)
         {
@@ -291,9 +374,8 @@ public static class ActionInputs
         }
 
         var ways = namedOnCommandLine
-            ? $"give it one with {CommandLineInputs.Option} {name}=<value> or in {directory}, or declare a default for it."
-            : $"give it one in {directory}, or declare a default for it. A run check started this runner, "
-                + $"and {CommandLineInputs.Option} reaches only the runner the command line names.";
+            ? $"give it one {givenBy.Offer(name)} or in {directory}, or declare a default for it."
+            : $"give it one in {directory}, or declare a default for it. A run check started this runner, and {givenBy.ReachesOnly()}.";
 
         // Matched exactly, as a run line's names are, so a value written under another spelling is there and not read.
         return values.Values.Keys.FirstOrDefault(key => string.Equals(key, name, StringComparison.OrdinalIgnoreCase)) is { } spelled
@@ -303,13 +385,14 @@ public static class ActionInputs
 
     /// <summary>
     /// The value of every input in <paramref name="declared"/> that has one here, each value its declaration refuses added
-    /// to <paramref name="refused"/>, and each required one with none to <paramref name="missing"/> - named with its step,
-    /// where it is one of a step's.
+    /// to <paramref name="refused"/> - and each an agent's call gave that it may not give (<see cref="Giver.Refusal"/>) -
+    /// and each required one with none to <paramref name="missing"/> - named with its step, where it is one of a step's.
     /// </summary>
     private static IReadOnlyDictionary<string, string> Resolve(
         IEnumerable<ActionInput> declared,
         IReadOnlyDictionary<string, string> given,
         IReadOnlyDictionary<string, string>? values,
+        Giver giver,
         List<string> missing,
         List<string> refused,
         string? step)
@@ -318,7 +401,15 @@ public static class ActionInputs
 
         foreach (var input in declared)
         {
-            var (value, from) = given.TryGetValue(input.Name, out var typed) ? (typed, $"given with {CommandLineInputs.Option}")
+            var named = $"input '{input.Name}'{(step is null ? string.Empty : $" of step '{step}'")}";
+
+            if (given.TryGetValue(input.Name, out var asked) && giver.Refusal(input, asked, values) is { } kept)
+            {
+                refused.Add($"{named}, {giver.Said}, {kept}");
+                continue;
+            }
+
+            var (value, from) = given.TryGetValue(input.Name, out var typed) ? (typed, giver.Said)
                 : values is null ? (null, null)
                 : values.TryGetValue(input.Name, out var supplied) ? (supplied, "from the runner's .env")
                 : input.Default is { } fallback ? (fallback, "its default")
@@ -339,10 +430,265 @@ public static class ActionInputs
 
             if (input.Refusal(value) is { } refusal)
             {
-                refused.Add($"input '{input.Name}'{(step is null ? string.Empty : $" of step '{step}'")}, {from}, {refusal}");
+                refused.Add($"{named}, {from}, {refusal}");
             }
         }
 
         return resolved;
+    }
+
+    /// <summary>
+    /// Who gave a run's values, and what the giver may not give: the one place an agent's values are held to more than a
+    /// person's. How each gives a value is worded by <see cref="InputsGiven"/>.
+    /// </summary>
+    /// <param name="by">Who gave them.</param>
+    /// <param name="secretNames">The names the runner's secrets hold on the machine the steps run on; none where its values are another machine's.</param>
+    /// <param name="file">The steps one run runs on one machine, whose lines say where each value stands.</param>
+    private sealed class Giver(InputsGivenBy by, IReadOnlyCollection<string> secretNames, ActionFile file)
+    {
+        /// <summary>
+        /// Why an agent's value may not stand where each input stands in the steps' lines, by input (<see cref="Spliced"/>) -
+        /// a step's own input named only in its own lines, every other name of it refused as no name it can fill: read once,
+        /// when a value of an agent's first asks it.
+        /// </summary>
+        private ILookup<string, string>? _spliced;
+
+        /// <summary>Where a given value came from, as a refusal says it.</summary>
+        public string Said => by.Said();
+
+        /// <summary>
+        /// Why <paramref name="value"/>, given <paramref name="input"/>, is one this giver may not give, as what follows
+        /// where it came from; null where it may - every value a person gives, whatever its declaration says of it then.
+        /// An agent's call never overrides what the runner's <c>.env</c> supplies here - the match a value is supplied by,
+        /// exact - or names one of its secrets - matched as the environment a secret is handed in may match it, whatever
+        /// the case - never gives one that a step's line lets choose what runs: a shell's commands, an interpreter's
+        /// code, or a word where a program, a script, a module, a package, what an interpreter installs or loads or where it
+        /// takes it from, or a variable that chooses what runs goes, or one after a program another input's value names,
+        /// or one in a line read by an option nothing reads, or where what it is to its program cannot be told
+        /// (<see cref="Spliced"/>) - unless the input
+        /// declares a pattern, the person's own word on what its value may be, and never one that begins with <c>-</c>,
+        /// which its program would read as an option, unless the input's pattern takes it.
+        /// </summary>
+        /// <param name="input">The input.</param>
+        /// <param name="value">What the call gave it.</param>
+        /// <param name="values">What the runner's <c>.env</c> supplies on the machine the steps run on, or null where that is another's.</param>
+        public string? Refusal(ActionInput input, string value, IReadOnlyDictionary<string, string>? values)
+        {
+            if (by != InputsGivenBy.Agent)
+            {
+                return null;
+            }
+
+            if (values is not null && values.ContainsKey(input.Name))
+            {
+                return "is one the runner's .env supplies, which an agent's call never overrides: leave it out of the call";
+            }
+
+            if (secretNames.Any(secret => string.Equals(secret, input.Name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return "is named as one of the runner's secrets, which an agent's call never gives a value in place of: leave it out of the call";
+            }
+
+            _spliced ??= Spliced(file).ToLookup(spliced => spliced.Input, spliced => spliced.Why, StringComparer.Ordinal);
+
+            if (input.Pattern is null && _spliced[input.Name].FirstOrDefault() is { } why)
+            {
+                return why;
+            }
+
+            return value.StartsWith('-') && (input.Pattern is null || input.Refusal(value) is not null)
+                ? $"is '{value}', which begins with '-', so its program would read it as an option: an agent's call gives none unless the input's pattern takes it"
+                : null;
+        }
+    }
+
+    /// <summary>
+    /// Each name a run line of <paramref name="file"/> holds where what runs would read it as what runs, with why - its step
+    /// and its line named: in a script the line hands a shell - <c>sh -c</c>'s and the words after it, which the script may
+    /// run, <c>bash -c</c>'s, <c>cmd /c</c>'s, <c>pwsh -Command</c>'s, <c>fish -c</c>'s, the command line ssh hands the
+    /// remote shell - in the code it hands an interpreter on its command line - <c>python -c</c>'s, <c>node -e</c>'s,
+    /// <c>perl -e</c>'s - or where it names what runs: the program a command runs, a shell's script file, a variable's name
+    /// and the value of one that chooses what runs (<c>LD_LIBRARY_PATH</c>, <c>NODE_OPTIONS</c>), and the script, module,
+    /// package, command, program or loader an interpreter or a package runner runs, installs or loads, or where it takes it
+    /// from (<c>node x.js</c>, <c>python -m x</c>, <c>node -r x</c>, <c>npm install x</c>, <c>php -c x</c>, <c>npx x</c>),
+    /// each the one table of them names: each the one owner of what a line hands on to run reads
+    /// (<see cref="CommandAnalysis.Handed"/>), the first that holds a name saying why - and where what a word is to the
+    /// program that reads it cannot be told (<see cref="HandedRun.Unread"/>), a variable of a program's own the table does not
+    /// name, why not. And, after a program the line names by an input's value, each name in the words that program is
+    /// handed, which it reads by a grammar of its own, unknown - or anywhere in a line that reading cannot read whole, where
+    /// it may be any of these. A value there is spliced into the commands a shell runs or the code an interpreter runs, or
+    /// chooses what runs, so what it holds is a command line or a program of its giver's.
+    /// </summary>
+    /// <param name="file">The steps one run runs on one machine.</param>
+    /// <remarks>
+    /// Each line is read with each name it holds put in place by the grammar every line is filled in by
+    /// (<see cref="LegPathNames.Fill"/>) - a doubled brace one brace, a <c>${...}</c> as written - as a mark of its own
+    /// (<see cref="Marks"/>), so the line is read as its own shape says, whatever value each name is given, and a script
+    /// holding a name's mark holds the name. Each line read once, and each script it hands a shell searched once: linear in
+    /// what the reading reads.
+    /// </remarks>
+    private static IEnumerable<(string Input, string Why)> Spliced(ActionFile file)
+    {
+        const string Unless = "an agent's call gives none there unless the input declares a pattern";
+
+        foreach (var step in file.Steps)
+        {
+            // The names a value is given for - the action's inputs and the step's own - as against the names the tool fills.
+            var valued = file.Inputs.Concat(step.Inputs).Select(input => input.Name).ToHashSet(StringComparer.Ordinal);
+
+            foreach (var command in step.Commands)
+            {
+                var names = command.Arguments.SelectMany(LegPathNames.NamesIn).Distinct(StringComparer.Ordinal).ToList();
+
+                if (names.Count == 0)
+                {
+                    continue;
+                }
+
+                var stem = Marks.Stem(command.Arguments);
+                var filled = names.Select((name, at) => (name, at)).ToDictionary(named => named.name, named => Marks.Of(stem, named.at), StringComparer.Ordinal);
+                var spliced = new HandedRun?[names.Count];
+                var after = new int?[names.Count];
+                string? unread = null;
+
+                try
+                {
+                    foreach (var handed in CommandAnalysis.Handed([.. command.Arguments.Select(word => LegPathNames.Fill(word, filled, $"'{step.Name}' run line"))]))
+                    {
+                        int? program = null;
+
+                        foreach (var at in Marks.In(handed.Text, stem, names.Count))
+                        {
+                            spliced[at] ??= handed;
+
+                            if (program is null && valued.Contains(names[at]))
+                            {
+                                program = at;
+                            }
+                        }
+
+                        // A program a value names reads the words after it by a grammar of its own, which nothing here knows.
+                        if (program is not null)
+                        {
+                            foreach (var word in handed.After)
+                            {
+                                foreach (var at in Marks.In(word, stem, names.Count))
+                                {
+                                    after[at] ??= program;
+                                }
+                            }
+                        }
+                    }
+                }
+                catch (NotSupportedException exception)
+                {
+                    unread = Unmarked(exception.Message, names, filled);
+                }
+
+                for (var at = 0; at < names.Count; at++)
+                {
+                    if (unread is not null)
+                    {
+                        yield return (names[at], $"stands in '{command.Line}' of step '{step.Name}', which cannot be read whole - {unread} - so what the value would be read as cannot be told: {Unless}");
+                    }
+                    else if (spliced[at] is { Unread: { } why, Names: { } unreadNamed })
+                    {
+                        yield return (names[at], $"stands where step '{step.Name}' names {Unmarked(unreadNamed, names, filled)} in '{command.Line}', which cannot be read - {Unmarked(why, names, filled)} - so what the value would be read as cannot be told: {Unless}");
+                    }
+                    else if (spliced[at] is { Names: { } named })
+                    {
+                        yield return (names[at], $"stands where step '{step.Name}' names {Unmarked(named, names, filled)} in '{command.Line}', so the value would choose what runs: {Unless}");
+                    }
+                    else if (spliced[at] is { Interpreter: { } interpreter })
+                    {
+                        yield return (names[at], $"is spliced into the code step '{step.Name}' hands '{interpreter}' in '{command.Line}', where it is run as code, not read as a value: {Unless}");
+                    }
+                    else if (spliced[at] is not null)
+                    {
+                        yield return (names[at], $"is spliced into the script step '{step.Name}' hands a shell in '{command.Line}', where it is read as commands, not as a value: {Unless}");
+                    }
+                    else if (after[at] is { } program)
+                    {
+                        yield return (names[at], $"stands after '{{{names[program]}}}' in '{command.Line}' of step '{step.Name}', where the program that value names reads it by a grammar of its own, which cannot be told: {Unless}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="text"/>, what the reading of a line says, with each mark it holds (<see cref="Marks"/>) said as the
+    /// name it stands for, in braces: <c>{name}</c>.
+    /// </summary>
+    private static string Unmarked(string text, IReadOnlyList<string> names, IReadOnlyDictionary<string, string> filled)
+        => names.Aggregate(text, (said, name) => said.Replace(filled[name], $"{{{name}}}", StringComparison.Ordinal));
+
+    /// <summary>
+    /// The word each name of a run line stands as while the line is read for where a shell reads it or an interpreter runs it
+    /// (<see cref="Spliced"/>):
+    /// its number between two of a stem - <c>harness_value</c> and one <c>x</c> more than any the line holds after it -
+    /// which the line holds nowhere, and which no part of the line can make with a mark beside it, the stem beginning with
+    /// no character it ends with. Letters, digits and <c>_</c>: no shell, cmd or PowerShell expands, splits or quotes one,
+    /// and the <c>_</c> keeps one from being read as base64, as PowerShell's <c>-EncodedCommand</c> would decode it away.
+    /// </summary>
+    private static class Marks
+    {
+        /// <summary>What every stem begins with.</summary>
+        private const string Start = "harness_value";
+
+        /// <summary>The stem of <paramref name="words"/>' marks: <see cref="Start"/> and one <c>x</c> more than any of the words holds after it.</summary>
+        /// <param name="words">The line's words.</param>
+        public static string Stem(IEnumerable<string> words)
+        {
+            var longest = 0;
+
+            foreach (var word in words)
+            {
+                for (var at = word.IndexOf(Start, StringComparison.Ordinal); at >= 0; at = word.IndexOf(Start, at + Start.Length, StringComparison.Ordinal))
+                {
+                    var end = at + Start.Length;
+
+                    while (end < word.Length && word[end] == 'x')
+                    {
+                        end++;
+                    }
+
+                    longest = Math.Max(longest, end - at - Start.Length);
+                }
+            }
+
+            return Start + new string('x', longest + 1);
+        }
+
+        /// <summary>The mark of the name numbered <paramref name="at"/>.</summary>
+        /// <param name="stem">The line's stem.</param>
+        /// <param name="at">The name's number.</param>
+        public static string Of(string stem, int at) => $"{stem}{at.ToString(CultureInfo.InvariantCulture)}{stem}";
+
+        /// <summary>The number of each name whose mark <paramref name="text"/> holds, searched once.</summary>
+        /// <param name="text">A script the line hands a shell, or code it hands an interpreter.</param>
+        /// <param name="stem">The line's stem.</param>
+        /// <param name="count">How many names the line holds.</param>
+        public static IEnumerable<int> In(string text, string stem, int count)
+        {
+            for (var at = text.IndexOf(stem, StringComparison.Ordinal); at >= 0; at = text.IndexOf(stem, at + stem.Length, StringComparison.Ordinal))
+            {
+                var digits = at + stem.Length;
+                var end = digits;
+
+                while (end < text.Length && char.IsAsciiDigit(text[end]))
+                {
+                    end++;
+                }
+
+                if (end > digits
+                    && text.AsSpan(end).StartsWith(stem, StringComparison.Ordinal)
+                    && int.TryParse(text.AsSpan(digits, end - digits), NumberStyles.None, CultureInfo.InvariantCulture, out var number)
+                    && number < count)
+                {
+                    yield return number;
+                }
+            }
+        }
     }
 }

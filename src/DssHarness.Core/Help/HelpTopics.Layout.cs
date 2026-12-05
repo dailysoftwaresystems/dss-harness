@@ -43,8 +43,8 @@ public static partial class HelpTopics
         (HarnessLayout.ConfigFileRelative, "tracked; the whole contract"),
         ($"{HarnessLayout.WorkflowsDirectoryRelative}/<name>/<name>{HarnessLayout.WorkflowFileExtension}",
             "tracked; one directory per workflow, holding its definition and every file that definition names - its agents, "
-            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file written by init where "
-            + "config.json declares the implementation one"),
+            + $"prompts and schemas ('{ToolPackage.Command} help workflows'); each missing file of one this tool ships "
+            + $"({string.Join(", ", WorkflowTemplates.ShippedWorkflows)}) written by init where config.json declares it"),
         ($"{HarnessLayout.WorkflowsEnvSlotRelative}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the agent clients' keys, NAME=value files, every "
             + $"file merged, no key read from anywhere else; no workflow may be named {HarnessLayout.WorkflowsEnvSlotName}"),
@@ -97,10 +97,16 @@ public static partial class HelpTopics
             + "steps' and of what the advisor spent on the run's own question, its budget's - kept as `spent.advice`, "
             + "its records under `steps/run/advice/<n>/`), and an attempt a crash cut off has its measure completed at the resume from the step's stored "
             + "stream"),
-        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/<launch>/",
-            "ignored; every temporary directory a run's launch and its children keep, one directory a launch (its "
-            + "children's and Claude Code's own process's beside it), made with the launch, held for the run's life "
-            + "and never in the user's own places; taken away whole with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/<launch>-{Agents.Isolation.AgentIsolation.ClaudeCodeTempDirectory}/",
+            "ignored; the temporary directory of a claude-code launch's own process where a mechanism holds it, one "
+            + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
+            + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; "
+            + "taken away whole with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorTempDirectoryName}/{OrchestratorLayout.RerunCopyName}[-<agent>]/",
+            "ignored; the copy of the main tree, or of an agent's tree, that red tests are run again in without one work "
+            + "item's changes: a worktree of the commit the tree stands on, moved to it in place where that moves - made again "
+            + "only where it cannot be, saying why - holding what git ignores only as its own runs leave it; kept between runs "
+            + "and moves so its builds stay incremental, and taken away with its agent and with the run"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{HarnessLayout.OrchestratorArtifactsDirectoryName}/",
             "ignored; the run's artifacts, made with the run and kept for its life: read and copied wherever they "
             + "are asked for while it runs, and taken away with the run's directory"),
@@ -108,6 +114,19 @@ public static partial class HelpTopics
             "ignored; the file one of the run's own file inputs named, copied as the run starts and kept for its life: "
             + "what every step of every session reads for that input, whatever became of the file since, and every agent "
             + "of the run reads; taken away with the run's directory"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.json",
+            "ignored; what one fold, refresh or rebase of a run took of its agent's own change - each declaration and "
+            + "file, both sides of each file by their digests, what led from what it changed before it, as the graph told it "
+            + "or why it could not, and each doubt - written "
+            + "before the entry of folds.json that names it and kept for the run's life"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/<id>.jsonl",
+            "ignored; what the write of one fold of a run wrote into the main tree, written down as it goes: a line for "
+            + "each path with what it left there, and one more before it records what both trees hold as shared - so, "
+            + "where it is cut off, what it wrote is told from what another did; kept for the run's life"),
+        ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/{OrchestratorLayout.OwnChangesDirectoryName}/{OrchestratorLayout.OwnContentsDirectoryName}/<sha256>",
+            "ignored; the bytes of one side of a file an agent of a run changed itself, or of an anchor registry its rows "
+            + "change, each content once: what both trees held or the agent's own, never what a fold merged them to; "
+            + "written before the record that names it and kept for the run's life"),
         ($"{HarnessLayout.OrchestratorsDirectoryName}/<o>/.../<instance>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
             "ignored; in either kind of step, on Linux and macOS: a session a contained child of the step leads while it "
             + "runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what "
@@ -139,6 +158,10 @@ public static partial class HelpTopics
             "ignored; one side-task: its task.json, stored stream, transcript, denials and web, its conversation where "
             + "its client stores one, and its own codebase graph (graph/, its map and each call of the graph tool) where it "
             + $"was given one, and {OrchestratorLayout.StepPagesDirectoryName}/ (the whole result of each ask of more than one page its graph tool answered, and where each page of a call's whole result read_result reads begins, which their later pages read); <task>.owner.json beside it while a side-task holds it open"),
+        ($"{HarnessLayout.SideTasksDirectoryName}/<task>/{OrchestratorLayout.ChildrenDirectoryName}/<session>{OrchestratorLayout.ChildExtension}",
+            "ignored; on Linux and macOS: a session or process group what one of the side-task's leg tool calls starts "
+            + "leads while anything is in it, ended by the next run-side-task of the side-task - before anything of it runs - "
+            + "and by list-side-tasks, once its starter has gone, by one that runs outside it"),
         ($"{HarnessLayout.MutationsDirectoryName}/",
             $"contents ignored, {HarnessLayout.GitKeepFileName} tracked; the tree's mutation workers, in every tree, never "
             + $"sent to a host by sync ('{ToolPackage.Command} help mutations')"),
@@ -167,6 +190,11 @@ public static partial class HelpTopics
         ($"{HarnessLayout.MutationRecordDirectoryRelative}/",
             "ignores itself; each leg's verdicts of its mutation arms, with what each was judged on, in the main checkout "
             + "('help mutations')"),
+        ($"{HarnessLayout.BuildsSaidDirectoryRelative}/",
+            "ignores itself; what each .NET build of a leg in the tree said of what it made as it ended, by its build "
+            + "directory and project, which its tests are held to and its own work cannot write - replaced as the next build "
+            + "of that directory begins - and which project each thing the builds of a directory made was made of, added to as "
+            + "each ends; gone with the directory, a build of it from clean, or the tree"),
         (AnchorSettings.DefaultPendingAnchorsPath, "tracked; live anchors (anchors.pendingAnchorsPath)"),
         (AnchorSettings.DefaultDoneAnchorsPath, "tracked; closed anchors (anchors.doneAnchorsPath)"),
     ];

@@ -33,21 +33,23 @@ public static partial class HelpTopics
 {
     /// <summary>
     /// The harness's own tools, built for the API clients: each from the one table that gives them, its bounds from the
-    /// types that hold them, the paths, the commands and the fetch each from its owner.
+    /// types that hold them, the paths, the leg tools and the fetch each from its owner.
     /// </summary>
     private static string ToolRuntimeProse()
     {
-        var defaults = Agents.AgentCommandSettings.Default;
         var tools = string.Join(
             "; ",
-            Agents.Runtime.AgentTools.All(defaults).Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
+            Agents.Runtime.AgentTools.Registry.Select(tool => $"{tool.Name} ({tool.Needs.ToString().ToLowerInvariant()}{(tool.Barrier ? ", alone in its turn" : string.Empty)})"));
 
         return "The tool runtime is the harness's own tools, built for the API clients to give their agents in place of a "
             + "client's own - the claude-api and glm clients below - and serving the claude-code client every one of them "
             + "through the engine's tool server, each under the "
-            + $"capability that gives it: {tools}. The run's reporter is given "
-            + $"{string.Join(", ", Agents.Runtime.AgentTools.All(defaults).Where(tool => Agents.Policy.AgentPolicyGround.ReporterCapabilities.Contains(tool.Needs)).Select(tool => tool.Name))}, "
-            + "those that read, and no other. Each call is decided before it runs and recorded: a tool the step was not given, or "
+            + $"capability that gives it: {tools}; the run's {Agents.AgentGraphSupport.ToolName} wherever the run gives it, whatever the step's "
+            + "capabilities. The run's reporter is given "
+            + $"{string.Join(", ", Agents.Runtime.AgentTools.ReportersTools.Select(tool => tool.Name))}, "
+            + "those that read inside its one root, and no other. "
+            + $"The page {Agents.Runtime.AgentTools.DocumentAddress} says each tool: its name on each client, its input, what it answers and may touch, and what it refuses. "
+            + "Each call is decided before it runs and recorded: a tool the step was not given, or "
             + "an input its schema does not hold, is refused with how the tool is called; a path is read against the agent's "
             + "working directory, refused spelled empty, with a NUL or a leading ~ - on Windows also a share or a device's "
             + $"prefix, a device's name ({string.Join(", ", Agents.Runtime.ConfinedPaths.DeviceNames.Take(4))} and the rest), "
@@ -71,15 +73,34 @@ public static partial class HelpTopics
             + "and every line search_files matches is given, with as many lines of context as are asked - each file beneath the "
             + "directory searched decided as its own read, so one that holds a credential slot (the main checkout holds the "
             + "tool's own) is searched with the slot's files left out and counted, never read; its "
-            + "max_results is refused, naming page. A replace or an insert needs its file viewed "
+            + "max_results is refused, naming page. "
+            + $"{Agents.Runtime.AgentTools.GitHistory} reads the history of the git repository the agent's working directory is in "
+            + $"through the harness's own git - {string.Join(", ", Agents.Runtime.GitHistoryTool.Operations.Select(operation => operation.Op))}, "
+            + "each operation taking its own members alone - every commit a call names, a ref's name or a hash with steps to an "
+            + "ancestor and no other form of git's revision grammar, resolved to its id before git reads it, every file an answer "
+            + "would show decided as its own read, one the agent may not read left out and counted, never shown, and no filter "
+            + "the configuration names - whatever the tree's attributes ask of it - external diff, text conversion or hook run. "
+            + $"{Agents.Runtime.AgentTools.HarnessRead} runs one of this tool's own verbs that read local state alone - "
+            + $"{string.Join(", ", Agents.Runtime.HarnessReadVerbs.Served.Select(verb => verb.Name))} - as a child of the tool in the "
+            + "agent's working directory, run as a phase is, with the environment every child of an agent has, and answers with "
+            + "what the verb answers, its JSON document where it has one; each of the verb's options is a member of its own, a "
+            + "text that begins with '-' or '@' is refused, a commit's name it hands git (check-anchor-balance's base) is held to "
+            + "a ref's name or a hash with steps to an ancestor as git_history's is, and so are every other verb and an option "
+            + "that reaches GitHub or a host with the person's own access refused, each with why; every git the verb runs meets "
+            + "a tree an isolated agent works "
+            + "over through its mirror, by the pins the launch recorded, and runs no filter the configuration names. "
+            + "A replace or an insert needs its file viewed "
             + "first, by its content: one that changed since is refused, nothing written, and an edit keeps the file's "
             + "encoding (UTF-8 with or without its mark, UTF-16 by its mark), its line endings and whether it ends with a "
-            + "newline. A command is an argument list, never a shell string, decided whole where it starts, run as a phase "
-            + "is - contained, ended whole with what it started, its log kept beside the stream - until it ends, or for the "
-            + $"time its call names (1 to {Agents.AgentCommandSettings.MostTimeoutSeconds} s, what a command's timer holds), "
-            + "else for agentPolicy.commandTimeoutSeconds where it is given, stopped sooner where it "
-            + "prints nothing for as long as the step's stall bound and by the step's own bounds - its timeoutMinutes and its "
-            + $"budget; agentPolicy.maxCommandTimeoutSeconds is retired and refused, naming what bounds a command; a command line holding a secret, a word holding a NUL, or on Windows a batch file's argument holding what cmd.exe reads again ({Processes.BatchFiles.Said}) or what the shell expands, is refused. Its environment, and the claude child's before its own names are set, loses every name the "
+            + "newline. No tool runs a command: the leg tools - "
+            + $"{Agents.AgentMeasureSupport.ToolName}, {Agents.AgentLegCalls.BuildToolName} and {Agents.AgentLegCalls.RunRunnerToolName}, under run, "
+            + "given where the repository declares legs ('help workflows') - build, test and run only what config.json "
+            + "declares, through the harness's own services as a leg step does, each bounded as a leg step is - its legs' own "
+            + "bounds, the step's stallSeconds, timeoutMinutes and budget; agentPolicy.commandTimeoutSeconds and "
+            + "maxCommandTimeoutSeconds are retired and refused, and so is a Run(...) rule, each saying what to delete. "
+            + $"A call of a tool an earlier release gave - {string.Join(", ", Agents.Runtime.AgentTools.RetiredTools.Select(tool => tool.Name))}, "
+            + "which a conversation that release began still declares - is refused, saying which of the step's own tools do its work now. "
+            + $"The environment of {Agents.Runtime.AgentTools.HarnessRead}'s child, and the claude child's before its own names are set, loses every name the "
             + "configuration appoints and every secret-shaped name - ending "
             + $"{string.Join(", ", Agents.AgentChildEnvironment.SecretSuffixes)}, in any case - but those "
             + "agentPolicy.keepEnvironment gives back; an appointed name is never given back. web_fetch is the harness's own "
@@ -120,7 +141,8 @@ public static partial class HelpTopics
             + "among the files written; a wholeFile is alone in its turn too, for the reads beside it are narrowed by what it "
             + "lifts, the graph's other reads running with the other reads. The step's view is synced after "
             + "each write - by the paths it wrote, a directory moved or deleted by every file beneath it - and whole after "
-            + "each command, on every client, and the graph tool answers from what each sync leaves. Calls that read run together, "
+            + "each runner that writes the tree, read as its last leg in the tree ends, still inside what its legs hold of the tree, on every client, "
+            + "and the graph tool answers from what each sync leaves. Calls that read run together, "
             + $"as many at once as one of every {CodebaseGraphService.ReadShare} of the machine's processors, one at the least - "
             + "the share the graph's own reading keeps beside a build - a call that writes or runs alone, every call answered in "
             + $"the order of the calls; an answer longer than a page - {Pages.PageRoom.ModelAnswer:N0} characters, its header "
@@ -128,7 +150,7 @@ public static partial class HelpTopics
             + "the digest of its call's whole id, and given as its first page, whose header says how many pages it holds, how "
             + $"{Agents.Runtime.AgentTools.ReadResult} gives the next and where the whole is - nothing of it cut. "
             + $"{Agents.Runtime.AgentTools.ReadResult} reads a call's "
-            + "whole result there by the call's id - an answer kept so, and every command's output - a page at a time, page 1 where "
+            + "whole result there by the call's id - an answer kept so - a page at a time, page 1 where "
             + "none is asked: each page of whole lines, a line wider than a page given in pieces marked …, and every page of a result "
             + "of more than one page saying how to ask for the next with page, from 1; a page past the last is refused with its "
             + $"range, and an id no result is kept for is refused. It reads too a message of the agent's a compaction gave by "

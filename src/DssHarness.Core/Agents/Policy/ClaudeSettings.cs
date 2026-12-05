@@ -125,7 +125,11 @@ public static class ClaudeSettings
     /// </summary>
     /// <param name="tools">Every tool the launch has, by Claude Code's own names: the engine's tool server's, and a side-task's own web tools.</param>
     /// <param name="ground">The launch's ground: its restrictions and the roots it reads and writes.</param>
-    /// <param name="comparison">How a name in a pattern and a name in a path compare: the case rule of the tree the path is in.</param>
+    /// <param name="names">
+    /// How names compare beneath each root, as the ground gives it, where a match leaves a deny rule out: as that root's own
+    /// volume compares them (<see cref="FileSystem.PathCase.Permitting"/>). Every place denied is kept by each spelling it
+    /// is given.
+    /// </param>
     /// <param name="isolated">
     /// Whether the launch runs whole inside the operating system's isolation of this tool's: Claude Code's own sandbox is
     /// then turned off (<c>"sandbox": {"enabled": false}</c>), over any the user's settings ask for - no mechanism of this
@@ -133,10 +137,11 @@ public static class ClaudeSettings
     /// sandbox of Claude Code's would fail what it starts; on Windows Claude Code has none of its own.
     /// </param>
     /// <param name="cacheTtl">How long the launch's requests are cached (<see cref="CacheTtlOf"/>); five minutes where none is given.</param>
-    public static string Render(IReadOnlyList<string> tools, AgentPolicyGround ground, StringComparison comparison, bool isolated = false, string? cacheTtl = null)
+    public static string Render(IReadOnlyList<string> tools, AgentPolicyGround ground, Func<string, StringComparison> names, bool isolated = false, string? cacheTtl = null)
     {
         ArgumentNullException.ThrowIfNull(tools);
         ArgumentNullException.ThrowIfNull(ground);
+        ArgumentNullException.ThrowIfNull(names);
 
         using var stream = new MemoryStream();
 
@@ -177,7 +182,7 @@ public static class ClaudeSettings
             writer.WriteEndArray();
             writer.WriteStartArray("deny");
 
-            foreach (var deny in DenyRules(ground, comparison))
+            foreach (var deny in DenyRules(ground, names))
             {
                 writer.WriteStringValue(deny);
             }
@@ -193,32 +198,35 @@ public static class ClaudeSettings
 
     /// <summary>
     /// The deny rules of one ground: a read of each credential slot and Claude Code directory, and of
-    /// each place the user keeps credentials in - all a directory holds, a file itself - and
-    /// each restriction as Claude Code spells its own - a <c>Run</c> rule a <c>Bash</c> prefix rule,
-    /// a path rule absolute once for each root of the launch, but where its pattern there would
+    /// each place the user keeps credentials in that a reader can tell - all a directory holds, a file itself - and
+    /// each restriction as Claude Code spells its own - a path rule absolute once for each root of
+    /// the launch, but where its pattern there would
     /// cover a root the launch writes, a <c>Write</c> rule as an <c>Edit</c> rule, a <c>Web</c> rule a <c>WebFetch</c> domain rule and, where it
     /// refuses the web whole, <c>WebSearch</c> beside it.
     /// </summary>
-    private static IEnumerable<string> DenyRules(AgentPolicyGround ground, StringComparison comparison)
+    private static IEnumerable<string> DenyRules(AgentPolicyGround ground, Func<string, StringComparison> names)
     {
-        var roots = ground.Roots(comparison)
-            .Select(root => root.Replace('\\', '/'))
-            .Distinct(StringComparer.FromComparison(comparison))
+        // Each place by each spelling it is given: two spellings of one place deny it twice, and two places are never taken
+        // for one, whose deny would then be left out. Each root with how names compare beneath it, as its own volume says.
+        var roots = ground.Roots(StringComparison.Ordinal)
+            .Select(root => (Text: root.Replace('\\', '/'), Names: names(root)))
+            .DistinctBy(root => root.Text, StringComparer.Ordinal)
             .ToList();
 
         var writable = ground.WritableRoots
             .Select(root => root.Replace('\\', '/'))
-            .Distinct(StringComparer.FromComparison(comparison))
+            .Distinct(StringComparer.Ordinal)
             .ToList();
 
         // The places no file tool of an agent reads, whole: a search over a directory above one is
         // left without what it holds.
-        foreach (var place in ground.SlotDirectories.Concat(ground.ClaudeCodeDirectories).Select(place => place.Replace('\\', '/')).Distinct(StringComparer.FromComparison(comparison)))
+        foreach (var place in ground.SlotDirectories.Concat(ground.ClaudeCodeDirectories).Select(place => place.Replace('\\', '/')).Distinct(StringComparer.Ordinal))
         {
             yield return $"Read({Absolute(place)}/**)";
         }
 
-        foreach (var place in ground.CredentialPlaces.DistinctBy(place => place.Path, StringComparer.FromComparison(comparison)))
+        // One no reader can tell is no rule's: a launch whose ground holds one is never begun (HiddenPlace.Unplaced).
+        foreach (var place in ground.CredentialPlaces.Where(place => place.Unplaced is null).DistinctBy(place => place.Path, StringComparer.Ordinal))
         {
             yield return place.Directory ? $"Read({Absolute(place.Path.Replace('\\', '/'))}/**)" : $"Read({Absolute(place.Path.Replace('\\', '/'))})";
         }
@@ -229,16 +237,9 @@ public static class ClaudeSettings
 
             switch (rule.Verb)
             {
-                case AgentRuleVerb.Run:
-                    yield return rule.Pattern.EndsWith(" *", StringComparison.Ordinal)
-                        ? $"Bash({rule.Pattern[..^2]}:*)"
-                        : $"Bash({rule.Pattern})";
-
-                    break;
-
                 case AgentRuleVerb.Write:
                 case AgentRuleVerb.Read:
-                    foreach (var deny in PathDenyRules(rule, roots, writable, comparison))
+                    foreach (var deny in PathDenyRules(rule, roots, writable))
                     {
                         yield return deny;
                     }
@@ -258,10 +259,13 @@ public static class ClaudeSettings
         }
     }
 
-    /// <summary>One path rule as Claude Code's own, absolute once for each root, but where its pattern there would cover a root the launch writes.</summary>
-    private static IEnumerable<string> PathDenyRules(AgentRule rule, IReadOnlyList<string> roots, IReadOnlyList<string> writable, StringComparison comparison)
+    /// <summary>
+    /// One path rule as Claude Code's own, absolute once for each root, but where its pattern there would cover a root the
+    /// launch writes, as names compare beneath that root.
+    /// </summary>
+    private static IEnumerable<string> PathDenyRules(AgentRule rule, IReadOnlyList<(string Text, StringComparison Names)> roots, IReadOnlyList<string> writable)
     {
-        foreach (var root in roots)
+        foreach (var (root, comparison) in roots)
         {
             // A rule whose path would cover a root the launch writes is not written for that root:
             // Claude Code's deny rules know no exception, and the engine - which does - holds the

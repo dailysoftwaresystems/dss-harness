@@ -1,9 +1,11 @@
 using System.Globalization;
 using System.Text.Json;
 using System.Text.RegularExpressions;
+using System.Xml.Linq;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Agents.Policy;
+using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
@@ -22,6 +24,8 @@ using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Runs;
 using DssHarness.Core.Sync;
+using DssHarness.Core.Testing;
+using DssHarness.Core.Testing.Shards;
 
 namespace DssHarness.Tests;
 
@@ -64,15 +68,16 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             "agentPolicy what an agent may do beyond the rules built into the tool: restrictions, each one rule string, that only ever refuse - "
-                + "Run(git push *), Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied to every agent of every run under this "
-                + "configuration, beside a workflow's definitions and steps; webDomains, the allow list of every page an agent reads and every "
+                + "Write(.github/**), Read(secrets/**), Web(pastebin.com) - applied to every agent of every run under this "
+                + "configuration, beside a workflow's definitions and steps, a Run(...) rule retired and refused, for no agent runs a "
+                + "command; webDomains, the allow list of every page an agent reads and every "
                 + "result a search gives - a search source's own requests are held to the Web(...) rules alone (left out, any "
                 + "address); worktreeRules (true where nothing is said) and protectedPaths (true too), the switches of the rule sets "
-                + "'help agent-clients' names; keepEnvironment, the secret-shaped names a command an agent runs keeps; "
-                + "commandTimeoutSeconds, how long one runs where its call names no time - left out, until it ends, stopped where it "
-                + "prints nothing for the step's stallSeconds and by the step's own bounds - and a call names any time to 2147483 s; "
-                + "maxCommandTimeoutSeconds is retired, and refused; isolation, required or preferred (required where nothing is said), whether "
-                + "an agent that may run a command starts where this machine cannot isolate its commands; hiddenPlaces, more places "
+                + "'help agent-clients' names; keepEnvironment, the secret-shaped names the claude child and harness_read's child keep; "
+                + "commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, and refused - a leg tool is bounded as a leg step is, "
+                + "by its legs' own bounds, the step's stallSeconds, timeoutMinutes and budget; isolation, required or preferred "
+                + "(required where nothing is said), whether what the agents write is built, tested and run where this machine cannot isolate it; "
+                + "hiddenPlaces, more places "
                 + "the user keeps credentials in, each a whole path or one under ~/, hidden beside the declared ones, which it never "
                 + "takes away ('help agent-clients')",
             config,
@@ -124,6 +129,331 @@ public sealed partial class HelpTests
                 + "test application of the solution is given the same arguments - a repository whose test projects share one "
                 + "adds it, with the files it writes.",
             said,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config and shards topics, the README and the architecture each say that a dotnet test on Microsoft.Testing.Platform
+    /// whose applications write xUnit v3's own report runs them one at a time, and why - in a run as in each shard - and
+    /// that another value of the option is refused: the rule is DotnetTest's, and each says the option it owns.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysThePlatformsApplicationsRunOneAtATime_WhereXunitWritesItsReport()
+    {
+        var option = DotnetTest.ParallelApplicationsOption;
+
+        Assert.Contains(
+            $"Where they write xUnit v3's own report (--report-xunit-trx, or any option that begins {DotnetTest.XunitReports}, by one "
+                + "dash or two and in any case, as the platform reads an option) - asked by the args, by a response file they name "
+                + "after @, read as dotnet reads one until its own arguments end at a -- (each line an argument, a file a line names "
+                + "read in turn, once however many name it, where it is named last) and as each application reads one after it (the words of each line, a "
+                + "double quote holding white space in one, a file a word names read in turn, once however many name it, where it is named last), by a variable they start with - the leg's, its host's, or one the "
+                + "harness was itself started with - which the platform reads as its configuration "
+                + $"({TestingPlatformConfiguration.OptionsSection}__ and the option's name, in any case), or by "
+                + $"an application's configuration file, the one {TestingPlatformConfiguration.Option} names or else the one beside each "
+                + "application the leg's build made - which "
+                + "xUnit v3 names by the user, the machine and the microsecond each application started in - never by the "
+                + "application - in the one results directory they all write to, dotnet test there is started to run them one "
+                + $"at a time - {option} 1, last of its own arguments, before the -- or the response file that ends them, in a run "
+                + "as in each of its shards - so two never write one file and lose a report; another value of that option, or none, "
+                + "is refused, naming it.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "xUnit v3 names its report by the microsecond an application started in, so dotnet test is given "
+                + $"{option} 1 and runs them one at a time, and another value of that option is refused ('help config').",
+            Prose.Words(HelpText.Of("shards").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "- asked by the args, by a response file they name (`@file`, read as `dotnet` reads one until its own arguments end at "
+                + "a `--`, and after it as each application reads one: the words of each line, a double quote holding white space in "
+                + "one; a file a file names read in turn, once however many name it, where it is named last), by a variable they start with (the leg's, its host's, or one the harness "
+                + "was itself started with), which the platform reads "
+                + $"as its configuration (`{TestingPlatformConfiguration.OptionsSection}__` and the option's name), or by an application's "
+                + "configuration file (the one "
+                + $"`{TestingPlatformConfiguration.Option}` names, or else its `<application>.testconfig.json`) - which xUnit v3 names "
+                + "by the user, the machine and the microsecond each application started in, in the one results directory they all "
+                + $"write to, `dotnet test` is started to run them one at a time - `{option} 1`, in a run as in each of its shards - so "
+                + "two never write one file and lose a report; another value of that option is refused.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"is started to run them one at a time, `{option} 1` last of its own arguments, in a run as in each shard - before the "
+                + "`--` that ends them, or the response file whose lines hold it, as `dotnet` reads them "
+                + $"(`{nameof(DotnetTest)}.{nameof(DotnetTest.Added)}`, the one placement of all the harness adds to `dotnet test`'s own "
+                + "- a listing's `--list-tests`, a shard's results directory, VSTest's filter and logger); another "
+                + "value of that option, or none, is refused naming it, before the build where the leg's args ask for the report "
+                + $"and after the listing where a shard's does (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneApplicationAtATime)}`, "
+                + $"the one owner, which `{nameof(TestService)}` asks of every command of a leg's tests and "
+                + $"`{nameof(ShardedTests)}` of each shard's, and of the whole command they are held to, whatever strategy gave it - "
+                + "a shard form's among them).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"What asks for it is read wherever it is (`{nameof(DotnetTest)}.{nameof(DotnetTest.Asked)}`), an option by its name as "
+                + "the platform reads one - one dash or two, never three, in any case, up to a `:` or `=` (2.5.1's `CommandLineParser`, "
+                + $"read; `{nameof(DotnetTest)}.{nameof(DotnetTest.OptionName)}`, which the targets file's pattern is made to agree "
+                + $"with): the command's arguments (`{nameof(DotnetTest)}.{nameof(DotnetTest.Given)}`); in the place of one that names a "
+                + "response file after `@`, until `dotnet`'s own arguments end, the lines that file holds, read as `dotnet`'s own "
+                + "command line reads one (the SDK's parser's `TokenPerLine`, read of 10.0.115) by "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileLines)}` - a line that names "
+                + "another file read in turn, once however many name it, what it gives standing where it is named last "
+                + "(`ResponseFileWalk`, so the work is linear in the files and the names of them), and a `--` among them ending its own there, as System.CommandLine reads what a file gives "
+                + "it in its place - and after them the words each application reads of one: each line trimmed, none that is blank or "
+                + "starts with a `#`, parted at white space but where a double quote holds it, each quote left out, a word that names "
+                + "another file read in turn, once alike (2.5.1's `ResponseFileHelper`, read) by "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.ResponseFileWords)}`, which the witness "
+                + "reads a response file a project gives its application by too, a file that one names read there where MSBuild "
+                + "hashed it as the tests began; each from where the command starts, one that is not there, cannot be read, holds a quote it does "
+                + "not close or names one it is read of standing as it is, as each refuses it before any test runs; what a property "
+                + "they give MSBuild hands the "
+                + $"applications, word by word (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`, below); each option a variable the "
+                + "applications start with turns on - all of them: its host's and its invocation's over what the harness's own process "
+                + "gives every program it starts, the shell's or the CI job's, here or on the host whose own harness runs the leg "
+                + $"(`{nameof(IProcessRunner)}.{nameof(IProcessRunner.Sees)}`, of `{nameof(ProcessRunner)}.{nameof(ProcessRunner.Sees)}`), "
+                + "and over them each one the arguments give with `-e` - as the platform reads every variable it is started with as "
+                + "its configuration, by its name in any case, each `__` a `:`, after its command line and before its file (2.5.1's "
+                + "`EnvironmentVariablesConfigurationProvider`, read), by the one reader of that reading, "
+                + $"`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.OptionOf)}`, which the witness reads a "
+                + "variable a project gives its application by too; and each option the configuration file of a test "
+                + $"application turns on, by its name in any case - the one `{TestingPlatformConfiguration.Option}` names, which is read "
+                + "before the build, or else the one beside each test application the leg's build made, as MSBuild said them as each "
+                + $"project's build ended (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.TestApplications)}`), which is read as the "
+                + "tests start, a run of them whole as each shard - by the one reader of that file "
+                + $"(`{nameof(TestingPlatformConfiguration)}.{nameof(TestingPlatformConfiguration.Entries)}`), through no link; one "
+                + "that cannot be read is refused, for nothing could say what it asks.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say what is judged only where the witness hears MSBuild - where
+    /// the args name {buildArgs} and the leg built its project - and what alone is read elsewhere.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatIsNotJudgedWithoutTheWitness()
+    {
+        const string Said = "elsewhere none of it is judged, before the tests or after them - what a project hands its applications, the "
+            + "configuration file beside each application, where dotnet test starts each application, and in a run whole a report the "
+            + "args name one file for, of which nothing then says how many applications write it, as a listing does in shards - and "
+            + "only the args are read, from where dotnet test starts: their response files, a property after -p:, the variables the "
+            + "applications start with and the configuration file " + TestingPlatformConfiguration.Option + " names.";
+
+        Assert.Contains(
+            $"All that MSBuild says is heard where the args name {{{LegPathNames.BuildArgs}}} and the leg built its project; {Said}",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"All that MSBuild says is heard where the args name `{{{LegPathNames.BuildArgs}}}` and the leg built its project; "
+                + Said.Replace("-p:", "`-p:`", StringComparison.Ordinal)
+                    .Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
+                    .Replace(TestingPlatformConfiguration.Option, $"`{TestingPlatformConfiguration.Option}`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"All that MSBuild says is heard by the witness alone, which there is where the args name `{{{LegPathNames.BuildArgs}}}` and "
+                + $"the leg built its project (`{nameof(TestService)}`). Elsewhere none of it is judged, before the tests or after them",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and where `dotnet test` starts each application, since nothing says a project's RunWorkingDirectory. Only the args are "
+                + "read then, from where `dotnet test` starts",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that what the args hand the test applications is read from
+    /// where dotnet test starts each - its project's RunWorkingDirectory, as the build said it - and proves nothing where the
+    /// projects said different ones, naming the owners in the architecture.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatTheApplicationsAreHandedIsReadFromWhereTheyStart()
+    {
+        const string Said = "A response file, a results directory, a configuration file or run settings the args hand the applications, "
+            + "each reads from where dotnet test starts it - its project's RunWorkingDirectory, as the build said it - and the harness "
+            + "reads it there; where the projects of the leg's build said different ones, it is not read, and the tests prove nothing. "
+            + "So too where the run's own records say they started elsewhere than the build said, as a property only the tests are "
+            + "given can move them.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Said.Replace("dotnet test", "`dotnet test`", StringComparison.Ordinal)
+                .Replace("RunWorkingDirectory", "`RunWorkingDirectory`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "as the last build's record says it for every test project "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ApplicationsStart)}`, carried by `{nameof(SplitTests)}."
+                + $"{nameof(SplitTests.ApplicationsStart)}`), or where `dotnet test` starts where the project names none; `dotnet test`'s "
+                + "own response files are read from where it starts. A listing starts each application there - where the records say "
+                + "directories of their own, each in its own project's (`MSBuildWitness.ApplicationStarts`, `SplitTests.StartOf`), and "
+                + "reads what it is handed from there. Where the records say "
+                + "more directories than one, or one does not say it, none of what the applications read from there is read, and the "
+                + $"leg's tests prove nothing for what it names (`{nameof(DotnetTest)}.{nameof(DotnetTest.Unplaced)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say what an MSBuild older than the first that makes digests
+    /// leaves unknown - the run settings file a project gives VSTest, a file a project hands the applications, a report's
+    /// name a property after -p: gives - which SDKs those are, and that a newer one whose calibration is not the harness's
+    /// is read so too; by the gate the code holds.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysWhatAnMSBuildOlderThanTheDigestsLeavesUnknown()
+    {
+        var said = $"An MSBuild older than {MSBuildWitness.DigestsSince} - the .NET SDKs 8.0.1xx and 8.0.2xx; one older than 17.8 says "
+            + "nothing at all - says no path a project hands the applications, so the run settings file a project gives VSTest, a "
+            + "response, configuration or run settings file a project hands the applications, and a report's file name a property "
+            + "after -p: gives are not known, and the tests prove nothing where they count; so too where a newer MSBuild's digest "
+            + "of the harness's calibration text is not the harness's own, which the leg says.";
+
+        Assert.Contains(said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(said.Replace("-p:", "`-p:`", StringComparison.Ordinal), Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            $"says such a value as `_` - the .NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at "
+                + "all): there the run settings file a project gives VSTest, a response, configuration or run settings file a "
+                + "project hands the applications, and a report's file name a property after `-p:` gives are not known, and the "
+                + "tests prove nothing where they count.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic and the README each say that every value given at run time is said by a digest alone, and that a
+    /// file a value or a project names is said by its path where it is the tree's or a package's content - read there - and
+    /// read nowhere else; the architecture names the owners of the lookup and of why one is not read.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAFileOfTheTreeOrAPackageIsShown_AndEveryOtherValueIsADigest()
+    {
+        const string Said = "The targets file says a value given at run time - an option's, a results directory, a report's name, "
+            + "whatever the args, a variable or a response file give - by a keyed digest alone, as it may hold a secret; a file "
+            + "such a value or a project names that is in the tree is said by its path from the tree's root, and one below the "
+            + "NuGet package root as it is, as the repository's or a package's own content, and the harness reads each there; "
+            + "one in neither is not read, and the tests prove nothing where it counts, saying so.";
+
+        Assert.Contains(Said, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(Said, Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains(
+            "and the harness reads it there by one lookup of its digest (`MSBuildWitness.ShownOf`), each file a word names asked "
+                + "by one lookup of an index of the record's files made once, never walking the tree; one "
+                + "in neither - named by a value, or by a response file in turn - is not read, and the property is unread, saying "
+                + $"why by the one owner of which files those are (`MSBuildWitness.UnshownOf`, `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Unshown)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that a report given one file's name - an option that ends
+    /// -filename, a VSTest logger's LogFileName - is written over by each application: refused where the results read it,
+    /// said on the leg's line where they do not; and the architecture says why VSTest's TRX logger, given no name, loses none.
+    /// Each says a project naming such a file in what MSBuild hands its applications is held to the same after the run, and
+    /// the architecture by what, and that the targets file says where a report goes as it is.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysAReportOfOneFileIsWrittenOverByEachApplication()
+    {
+        const string Rule = "A report they are given one file's name for - an option that begins --report- and ends -filename, in any "
+            + "spelling the platform reads, or a VSTest logger's LogFileName - each application writes over the one before it, where "
+            + "they share a results directory: "
+            + "refused before the tests run where the run's results are read from that file, and said on the leg's line where they "
+            + "are not.";
+
+        Assert.Contains(Rule, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Rule.Replace("--report- and ends -filename", "`--report-` and ends `-filename`", StringComparison.Ordinal)
+                .Replace(DotnetTest.LoggerFileName, $"`{DotnetTest.LoggerFileName}`", StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"refused over several assemblies, naming the option (`{nameof(DotnetOptions)}.{nameof(DotnetOptions.RefuseOneReportOf)}`); "
+                + "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` "
+                + "are read from any such file, which would then say one application's tests alone, and each other is said on the leg's "
+                + $"line (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFile)}`, over the test applications the witness says the build "
+                + $"made, and `{nameof(DeclaredFiles)}.{nameof(DeclaredFiles.Names)}`",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        const string Handed = "Where a project names such a file in what MSBuild hands its applications - "
+            + "TestingPlatformCommandLineArguments, StartArguments or RunArguments, or a file one of those names - as MSBuild says it "
+            + "as the tests start, it is held to the same after they ran: the tests prove nothing where the run's results are read "
+            + "from that file, naming each project, the property and the file, and it is said on the leg's line where they are not.";
+
+        Assert.Contains(Handed, Prose.Words(HelpText.Of("config").StandardOutput), StringComparison.Ordinal);
+        Assert.Contains(
+            Handed.Replace(
+                "TestingPlatformCommandLineArguments, StartArguments or RunArguments",
+                "`TestingPlatformCommandLineArguments`, `StartArguments` or `RunArguments`",
+                StringComparison.Ordinal),
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"is held to the same rule after the tests ran (`{nameof(DotnetTest)}.{nameof(DotnetTest.OneReportFileHanded)}`, over "
+                + $"`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.ReportsHanded)}`): the targets file never says the value of "
+                + "`--results-directory`, nor of an option that begins `--report-` and ends `-filename` "
+                + $"(`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.KeptValues)}`), as a value may be a secret, but a digest of the "
+                + $"path it names, keyed by a key of the witness's own that no file holds (`{nameof(ReportDigest)}`, the variable "
+                + $"`{MSBuildWitness.DigestKey}`), and the harness alone judges it, by asking whether each file the leg's results read "
+                + "is the one a digest was made of.",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        // How each option the platform's applications read is read, said wherever it is: each sentence the code holds to.
+        foreach (var sentence in new[]
+        {
+            "a response file before its `--` read as `dotnet` reads one, its lines in its place, a file a line names in turn, once "
+                + "however many name it, where it is named last, a `--` among them ending what `dotnet` keeps (`DotnetTest.Given`)",
+            "What the command gives the applications is read as each reads it (`DotnetTest.ApplicationsRead`): what `dotnet test` "
+                + "hands it, a response file it names by its words, and each option by one dash or two and in any case (`DotnetTest.IsOption`)",
+            "what `dotnet test` keeps for itself, by its own spelling, each of them from its one list (`DotnetTest.PropertyOptions`, "
+                + "`DotnetTest.VariableOptions` among `DotnetTest.OwnValues`), joined to its value or not.",
+            "by one dash or two and in any case, as `DotnetTest.OptionBegins` reads one)",
+            "each record with the strictest way its processes were to meet it, and each ask with whether the targets file read it (`DotnetTest.Lost`).",
+            "what it could not read, of a record nothing of which MSBuild refused, is why the tests prove nothing - of one it refused, "
+                + "it is said of none, as that process ran no test; said, a note on the leg's line.",
+            "word by word, a response file among them read as the application reads one (`DotnetTest.Handed`)",
+            "Elsewhere none of it is judged, before the tests or after them: what a project hands its applications - a property, a file "
+                + "one names, a variable it gives them - since no targets file is imported to read it; the configuration file beside "
+                + "each application, since nothing says which applications the build made; and in a run whole a report the args name "
+                + "one file for, since nothing says how many applications write it",
+            "in shards over what `DotnetTest.ApplicationGiven` reads of what each application is given and the response files it names",
+            "in a run whole every such report is judged, and the run is refused before the tests start where the run's `results` are "
+                + "read from any such file",
+            "compared as the directory's file system compares names, by which `Find` finds it there - asked once of the leg, of the "
+                + "nearest directory of the results directory that is made, as a run whole judges it before that one is: `PathCase.Nearest`).",
+            "The file is placed under the results directory the applications read, wherever they read it - a property, after `--`, in a "
+                + "response file, in any spelling - else the one `dotnet test`'s own arguments give them (`DotnetTest.WrittenUnder`, over "
+                + "`DotnetTest.ResultsDirectoryGiven`, which the platform's shards read too: a shard is given its own only where that "
+                + "names none, and one it names is held to the shard's place, `TestApplications.Problem`).",
+            "read as each reader reads them (`TestApplications.Listing`, over `DotnetTest.Words`): `dotnet test`'s listing and each "
+                + "application's are given a response file that holds one as the words it holds but those, one that holds none as it is "
+                + "named, one that gives no word where it is named - named again later, where its words stand - left out there, and a "
+                + "response file after a report's option is never taken for its value.",
+            "But one whose files reach a file named again later is never given as it is named, though it holds none: read so, it "
+                + "gives that file's words again where they do not stand, a report's option among them where they hold one, so it is "
+                + "given as the words that stand under it but those (`ResponseFileWalk.Ordered` says of each argument "
+                + "whether all it gives as it is named stands under it).",
+            "Every property is held to it after the run, whoever gave it, and a file a note before the run named is not said again, "
+                + "whether a value names it as it is or by a digest.",
+            $"An MSBuild older than {MSBuildWitness.DigestsSince} (`{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.DigestsSince)}`), whose "
+                + "`StableStringHash` takes no algorithm, as its documentation says, makes no digest and says such a value as `_` - the "
+                + ".NET SDKs 8.0.1xx and 8.0.2xx (MSBuild 17.8 and 17.9; an older one says nothing at all)",
+            "each record says MSBuild's version and its digest, under the witness's key, of a fixed calibration text "
+                + $"(`{nameof(ReportDigest)}.{nameof(ReportDigest.Calibration)}`, a character of each length UTF-8 gives one and letters "
+                + "of both cases), which the harness makes too (`MSBuildWitness.Calibrated`, through which every record is read); where "
+                + "the two differ, as it is or in upper case, or MSBuild made none, every digest of the record is read as `_` and each "
+                + "file it hashed under one as a file not hashed, so whatever needs one takes the safe side, and the message says why "
+                + "(`MSBuildWitness.Said.Undigested`).",
+        })
+        {
+            Assert.Contains(sentence, Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+        }
+
+        Assert.Contains(
+            "Given no name, VSTest's TRX logger loses nothing: it names its file by the user, the machine and the second, and makes "
+                + "it new, taking the next name - `[1]` after it, and so on - where another process made that one first",
+            Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
 
@@ -249,7 +579,7 @@ public sealed partial class HelpTests
 
         foreach (var text in new[]
         {
-            "filterArg, excludeArg and labelArg, so one set of options serves every runner. For",
+            "filterArg, excludeArg and labelArg, so one set of options serves every runner. Each is",
             "ctest, '-R' chooses tests by name, '-L' chooses them by label and '-LE' leaves a label",
             "apart - ctest leaves out only what every -LE matches - declares excludeJoin, and several",
             "one the sync made, or one it took over. Each sync makes its HEAD name the commit this",
@@ -279,12 +609,64 @@ public sealed partial class HelpTests
             "--filter, and dart test runs only a test every --name matches - so the units reach",
             "each as one value joined by '|', the join the harness knows each of the three reads",
             "as alternatives, where its invocation declares no filterJoin; init writes none.",
+            "So are flutter test, dart test started by dart run or fvm, jest, vitest, Playwright",
+            "only a test every --name matches, jest reads every -t as one expression joined by ',',",
+            "vitest refuses a second -t, and Playwright's --grep and PHPUnit's --filter keep only",
+            "does not begin with a letter or a digit, or holds '/', '@' or '#' - is refused, to be",
+            "argument holds what cmd reads as its own, a '|' joining units among it.",
+            "are held to the same where their command shows them; one started by a script of its",
+            "given its value in the next argument, or in its own where it ends with '=', as",
+            "GoogleTest keeps only the last --gtest_filter=, and reads every pattern after a '-' as",
+            "one to leave out: its units are joined by ':', and one of several that holds a '-' is",
+            "without its '=' is refused, for given its value apart GoogleTest prints its help, runs",
+            "dart test that is declared with a '='.",
             "declares. A workflow's test step gives its filter's units the same way.",
+            "the test invocation's env, and its",
+            "shard form's where its tests are split by one",
             "given - of several filter units, where it is so of every one. With excludeArg '-LE',",
         })
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
         }
+    }
+
+    /// <summary>
+    /// Each property that the witness of a leg's tests holds them to is named in the config topic and in the architecture,
+    /// and the topic says what each can come from, that none is said, and what of a project's own the witness does not tell
+    /// from the SDK's.
+    /// </summary>
+    [Fact]
+    public void ConfigTopic_NamesEachPropertyThatCanLeaveTestsOut()
+    {
+        var topic = Prose.Words(HelpText.Of("config").StandardOutput);
+        var properties = XElement.Parse(MSBuildWitness.Targets).Descendants()
+            .Where(element => element.Name.LocalName is "_DssHarnessSets" or "_DssHarnessGives")
+            .Select(element => (string)element.Attribute("Include")!)
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.Equal(12, properties.Count);
+        Assert.All(properties, property =>
+        {
+            Assert.Contains(property, topic, StringComparison.Ordinal);
+            Assert.Contains($"`{property}`", Prose.Document("docs", "architecture.md"), StringComparison.Ordinal);
+        });
+        Assert.Contains(
+            "where what its args do not give can leave tests out or pass tests that failed, which it names, never saying what it holds: ",
+            topic,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            " - each of which a project, a file it imports or that stands beside the tests, a variable or a response file can set, and is to leave to the leg's args;",
+            topic,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Build logic of a project's own that does what the SDK's does is not told from the SDK's, as nothing says which "
+            + "file a target or a task comes from: a target of its own that calls ShowCallOfVSTestTaskWithParameter or "
+            + "_TestRunStart, which the targets of the SDK and of the platform call just before their task starts the tests, "
+            + "and then runs something else; a UsingTask of its own for VSTestTask, which runs in place of the SDK's where it "
+            + "comes ahead of it or says Override; or a test adapter of its own, as VSTestTestAdapterPath can name, which runs "
+            + "and reports what it likes.",
+            topic,
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -301,8 +683,54 @@ public sealed partial class HelpTests
             "A combination's directory is kept between builds, and its build system decides",
             "  - a compiler CMake identified is not what is at its path now: CMake identifies a",
             "  - an input that changed since that build began is dated no later than the newest",
-            "  - nothing can say: no record of what it was built from, the files git tracks",
-            "DEPENDS is not remade. A project's rebuildableFormats says which files are inputs,",
+            "  - what a CMake or .NET build is given is not what the last one there was, which",
+            $"    {MSBuildResponseFiles.AboveName} or {MSBuildResponseFiles.BesideName} it reads, with the files and the",
+            "    or a linker reads, such as CFLAGS, for .NET Configuration or Platform - but",
+            "    PATH, and where temporary files go, only where the configuration sets them;",
+            "    read, or MSBuild made one thing there of more than one project, as of one that",
+            "  - for .NET, a file that says what there is to build - .csproj, .vbproj, .fsproj,",
+            "    packages.lock.json, git tracking it or not - was added, changed or removed, whatever",
+            "    its date, as Visual Studio changes a .csproj.user: MSBuild compares the dates of",
+            "    that is imported by any other kind of name is not seen to",
+            "  - for CMake or .NET, a file of the tree is gone, and the directory holds one with",
+            "    its name and a size it had, at any build since the directory was started: a step",
+            "    remove that; or a link of the tree, or a junction, leads elsewhere, or took a",
+            "  - for CMake, a file came, or is gone, that a compile may include or ask for now, and",
+            "    what its compiles read is not told: it is neither ninja nor make that built there,",
+            "    again all that is in doubt, as where that is outside the build directory, or reached",
+            "  - for CMake, a link of the tree to a directory came, or is gone, or one in the",
+            "  - for CMake, what the rules made as this build began, or as one that did not",
+            "    again, as it does where only the configure of that one read a file of the tree",
+            "    that changed; or neither ninja nor make builds it, or one in it, and so",
+            "  - for CMake, a file that the build phase changed, and that no rule makes, changed",
+            "A CMake build that finds one of these only once it has begun starts again from clean in",
+            "the same run, and once: one from clean has nothing of an earlier build to doubt.",
+            "  - for CMake, a source that another build can have generated, as it is outside",
+            "  - for CMake, the cache is to go, as below, for a file that changed, and the build",
+            "that one alone changes. Each project that ExternalProject builds there is configured",
+            "ExternalProject builds a project once, unless it is given BUILD_ALWAYS, and sees no",
+            "change of its sources. So where a file of the tree came, changed or is gone, its own",
+            "configure of one read it, that is configured without its cache first. CMake records",
+            "nothing of a plain file(GLOB), which only a configure takes again: so where a file came",
+            "a file its configure read, that is configured again over its cache; and so it is where",
+            "its own cmake, run on the script CMake writes for a glob with CONFIGURE_DEPENDS, says",
+            "that one finds otherwise now, wherever it looks, or configured without its cache where",
+            "for a CMake build that ExternalProject runs, ran in that phase or not, as a step of its",
+            "its configure or its download does, nor what a plain glob of a directory elsewhere",
+            "ninja asks when a file was written that none of its rules makes before it runs any, and",
+            "runs again; but not where the file holds what the last build that finished left in it,",
+            "neither ninja nor make sees a file that comes with a date no later than that of what was",
+            "that comes with the date it had and another length or content, as an archive whose",
+            "So where a file came, or is gone, and ninja or make built there, each output whose",
+            "to it - through any link, or into a framework as Apple's compilers look there - from",
+            "that of a file the compile read. One made in a project that ExternalProject builds is",
+            "what it made counts for the next, as does each file of the tree written again since it",
+            "CMake keeps in its cache what an option's default, a find or a check came to,",
+            "  - nothing can say: no record of what it was built from, or of what a CMake or",
+            "    .NET build was given, as an earlier version made none; a CMake, MSBuild or",
+            "DEPENDS is not remade, nor one that a link makes of a library its linker finds by",
+            "name, nor one an MSBuild target of the project's own makes of",
+            "list. A project's rebuildableFormats says which files are inputs,",
         })
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
@@ -365,7 +793,7 @@ public sealed partial class HelpTests
             layout.StandardOutput,
             StringComparison.Ordinal);
         Assert.Contains(
-            "each missing file written by init where config.json declares the implementation one",
+            "each missing file of one this tool ships (implementation, shard-tests) written by init where config.json declares it",
             Prose.Words(layout.StandardOutput),
             StringComparison.Ordinal);
 
@@ -403,6 +831,45 @@ public sealed partial class HelpTests
                 + "pattern matched in time linear in what it reads, so one holding a backreference, a lookaround or an atomic group is "
                 + "refused, naming it",
             config,
+            StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The config topic, the README and the architecture each say that a project asking for xUnit v3's own report in what
+    /// MSBuild hands its application, which nothing reads before the tests start, is refused by MSBuild as its tests start
+    /// where the run's results are read and said where not, and that what the args give before the build is read first.
+    /// </summary>
+    [Fact]
+    public void EveryDocument_SaysMSBuildRefusesAProjectAskingForXunitsReport_WhereItsApplicationsRunSideBySide()
+    {
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - TestingPlatformCommandLineArguments, "
+                + "StartArguments or RunArguments, a file one of those names, or a variable the project gives it - which nothing reads "
+                + "before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are about "
+                + "to start where the run's results are read, so no test runs, and the leg fails naming it and the property - what a "
+                + "file or a variable asks, which MSBuild does not read, leaves the tests unwitnessed, unless MSBuild refused that "
+                + "project - and it is said on the leg's line where they are not. "
+                + "What the args give before the build - one of those properties after -p:, or a variable after -e - is read with them, "
+                + "and has the applications run one at a time first.",
+            Prose.Words(HelpText.Of("config").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where a project asks for xUnit v3's own report in what MSBuild hands its application - `TestingPlatformCommandLineArguments`, "
+                + "`StartArguments` or `RunArguments`, a file one of those names, or a variable the project gives it - which nothing "
+                + "reads before the tests start, and its applications run side by side, MSBuild refuses that project as its tests are "
+                + "about to start where the run's results are read, so no test runs, and the leg fails naming it and the property",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            $"and the targets file is told the verdict, never what it is made of, as a variable of that process alone (`{nameof(MSBuildWitness)}."
+                + $"{nameof(MSBuildWitness.RefusesReports)}`, given by `{nameof(MSBuildWitness)}.{nameof(MSBuildWitness.Saying)}`).",
+            Prose.Document("docs", "architecture.md"),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "by the rule's own reading, first: one of those properties after any spelling the SDK gives that option - `--property`, "
+                + "`-property`, `/property`, `/p`, `-p`, `--p` (its `PropertyOption` of `CommonOptions`) - word by word, a response file among "
+                + $"them read as the application reads one (`{nameof(DotnetTest)}.{nameof(DotnetTest.Handed)}`)",
+            Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
     }
 }

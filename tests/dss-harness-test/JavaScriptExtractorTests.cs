@@ -394,6 +394,11 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
         {
             Nodes = [new("javascript:a", CodeNodeKinds.Member, (1, 1))],
         },
+
+        // A runner's configuration whose loads are named from the root its runner reads - test.root before root - and one a
+        // root it cannot tell names: a change of how either is read is a change of the stored extract.
+        new("web/vite.config.js", "export default {\n  root: 'client',\n  test: { root: 'spec', setupFiles: ['./setup.js', { inner: ['./more.js'] }] },\n};\n"),
+        new("api/vitest.config.js", "export default { root: process.env.ROOT, test: { globalSetup: './global.js' } };\n"),
     ];
 
     /// <summary>
@@ -656,9 +661,10 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
 
     /// <summary>
     /// A require is bound in whichever declarator of a statement it stands, its type written or not, and one whose value
-    /// is more - a call of what it answers, a pattern of a member of it - imports its file with no name bound; exports.k =
-    /// require(...) exports that file's namespace by k, not its names; an import or a require whose specifier the code
-    /// computes is marked dynamic and imports nothing.
+    /// is more - a call of what it answers, a pattern of a member of it - imports its file with no name bound, and once more
+    /// by a prefix no name of the code is, what it takes of the file used through that; exports.k = require(...) exports
+    /// that file's namespace by k, not its names; an import or a require whose specifier the code computes is marked
+    /// dynamic and imports nothing.
     /// </summary>
     [Fact]
     public void ARequireInAnyDeclarator_IsBound_AndOneTheCodeComputesIsDynamic()
@@ -679,9 +685,19 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             """);
 
         Assert.Equal(
-            [("path", "path", null, false), ("./util", "util", null, false), ("./config", null, "", false), ("./polyfill", null, "", false), ("./utils", null, "", false), ("./routes", null, "", false), ("./a", null, "", false), ("express", null, "", false)],
+            [
+                ("path", "path", null, false), ("./util", "util", null, false), ("./config", null, "", false), ("./polyfill", null, "", false), ("./utils", null, "", false),
+                ("./routes", null, "", false), ("./routes", "'./routes'", null, false), ("./a", null, "", false), ("./a", "'./a'", null, false),
+                ("express", null, "", false), ("express", "'express'", null, false),
+            ],
             extract.Imports.Where(import => !import.Fallback).Select(import => (import.Target, import.Prefix, import.Show is null ? null : string.Join(',', import.Show), import.Export)));
-        Assert.Equal(3, extract.Dynamic.Count(dynamic => dynamic.Why.EndsWith("of a module the code computes", StringComparison.Ordinal)));
+        Assert.Equal(
+            [("default", "'./routes'"), ("b", "'./a'"), ("Router", "'express'")],
+            extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Prefix && reference.Kind == CodeEdgeKinds.Uses)
+                .Select(reference => (reference.Name, extract.Written(reference.Qualifier))));
+        Assert.Equal(
+            Enumerable.Repeat((JsReading.ComputedImport, true), 3),
+            extract.Dynamic.Where(dynamic => dynamic.Why.EndsWith("of a module the code computes", StringComparison.Ordinal)).Select(dynamic => (dynamic.Kind, dynamic.Reflects)));
 
         var typed = new TypeScriptExtractor().Extract(new CodeFileInput("src/p.ts", "const pkg: PackageJson = require('../package.json');\npkg.version();"));
 
@@ -1855,7 +1871,8 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
     /// <summary>
     /// AMD's own dependencies - <c>require</c>, <c>exports</c> and <c>module</c> - are the loader's objects, no module: given by
     /// the factory's dependencies or by its parameters' names alone, none is an import, and the body's <c>require('./x')</c> is
-    /// an import as CommonJS's is.
+    /// an import as CommonJS's is; what the body takes of it there (<c>require('./tax').rate</c>) is used through a second import
+    /// of it, by its specifier quoted - the one name no code writes.
     /// </summary>
     [Fact]
     public void AnAmdFactorysOwnDependencies_AreNoImports_AndItsRequireImports()
@@ -1867,7 +1884,7 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             """);
 
         Assert.Equal(
-            [("./cart", (string?)"cart"), ("./tax", null)],
+            [("./cart", (string?)"cart"), ("./tax", null), ("./tax", "'./tax'")],
             extract.Imports.Where(import => import.Target is "require" or "exports" or "module" or "./cart" or "./tax").Select(import => (import.Target, import.Prefix)));
     }
 
@@ -2004,6 +2021,31 @@ public sealed class JavaScriptExtractorTests : CodeGraphExtractorContractTests<J
             """);
 
         Assert.Equal([".ok", ".b"], extract.References.Where(reference => reference.Qualifier?.Kind == CodeQualifierKinds.Selector).Select(reference => reference.Name));
+    }
+
+    /// <summary>
+    /// What a runner's configuration has it load is read once however deep the keys of its name nest inside one another's
+    /// values - a transformer's options that hold another set-up - each a part of the outermost's, and however deep its
+    /// lists nest: imported once, in work linear in what is written (<see cref="LinearWork.Holds"/>), never a reading of the
+    /// rest of the value for each key inside it, nor a call for each level.
+    /// </summary>
+    [Fact]
+    public void WhatARunnersConfigurationLoads_IsReadOnce_HoweverDeepItsKeysNest()
+    {
+        static string Nested(int depth)
+        {
+            var value = "{ setupFiles: [['./a.js']] }";
+
+            for (var at = 0; at < depth; at++)
+            {
+                value = $"{{ transform: {{ js: ['x', {value}] }} }}";
+            }
+
+            return $"module.exports = {value};\n";
+        }
+
+        Assert.Equal(Read("jest.config.js", Nested(1)).Imports, Read("jest.config.js", Nested(6)).Imports);
+        LinearWork.Holds(depth => () => Read("jest.config.js", Nested(depth)), 60, "keys of what a runner loads inside one another");
     }
 
     private static FileExtract Read(string path, string text) => new JavaScriptExtractor().Extract(new CodeFileInput(path, text));

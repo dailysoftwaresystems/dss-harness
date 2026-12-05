@@ -38,6 +38,20 @@ public static partial class GitRemotes
     /// <summary>The remote looked for where nothing names one: the one git's own clone names.</summary>
     public const string ConventionalRemote = "origin";
 
+    /// <summary>
+    /// Whether git reads a remote of the name <paramref name="word"/> from its legacy files - <c>remotes/&lt;name&gt;</c>
+    /// and <c>branches/&lt;name&gt;</c> of the common directory (git's <c>valid_remote_nick</c>): a word that is not empty,
+    /// <c>.</c> or <c>..</c>, and holds no directory separator. A remote its configuration names is git's by any name that
+    /// does not start with <c>/</c> (<see cref="Chosen"/>).
+    /// </summary>
+    /// <param name="word">The word the command line gives.</param>
+    public static bool IsNick(string word)
+    {
+        ArgumentNullException.ThrowIfNull(word);
+
+        return word is not ("" or "." or "..") && !word.Contains('/') && !word.Contains(Path.DirectorySeparatorChar);
+    }
+
     /// <summary>The address <paramref name="remote"/> fetches from, as git's configuration says it.</summary>
     /// <param name="gitClient">Git.</param>
     /// <param name="directory">A directory inside the repository.</param>

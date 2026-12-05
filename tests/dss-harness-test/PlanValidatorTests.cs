@@ -240,6 +240,51 @@ public sealed class PlanValidatorTests : IDisposable
         Assert.Empty(await CheckAsync(repository, Item(tests: ["OneTests", "OtherTests"]), Item("two", "src/two/**", noTests: "it carries a document")));
     }
 
+    /// <summary>
+    /// P-C9: what an item says it has still to write is among its tests - one that is not would never be tested - and is a
+    /// list of units; left out, nothing is still to be written.
+    /// </summary>
+    [Fact]
+    public async Task ANewTestThatIsNotAmongTheItemsTests_IsAProblem_AsIsNoListOfUnits()
+    {
+        var (_, repository) = await RepositoryAsync();
+        var elsewhere = Item(tests: ["OneTests"]);
+        elsewhere["newTests"] = new JsonArray("OneTests", "OtherTests", "OtherTests");
+        var shapeless = Item("two", "src/two/**");
+        shapeless["newTests"] = "TwoTests";
+
+        Assert.Equal(
+            [
+                "work item 'one' names 'OtherTests' in newTests and not in tests: an item is tested on its tests alone, so name it there too, or take it out of newTests",
+                "work item 'two' gives newTests that are not a list of units: each entry is one of its tests no test is there for until the item writes it",
+            ],
+            await CheckAsync(repository, elsewhere, shapeless));
+
+        var sound = Item(tests: ["OneTests", "NewTests"]);
+        sound["newTests"] = new JsonArray("NewTests");
+
+        Assert.Empty(await CheckAsync(repository, sound, Item("two", "src/two/**")));
+    }
+
+    /// <summary>
+    /// The tests that are there before any item is built: every unit the items name, each once and in order, but those any
+    /// item has still to write - which another item that names one finds no more there - and one that is blank; an item
+    /// whose tests are no list names none.
+    /// </summary>
+    [Fact]
+    public void TheTestsThatAreThereAlready_AreEveryUnitNoItemHasStillToWrite()
+    {
+        var one = Item(tests: ["SharedTests", "NewTests", "OneTests"]);
+        one["newTests"] = new JsonArray("NewTests");
+        var shapeless = Item("three", "src/three/**");
+        shapeless["tests"] = "ThreeTests";
+
+        Assert.Equal(
+            ["SharedTests", "OneTests", "TwoTests"],
+            PlanValidator.ExistingTests([one, Item("two", "src/two/**", tests: ["NewTests", "SharedTests", " ", "TwoTests"]), shapeless, null]));
+        Assert.Empty(PlanValidator.ExistingTests([Item(noTests: "it carries a document")]));
+    }
+
     /// <summary>P-C2: a class id is used once in a plan, for findings, records and the ledger name a class by it.</summary>
     [Fact]
     public async Task AClassIdUsedTwiceInThePlan_IsAProblem()

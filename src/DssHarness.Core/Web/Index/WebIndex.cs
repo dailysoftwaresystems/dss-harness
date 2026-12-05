@@ -423,7 +423,7 @@ public sealed class WebIndex
 
         try
         {
-            using var line = JsonDocument.Parse(bytes, Json.JsonDepth.Document);
+            using var line = Json.JsonDepth.ParseDocument(bytes);
             var root = line.RootElement;
 
             address = root.GetProperty("address").GetString()!;
@@ -542,7 +542,7 @@ public sealed class WebIndex
 
         try
         {
-            using var document = JsonDocument.Parse(line, Json.JsonDepth.Document);
+            using var document = Json.JsonDepth.ParseDocument(line);
             return document.RootElement.GetProperty("text").GetString();
         }
         catch (Exception ex) when (ex is JsonException or KeyNotFoundException or InvalidOperationException)
@@ -567,7 +567,7 @@ public sealed class WebIndex
             }
 
             var bytes = line.ToArray();
-            using var document = JsonDocument.Parse(bytes, Json.JsonDepth.Document);
+            using var document = Json.JsonDepth.ParseDocument(bytes);
 
             return document.RootElement.TryGetProperty("address", out var address) && address.GetString() == page.Address ? bytes : null;
         }

@@ -93,15 +93,25 @@ public sealed partial class HelpTests
                 + "waits behind its tenant's debt for ever. A credit is kept only while the tenant has a unit waiting, and never carried past what its share would give undoubled.",
             string.Create(
                 CultureInfo.InvariantCulture,
-                $"A unit's cost is the median of the newest {UnitDurations.Kept} times a unit of its name - its repository, its command and its leg, or a sweep's worker or arm - held its slot on this machine, in minutes, and {UnitDurations.Quantum} where none is kept"),
+                $"A unit's cost is the median of the newest {UnitDurations.Kept} times a unit of its name - its repository, its command and its leg, a sweep's worker or arm, or a shard - held its slot on this machine, in minutes, and {UnitDurations.Quantum} where none is kept"),
             "and a WSL sweep, sent whole as one unit, is charged its whole time, its tenant owing that much before its next unit starts - repaid the faster once that unit has "
                 + "waited past ageAfterMinutes.",
             "The unit the order puts first that does not fit - its own count allows fewer legs at once than hold slots - holds back every unit behind it until it fits, so none is passed for ever.",
             string.Create(
                 CultureInfo.InvariantCulture,
                 $"from 0, where the share is past any cost - a tenant's debt is gone in one round, though no round credits it past its weight times its priority - and each tenant's units go in the order they asked, to the most minutes a span of time holds, {AdmissionSettings.MostAgeAfterMinutes} ({AdmissionSettings.DefaultAgeAfterMinutes})"),
-            "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations",
-            $"once, at least 1 ({AdmissionSettings.MachinesProcessors}); shown by queue, asked by no step yet",
+            "what the queue weighs each unit by and each tenant's deficit in admission-<machine id>.queue.json, the times units of each name held their slots in admission-<machine id>.durations, and the room the legs claim in "
+                + "admission-<machine id>.room.json; and the same three of the process class's in admission-<machine id>.process.json, .process.queue.json and "
+                + ".process.durations, which a build from before shards asked for slots never reads",
+            "one class of a machine's dispatch queue: heavy legs, the shards of legs' tests ('help shards') and reasoning agents, each with its own capacity. "
+                + "Heavy legs and shards ask it, by the one rule below; the agent class is shown with its capacity.",
+            "Every shard takes a slot of its class, whether or not the machine declares admission - where it does not, by the built-in values - "
+                + "while only a declared one has heavy legs wait and reads the memory and the room.",
+            "A shard asks for its slot alone: its leg, which holds its own slot all the while, claimed the room, and the memory is read for a "
+                + "shard that would run beside another of its leg's, before it asks for anything.",
+            $"a machine where none declares one takes every leg at once, though no more shards than {AdmissionSettings.MachinesProcessors}.",
+            "the memory in use a leg holding a slot starts below, and each shard of its tests that would run beside another of them, above 0",
+            $"command on it, at least 1 ({AdmissionSettings.MachinesProcessors})",
             $"once, at least 1 ({AdmissionSettings.DefaultAgents}); shown by queue, asked by no agent yet",
         })
         {
@@ -137,7 +147,8 @@ public sealed partial class HelpTests
     /// Where the help names this tool's per-user directory - the admission topic's records, the mutations topic's fixture -
     /// it names the variable of the tool's own that moves it, read first on every system, the isolation's caches below it,
     /// an empty value counted as unset, and the refusal of any other value that names no directory - the settings file's
-    /// and a heavy leg's; each name read from the code.
+    /// and a heavy leg's; and that the places' locks and the launches' records are the account's, which no variable moves;
+    /// each name read from the code.
     /// </summary>
     [Fact]
     public async Task TheHelp_NamesTheToolsOwnVariable_WhereverItNamesTheToolsPerUserDirectory()
@@ -152,7 +163,15 @@ public sealed partial class HelpTests
                 + "another program keeps in the home or the user data. Set empty, it counts as unset on every system, as the XDG variables' empty "
                 + "values do. Set to anything else that is not a fully qualified path, it names no directory: nothing is read "
                 + "from or kept in the default in its place - the settings file is refused as one that cannot be read, and a heavy leg, whose "
-                + "slot is kept there, is refused - each naming it.",
+                + "slot is kept there, is refused - each naming it. The lock of every mirror's place and the record of what each launch's "
+                + $"work writes are the account's, never the variable's: they are kept in {UserState.IsolationDirectoryName} in the cache "
+                + "directory each system keeps below the account's home as the system keeps it - the passwd entry's on Linux and macOS, the "
+                + $"profile folder on Windows - which no variable moves, {UserState.Variable}, XDG_CACHE_HOME, LOCALAPPDATA and HOME among "
+                + "them, so every process of the account, whatever it was given, holds one lock for a place and reads every launch's record. "
+                + "Two accounts hold two: a place two accounts work in at once - one repository each may write, the tool of each run over it - "
+                + "is guarded by no one lock of the tool's, so a mirror's place is held apart only among one account's processes; what guards "
+                + "the repository itself lives with it, so every account meets it - git's own lock files in the git directory, which the way "
+                + $"back from a mirror takes as a git does, and the run lock in the main checkout's {HarnessLayout.DirectoryName}/{HarnessLayout.LockFileName}.",
             admission,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -195,8 +214,9 @@ public sealed partial class HelpTests
             "process, run, and since when it asked, never the machine's name, which only the record keeps",
             "A wait with only legs of its own run ahead of it - holding slots, or in line first: a command's WSL leg behind its Windows legs, "
                 + "asked for at once - is certain to end and does not count: its line says they are its own, and a refusal after it says how much "
-                + "of the wait did not count. Another command's leg in line ahead makes it count, whoever holds the slots. On an ssh host, the "
-                + "legs one command sends there ask under that command's run, and at its run's priority.",
+                + "of the wait did not count. Another command's leg in line ahead makes it count, whoever holds the slots. A command that a "
+                + "shard of a test started waits for that wait alone ('help shards'). On an ssh host, the legs one command sends there ask "
+                + "under that command's run, and at its run's priority.",
         })
         {
             Assert.Contains(expected, said, StringComparison.Ordinal);

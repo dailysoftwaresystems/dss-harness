@@ -258,7 +258,7 @@ public sealed partial class GitClient
         // of which it does not - of those it stopped at before, the commit taken, and those the asker's own stops at.
         // git reads a commit recorded so as one with no parent, and one not recorded with a parent missing as damage.
         var shallow = await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false);
-        var before = ReadShallow(shallow);
+        var before = ReadShallow(directory, shallow);
         var after = await BoundaryAsync(directory, [.. before, commit, .. boundary], cancellationToken).ConfigureAwait(false);
         var stops = after;
 
@@ -449,19 +449,16 @@ public sealed partial class GitClient
 
     /// <summary>The commits the history of the repository at <paramref name="directory"/> stops at; none where it holds every one.</summary>
     private async Task<IReadOnlyList<string>> ListShallowAsync(string directory, CancellationToken cancellationToken)
-        => ReadShallow(await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false));
+        => ReadShallow(directory, await GitPathAsync(directory, "shallow", "find where git records where history stops", cancellationToken).ConfigureAwait(false));
 
-    private static List<string> ReadShallow(string path)
+    /// <summary>The commits <paramref name="path"/>, of the repository at <paramref name="directory"/>, records, read through its directory held (<see cref="GitDirectoryFiles"/>).</summary>
+    private List<string> ReadShallow(string directory, string path)
     {
         try
         {
-            return File.Exists(path)
-                ? [.. File.ReadAllLines(path).Select(line => line.Trim()).Where(line => line.Length > 0)]
+            return GitDirectoryFiles.Read(_fileSystem, directory, path, WorkWrites) is { } read
+                ? [.. Encoding.ASCII.GetString(read).Split('\n').Select(line => line.Trim()).Where(line => line.Length > 0)]
                 : [];
-        }
-        catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
-        {
-            return [];
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
@@ -661,21 +658,13 @@ public sealed partial class GitClient
 
         // Each commit as its object names its parents: asked of git any other way, one recorded as where history stops
         // is answered as having none.
-        var read = await RunForBytesAsync(
-                directory,
-                ["cat-file", "--batch"],
-                cancellationToken,
-                string.Concat(asked.Select(id => id + "^{commit}\n")))
+        var answers = await ReadBatchAsync(directory, [.. asked.Select(id => id + "^{commit}")], $"read where the history of '{directory}' stops", store: null, cancellationToken)
             .ConfigureAwait(false);
-
-        Ensure(read, $"read where the history of '{directory}' stops");
-
-        var answers = new BatchAnswers(read.StandardOutput);
         var parents = new Dictionary<string, IReadOnlyList<string>>(StringComparer.Ordinal);
 
-        foreach (var id in asked)
+        foreach (var (id, answer) in asked.Zip(answers))
         {
-            if (answers.Next() is { Type: "commit" } commit)
+            if (answer is { Type: "commit" } commit)
             {
                 parents[id] = ParentsNamedBy(commit.Content);
             }

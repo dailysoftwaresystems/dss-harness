@@ -1,4 +1,5 @@
 using System.IO.Compression;
+using System.Runtime.Versioning;
 using System.Security.Cryptography;
 using System.Text;
 using System.Text.Json.Nodes;
@@ -112,7 +113,8 @@ public sealed class FlowOutputLogsTests
 
     /// <summary>
     /// Left out, each named with why and none of it in the zip: every link or junction, never followed; every key store and
-    /// dotenv file at any depth, a directory of one whole, in any case, and the shared copy of one an agent was handed; the
+    /// dotenv file at any depth, a directory of one whole, in any case, and each copy the run keeps of one by its digest -
+    /// one an agent was handed, or a side of one an agent changed itself; each such side no record that reads names; the
     /// run's temp; the graph's caches - its map and its sync kept - and each agent's worktree, outside the run. A folder
     /// all of whose entries are left out is kept as one that holds nothing.
     /// </summary>
@@ -163,6 +165,33 @@ public sealed class FlowOutputLogsTests
         Directory.CreateDirectory(scene.Run.SharedDirectory("a1"));
         File.WriteAllText(scene.Run.SharedFile("a1", handedKey), "SECRET=1\n");
         File.WriteAllText(scene.Run.SharedFile("a1", handedFile), "a\n");
+
+        // What its agents changed themselves: a dotenv file and another that one fold names, one a refresh does, one of a
+        // fold whose record does not read, and one of a fold a crash left without its entry.
+        string Kept(string text)
+        {
+            Write(scene.Run, $"changes/contents/{Digest(text)}", text);
+            return Digest(text);
+        }
+
+        static FlowFoldEntry Told(string id)
+            => new(id, "fold", 1, "fold", "a1", FlowFoldEntry.Intended, DateTimeOffset.UnixEpoch, [], [], RecordsWrite: true, Told: true);
+
+        var changedKey = Kept("SECRET=2\n");
+        var changedFile = Kept("b\n");
+        var refreshedFile = Kept("c\n");
+        var unread = Kept("d\n");
+        var ofNoEntry = Kept("e\n");
+        scene.Harness.OrchestrationStore.WriteOwnChanges(
+            scene.Run,
+            "f1",
+            FlowOwnChanges.None with { Sides = [new("config/.env.local", null, new(changedKey)), new("src/b.txt", new(changedFile), null)] });
+        scene.Harness.OrchestrationStore.WriteOwnChanges(scene.Run, "f3", FlowOwnChanges.None with { Sides = [new("src/e.txt", null, new(ofNoEntry))] });
+        scene.Harness.OrchestrationStore.WriteOwnChanges(scene.Run, "m1", FlowOwnChanges.None with { Sides = [new("src/c.txt", null, new(refreshedFile))] });
+        Write(scene.Run, "changes/f2.json", "{\n");
+        _ = scene.Harness.OrchestrationStore.UpdateFolds(
+            scene.Run,
+            ledger => ledger with { Folds = [Told("f1"), Told("f2")], Moves = [new("m1", "take", "a1", DateTimeOffset.UnixEpoch, After: "f2", ["src/c.txt"], Told: true)] });
         var zip = outside.Combine("logs.zip");
 
         await WriteAsync(Logs(scene.Harness), scene, zip);
@@ -175,6 +204,9 @@ public sealed class FlowOutputLogsTests
                 (agent.WorktreePath(scene.Layout)!, "the worktree of agent 'a1', outside the run: the tree it worked in, which git holds; its records and its steps' records say what it did there"),
                 ("run/.env", FlowOutputLogs.KeyStoreWhy),
                 ($"run/agents/a1/shared/{handedKey}", FlowOutputLogs.KeyStoreWhy),
+                .. new[] { (changedKey, FlowOutputLogs.KeyStoreWhy), (unread, FlowOutputLogs.UnnamedWhy), (ofNoEntry, FlowOutputLogs.UnnamedWhy) }
+                    .OrderBy(left => left.Item1, StringComparer.Ordinal)
+                    .Select(left => ($"run/changes/contents/{left.Item1}", left.Item2)),
                 ("run/graph/extracts", FlowOutputLogs.GraphCacheWhy),
                 ("run/graph/graph.json", FlowOutputLogs.GraphCacheWhy),
                 ("run/graph/symbols.jsonl", FlowOutputLogs.GraphCacheWhy),
@@ -196,7 +228,62 @@ public sealed class FlowOutputLogsTests
         Assert.Contains("run/graph/map.md", names);
         Assert.Contains("run/graph/sync.jsonl", names);
         Assert.Contains($"run/agents/a1/shared/{handedFile}", names);
+        Assert.Contains($"run/changes/contents/{changedFile}", names);
+        Assert.Contains($"run/changes/contents/{refreshedFile}", names);
+        Assert.Contains("run/changes/f1.json", names);
+        Assert.Contains("run/changes/f2.json", names);
         Assert.Contains("run/agents/a1/agent.json", names);
+    }
+
+    /// <summary>
+    /// On Linux a name may be any bytes. An entry of the run's directory whose name is no UTF-8 is no entry the zip can
+    /// have, as a zip names its entries in text: it is left out, named by its bytes escaped (<c>caf\xE9.txt</c>) and with
+    /// why, in the manifest's list of what was left out - beside a file named in UTF-8 in the same folder, which is kept as
+    /// any is - and never asked for by what it reads as, which is no name the system takes. macOS keeps no such name; on
+    /// Windows every name is text.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public async Task OnLinux_AnEntryNamedByBytesThatAreNoUtf8_IsLeftOutOfTheZip_SaidByItsBytesEscaped()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux keeps a name that is no UTF-8, as macOS's keeps none; on Windows every name is text.");
+
+        using var scene = await PausedAsync();
+        using var outside = new TempDirectory();
+        byte[] odd = [.. Encoding.UTF8.GetBytes(scene.Run.Directory), (byte)'/', .. "notes"u8.ToArray(), (byte)'/', 0x63, 0x61, 0x66, 0xE9, 0x2E, 0x74, 0x78, 0x74];
+
+        Write(scene.Run, "notes/kept.txt", "kept\n");
+        Assert.SkipUnless(TestLinks.FileByBytes(odd, "odd\n"u8.ToArray()), "This file system keeps no name that is no UTF-8, as macOS's keeps none.");
+
+        var zip = outside.Combine("logs.zip");
+
+        try
+        {
+            await WriteAsync(Logs(scene.Harness), scene, zip);
+        }
+        finally
+        {
+            // By its bytes: the runtime's own removal of the scene cannot name it.
+            TestLinks.RemoveByBytes(odd);
+        }
+
+        var names = Entries(zip).Select(entry => entry.Name).ToList();
+
+        Assert.Contains($"{FlowOutputLogs.RunFolder}/notes/kept.txt", names);
+        Assert.DoesNotContain(names, name => name.Contains('\uFFFD'));
+
+        Assert.Equal(
+            [$"{FlowOutputLogs.RunFolder}/notes/caf\\xE9.txt | {FlowOutputLogs.NoUtf8Why}", .. TempLeftOut().Select(left => LeftLine(left!))],
+            [.. Manifest(zip)["leftOut"]!.AsArray().Select(left => LeftLine(left!)).Order(StringComparer.Ordinal)]);
+    }
+
+    /// <summary>A line of the manifest's list of what was left out: its path, then why, as text that orders.</summary>
+    private static string LeftLine(JsonNode left)
+    {
+        var path = left["path"]!.GetValue<string>();
+        var why = left["why"]!.GetValue<string>();
+
+        return path + " | " + why;
     }
 
     /// <summary>
@@ -368,9 +455,9 @@ public sealed class FlowOutputLogsTests
     /// Where no mask of the session's records stands for the zip - the session could not build the mask of the secrets its
     /// configuration appoints, or the command began no session at all - every place the run's layout marks as kept as it
     /// came is left out whole, each named with why - an agent's evidence and its conversations, a red leg's and a red CI
-    /// job's logs, what a step's agent was handed, a side agent's work, the continuation record - and the records the run's
-    /// masks were applied to are kept beside them: never an unmasked copy of a transcript, a handed file, an agent's own
-    /// work or a log of what its commands printed.
+    /// job's logs, what a step's agent was handed, both sides of what an agent changed itself, a side agent's work, the
+    /// continuation record - and the records the run's masks were applied to are kept beside them: never an unmasked copy
+    /// of a transcript, a handed file, an agent's own work or a log of what its commands printed.
     /// </summary>
     [Theory]
     [InlineData(true)]
@@ -386,6 +473,7 @@ public sealed class FlowOutputLogsTests
         {
             "logs/a1/session.jsonl", "agents/a1/shared/0123", "agents/a1/rows/r.json", "work/a1/scratch.txt", "plans/a1/plan.md", "inputs/spec/spec.md", "notes/kept.txt",
             "remote-workflows/blobs/ab", "agents/a1/evidence/r1/TestResults/env.txt", "agents/a1/sessions/s1/conversation.jsonl",
+            "changes/contents/0123", "changes/f1.json", "changes/f1.jsonl",
             "steps/ci/logs/build.log", "steps/ci/step.json", "agents/a1/steps/fix/logs/a.build.log", "agents/a1/steps/fix/measures/m1/logs/a.test.log",
             "agents/a1/steps/fix/measures/m1/ledger.json", "agents/a1/steps/fix/handed/skills/s/SKILL.md", $"agents/a1/steps/fix/tool-results/{continuation}",
             "agents/a1/steps/fix/tool-results/call-other.txt", "agents/a1/steps/fix/ledger.json", "agents/a1/steps/fix/advice/1/work/x.txt",
@@ -428,6 +516,7 @@ public sealed class FlowOutputLogsTests
                 ("run/analysis/s1/work", unmasked),
                 ("run/artifacts", unmasked),
                 ("run/asks/s1/sessions", unmasked),
+                ("run/changes/contents", unmasked),
                 ("run/inputs", unmasked),
                 ("run/logs/a1", unmasked),
                 ("run/plans", unmasked),
@@ -452,7 +541,7 @@ public sealed class FlowOutputLogsTests
         {
             "run/notes/kept.txt", "run/logs/r1.log", "run/flow.json", "run/steps/ci/step.json", "run/agents/a1/steps/fix/ledger.json",
             "run/agents/a1/steps/fix/measures/m1/ledger.json", "run/agents/a1/steps/fix/tool-results/call-other.txt", "run/agents/a1/steps/fix/advice/1/stream.jsonl",
-            "run/asks/s1/ask.json",
+            "run/asks/s1/ask.json", "run/changes/f1.json",
         })
         {
             Assert.Contains(kept, names);
@@ -613,7 +702,7 @@ public sealed class FlowOutputLogsTests
         // An agent's tree: a repository of its own, which names the main checkout as its own.
         var agent = Path.Combine(new HarnessLayout(root!, root!).WorktreesDirectoryUnder(OrchestrationKit.Settings.Root), "r1", "a1");
         Directory.CreateDirectory(Path.GetDirectoryName(agent)!);
-        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem, repository.Harness.Platform)
+        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem)
             .MakeAsync(root!, DssHarness.Core.Worktrees.WorktreeAddress.Nested("r1", "a1"), agent, Token)).Failure);
 
         foreach (var (refused, inTree) in new[] { (Path.Combine(tree, "r1.log"), root), (Path.Combine(tree, "not", "made", "yet.log"), root), (Path.Combine(tree, "tracked.zip"), root), (Path.Combine(agent, "r1.log"), agent) })
@@ -684,6 +773,43 @@ public sealed class FlowOutputLogsTests
             $"--output-logs names '{refused}', inside the work tree '{linkedRoot}' of the repository's main checkout or an agent's, which does not ignore it: it would be handed to the run's agents as uncommitted state; name a path outside the tree or one git ignores. Nothing was started.",
             await refusing.CheckAsync(refused, ["dssharness"], tree, Token));
         Assert.Null(refusing.Target);
+    }
+
+    /// <summary>
+    /// Where the system takes one letter case for another, a path spelt in another case is in the run's places, by the one
+    /// rule of whether two paths are one place (<see cref="PathCase.Compared"/>): one inside the repository's
+    /// orchestrators is refused, and an agent's tree whose mark names the run's main checkout in another case is the
+    /// run's, a path in it that it does not ignore refused.
+    /// </summary>
+    [Fact]
+    public async Task APathSpeltInAnotherCase_IsInTheRunsPlaces_WhereTheSystemTakesOneCaseForAnother()
+    {
+        Assert.SkipUnless(PathCase.Compared == StringComparison.OrdinalIgnoreCase, "Only a system that takes one letter case for another holds one place spelt in two cases.");
+
+        var (repository, _) = await FlowServiceTests.RepositoryAsync(Paused);
+        using var disposed = repository;
+        var tree = repository.Path;
+        var layout = (await repository.Harness.RepositoryLocator.LocateAsync(tree, Token))!;
+        var inside = Path.Combine(Path.GetDirectoryName(layout.OrchestratorsDirectory)!, Path.GetFileName(layout.OrchestratorsDirectory).ToUpperInvariant(), "logs.zip");
+        var logs = Logs(repository.Harness);
+
+        Assert.Equal(
+            $"--output-logs names '{inside}', inside '{layout.OrchestratorsDirectory}', where every run keeps its own records; name a file outside it. Nothing was started.",
+            await logs.CheckAsync(inside, ["dssharness"], tree, Token));
+
+        // An agent's tree whose mark names the run's main checkout spelt in another case.
+        var root = (await repository.Harness.GitClient.GetRepositoryRootAsync(tree, Token))!;
+        var agent = Path.Combine(new HarnessLayout(root, root).WorktreesDirectoryUnder(OrchestrationKit.Settings.Root), "r1", "a1");
+        Directory.CreateDirectory(Path.GetDirectoryName(agent)!);
+        Assert.Null((await new DssHarness.Core.Worktrees.AgentRepositories(repository.Harness.GitClient, repository.Harness.FileSystem)
+            .MakeAsync(root, DssHarness.Core.Worktrees.WorktreeAddress.Nested("r1", "a1"), agent, Token)).Failure);
+        await repository.Harness.RunGitAsync(agent, ["config", "--file", Path.Combine(agent, ".git", "config"), AgentRepositoryMark.MainCheckoutKey, root.ToUpperInvariant()], Token);
+        var refused = Path.Combine(agent, "r1.log");
+        var refusing = Logs(repository.Harness);
+
+        Assert.Equal(
+            $"--output-logs names '{refused}', inside the work tree '{agent}' of the repository's main checkout or an agent's, which does not ignore it: it would be handed to the run's agents as uncommitted state; name a path outside the tree or one git ignores. Nothing was started.",
+            await refusing.CheckAsync(refused, ["dssharness"], tree, Token));
     }
 
     /// <summary>A relative path is read from the directory the process stands in, whose directories on the way are made.</summary>

@@ -10,7 +10,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="Name">The workflow's name, as <c>workflows</c> in <c>config.json</c> declares it.</param>
 /// <param name="Description">What the workflow is for, in the definition's own words.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents the run may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps that run legs the run may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes the steps of the run that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree the run may have open at once, where the file says.</param>
 /// <param name="MaxRetries">
 /// Retries an incomplete step is given, and a reasoning step whose agent failed, on each model it may use, where the file
@@ -63,6 +65,9 @@ public sealed record WorkflowDefinition(
     FlowAmend? Amend = null,
     IReadOnlyDictionary<string, string>? Texts = null)
 {
+    /// <summary>The processes the steps of a run that run legs may have at once where the file says nothing (<c>maxParallelProcesses</c>).</summary>
+    public const int DefaultParallelProcesses = 1;
+
     /// <summary>The most step instances a run may have where the file says nothing (<c>maxInstances</c>).</summary>
     public const int DefaultMaxInstances = 5_000;
 
@@ -415,7 +420,9 @@ public sealed record WorkflowOutput(
 /// </summary>
 /// <param name="Budget">What the used workflow's own budget says - carried, never applied: the run's budget counts its steps' spend.</param>
 /// <param name="MaxReasoningAgents">Reasoning agents its steps may have at once, where the file says.</param>
-/// <param name="MaxParallelProcesses">Steps running legs its steps may have at once, where the file says.</param>
+/// <param name="MaxParallelProcesses">
+/// Processes those of its steps that run legs may have at once (<see cref="FlowStepRun.Processes"/>), where the file says.
+/// </param>
 /// <param name="MaxOpenAgents">Agents with a worktree its steps may have open at once, where the file says.</param>
 /// <param name="MaxRetries">Retries its steps fall back to where they say none.</param>
 /// <param name="BackoffSeconds">The seconds its steps wait before another try, doubling.</param>
@@ -657,6 +664,22 @@ public sealed record FlowUse(
     }
 
     /// <summary>
+    /// The parallel processes the step at <paramref name="path"/> counts against: the <c>maxParallelProcesses</c> of the
+    /// use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
+    /// <see cref="WorkflowDefinition.DefaultParallelProcesses"/> where neither says.
+    /// </summary>
+    /// <param name="definition">The resolved definition the run holds.</param>
+    /// <param name="path">The step's declaration path.</param>
+    public static int ParallelProcessesOf(WorkflowDefinition definition, string path)
+    {
+        ArgumentNullException.ThrowIfNull(definition);
+
+        return Governing(definition, path, FlowUseKey.MaxParallelProcesses)?.Own.MaxParallelProcesses
+            ?? definition.MaxParallelProcesses
+            ?? WorkflowDefinition.DefaultParallelProcesses;
+    }
+
+    /// <summary>
     /// The priority the legs of the step at <paramref name="path"/> ask the machine's dispatch queue at: the
     /// <c>priority</c> of the use that governs it where one declares it (<see cref="Governing"/>), else the run's own, and
     /// the least a run has where neither says - the one rule every leg step's request reads.
@@ -695,7 +718,7 @@ public enum FlowUseKey
     /// <summary><c>maxReasoningAgents</c>: the reasoning agents its steps may have at once.</summary>
     MaxReasoningAgents,
 
-    /// <summary><c>maxParallelProcesses</c>: the steps running legs its steps may have at once.</summary>
+    /// <summary><c>maxParallelProcesses</c>: the processes those of its steps that run legs may have at once.</summary>
     MaxParallelProcesses,
 
     /// <summary><c>maxOpenAgents</c>: the agents with a worktree its steps may have open at once.</summary>
@@ -991,7 +1014,10 @@ public sealed record WorkflowStep
     /// <summary>The default value of <see cref="GraphFrom"/>: the pack starts from what the step's task names, and the working sets of the work the run holds for it.</summary>
     public const string GraphFromTask = "task";
 
-    /// <summary>The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's tree holds differently from its base.</summary>
+    /// <summary>
+    /// The change-first value of <see cref="GraphFrom"/>: the pack starts from what the step's work item changed itself, or, for a
+    /// step of no item, from what its tree holds differently from its base.
+    /// </summary>
     public const string GraphFromChanges = "changes";
 
     /// <summary>
@@ -1076,15 +1102,52 @@ public sealed record WorkflowStep
     public string? FilterWhen { get; init; } = null;
 
     /// <summary>
+    /// Where a test step's units come from: <see cref="FilterFromNamed"/> (the default), <see cref="FilterFromChanges"/>,
+    /// <see cref="FilterFromBoth"/> or <see cref="FilterFromItems"/>. Absent, the step's filter alone chooses, as it did
+    /// before the word was given.
+    /// </summary>
+    public string? FilterFrom { get; init; } = null;
+
+    /// <summary>The default of <see cref="FilterFrom"/>: the step's filter, as written or as its expression yields, and none where it says none.</summary>
+    public const string FilterFromNamed = "named";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a work item's test step whose units are what the item changed itself affects, found by
+    /// the engine from the run's codebase graph and matched to what each leg's runner lists: a doubt adds tests and never
+    /// removes one.
+    /// </summary>
+    public const string FilterFromChanges = "changes";
+
+    /// <summary>The <see cref="FilterFrom"/> of a work item's test step that runs what its changes affect and the units its filter names, together.</summary>
+    public const string FilterFromBoth = "both";
+
+    /// <summary>
+    /// The <see cref="FilterFrom"/> of a step that runs what the run's work items kept in its record of affected tests,
+    /// together, leg by leg: a leg any item ran whole runs whole, and so does one an item that chose leg by leg holds no
+    /// choice for (<see cref="FlowAffectedTestsFile.Together"/>).
+    /// </summary>
+    public const string FilterFromItems = "items";
+
+    /// <summary>
+    /// The words <see cref="FilterFrom"/> takes, in the order the help and a refusal list them - read by the definition's
+    /// check, the help and the engine alike.
+    /// </summary>
+    public static readonly IReadOnlyList<string> FilterFromWords = [FilterFromNamed, FilterFromChanges, FilterFromBoth, FilterFromItems];
+
+    /// <summary>Whether the step's units are a work item's own changes' (<see cref="FilterFromChanges"/> or <see cref="FilterFromBoth"/>): what the engine asks the graph for.</summary>
+    public bool FiltersByChanges => FilterFrom is FilterFromChanges or FilterFromBoth;
+
+    /// <summary>
     /// The key of the run's record of affected tests (<c>affected-tests.json</c>) a test step keeps its filter's units
     /// under, a template: written whole before the step's legs run, its entry replaced; removed where the step is
-    /// skipped by its <c>when</c>, and where it runs for a work item a plan update takes back.
+    /// skipped by its <c>when</c>, and where it runs for a work item a plan update takes back. A step whose units are its
+    /// item's changes' keeps them under its item, merged and never shrunk, the key filled for a reader.
     /// </summary>
     public string? Affected { get; init; } = null;
 
     /// <summary>
     /// Why a test step whose filter reads no unit runs no test, a template: the step ends skipped, its record saying
-    /// this.
+    /// this - for a step whose units are its item's changes', after the engine's own sentence of what they reached.
     /// </summary>
     public string? NoTests { get; init; } = null;
 
@@ -1096,6 +1159,30 @@ public sealed record WorkflowStep
 
     /// <summary>Whether a test step skips the build and tests what is there.</summary>
     public bool? SkipBuild { get; init; } = null;
+
+    /// <summary>
+    /// How many shards a <c>test</c> step's legs' tests are split into, each a process of its own
+    /// (<see cref="Testing.Shards.ShardSplit"/>); absent or 1, each leg's run in one.
+    /// </summary>
+    public int? Shards { get; init; } = null;
+
+    /// <summary>
+    /// Whether each shard of a <c>test</c> step would have its own instances of its leg's set-ups: read so it is refused by
+    /// its name, whatever it says, until a build supports it.
+    /// </summary>
+    public bool? IsolatedShards { get; init; } = null;
+
+    /// <summary>An expression yielding the leg whose tests a <c>shard-form</c> step's form splits.</summary>
+    public string? Leg { get; init; } = null;
+
+    /// <summary>
+    /// An expression yielding how many shards a <c>shard-form</c> step runs its legs' tests in: its <c>shards</c> key, which
+    /// a <c>test</c> step gives as a whole number (<see cref="Shards"/>).
+    /// </summary>
+    public string? ShardsYielded { get; init; } = null;
+
+    /// <summary>An expression yielding the form a <c>shard-form</c> step keeps where it is shown to hold - an agent's answer.</summary>
+    public string? Form { get; init; } = null;
 
     /// <summary>
     /// Whether a <c>build</c>, <c>test</c> or <c>run</c> step's builds of its legs go on past the units that fail to build,
@@ -1125,14 +1212,59 @@ public sealed record WorkflowStep
     /// <summary>Whether a <c>create-agent</c> step makes its agent with nothing handed to it.</summary>
     public bool? Empty { get; init; } = null;
 
-    /// <summary>The <c>create-agent</c> step whose agent the fold family step works on.</summary>
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the fold family step works on - or, on a refresh or a rebase among the
+    /// recovery's steps, <see cref="OfSource"/>.
+    /// </summary>
     public string? Of { get; init; } = null;
+
+    /// <summary>
+    /// What a refresh or a rebase among the recovery's steps says as its <c>of</c> to work on the agent of each step a visit
+    /// sends the run back to: raised, never scheduled (<see cref="RaisedBySendBack"/>), once for each step sent back - the
+    /// failed step, or a reporter whose blocking issues are settled, whatever settled the last of them - at the moment it is
+    /// sent back, so that step runs again on what was put right in the main tree. A reserved word, which no step may be
+    /// named (<see cref="WorkflowExpressions.ReservedRoots"/>), so it never names a create-agent step.
+    /// </summary>
+    public const string OfSource = "source";
 
     /// <summary>
     /// The <c>create-agent</c> step whose agent a refresh or a rebase leaves out: it works on every other live agent of
     /// the run that has a worktree, each on its own.
     /// </summary>
     public string? Others { get; init; } = null;
+
+    /// <summary>
+    /// Whether the step is a step of targets: a refresh or a rebase of <c>others</c>, or of the recovery's source
+    /// (<see cref="OfSource"/>), which works on each agent its targets name in turn, one at a time - each admitted on its
+    /// own against its own tree, retried on its own and ended on its own. The one reading of it every part of the engine
+    /// asks.
+    /// </summary>
+    [JsonIgnore]
+    public bool WorksOnTargets => Others is not null || Of == OfSource;
+
+    /// <summary>
+    /// The <c>create-agent</c> step whose agent the step works in or on, by its name: its <c>in</c>, else its <c>of</c>
+    /// where that names a step - never the recovery's source, which names none; null where it names none.
+    /// </summary>
+    [JsonIgnore]
+    public string? AgentStep => In ?? (Of == OfSource ? null : Of);
+
+    /// <summary>
+    /// Whether a visit of the recovery raises the step for each step it sends the run back to, at the moment it sends it
+    /// back, working on that step's agent: a refresh or a rebase of the recovery's source (<see cref="OfSource"/>). Never
+    /// scheduled (<see cref="IsRaised"/>), and never waited on by the visit's ending, which comes before any send-back.
+    /// </summary>
+    [JsonIgnore]
+    public bool RaisedBySendBack => Of == OfSource;
+
+    /// <summary>
+    /// Whether something the run meets raises the step, which the schedule never draws: a handler, by its source's ending
+    /// (<see cref="On"/>); a triage, by an issue a step reports (<see cref="Raised"/>); a take-in, by a step a visit of the
+    /// recovery sends back (<see cref="RaisedBySendBack"/>). The one reading of it the schedule, what keeps a run from done
+    /// and what is still coming ask.
+    /// </summary>
+    [JsonIgnore]
+    public bool IsRaised => On is not null || Raised is not null || RaisedBySendBack;
 
     /// <summary>What a fold or a deletion is allowed to carry, member for member the fold command's options.</summary>
     public FlowAllow? Allow { get; init; } = null;

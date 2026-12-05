@@ -1,6 +1,7 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.Codebase.Lexing;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Codebase.Languages;
@@ -32,25 +33,35 @@ namespace DssHarness.Core.Codebase.Languages;
 /// What it cannot bind is marked dynamic: a call through a computed member (<c>a[name](</c>), <c>eval</c>,
 /// <c>new Function</c>, <c>Reflect.apply</c> and <c>Reflect.construct</c>, a function value's <c>call</c> and
 /// <c>apply</c>, a call through a function value - a parameter, a local, a variable of no function, a field of a function
-/// type - and a call on a value typed <c>any</c>. In a test file (under <c>test/</c>, <c>tests/</c> or
-/// <c>__tests__/</c>, or named <c>*.test.*</c> or <c>*.spec.*</c>), each <c>describe</c>, <c>context</c> and
-/// <c>suite</c> call is a test group and each <c>it</c>, <c>test</c> and <c>specify</c> call a test, with
-/// <c>.only</c>, <c>.skip</c> and <c>.each</c> and the rest, named by its description as written. What a module's top
-/// does outside its declarations is the calls of one node, <c>(module)</c>, made where it is first needed.
+/// type - and a call on a value typed <c>any</c>. What a module's top does outside its declarations is the calls of one
+/// node, <c>(module)</c>, made where it is first needed.
+/// </para>
+/// <para>
+/// In a test file (<see cref="JsTests.IsFile"/>), and anywhere by a name a test framework's import binds, each call that
+/// makes a group or a test is a node named by its description as written, with <c>.only</c>, <c>.skip</c> and
+/// <c>.each</c> and the rest; a test says what its runner lists it by (<see cref="ExtractNode.Listed"/>). A hook -
+/// <c>beforeEach</c>, <c>after</c> - is code of the group it is written in, or of the file's top, whose change is a
+/// change of everything in it, so it needs no node. The paths the code makes are read beside its strings
+/// (<see cref="JsPaths"/>).
 /// </para>
 /// </remarks>
 internal sealed class JsReading
 {
     /// <summary>
     /// The kinds of the marks the reading makes, each the sign of a limit of JavaScript's help and TypeScript's
-    /// (<see cref="CodeGraphLimit.Signs"/>): a call through a function value, an import of a module the code computes, code a
-    /// string holds, and a call on a value typed any.
+    /// (<see cref="CodeGraphLimit.Signs"/>): a call through a function value, a member a name the code computes finds among
+    /// declarations, an import of a module the code computes, code a string holds, and a call on a value typed any; what a
+    /// runner's configuration has it load by a value the reader does not read is <see cref="NpmTools.RunnerLoad"/>.
     /// </summary>
     internal const string
         FunctionValue = "function-value",
+        ComputedMember = "computed-member",
         ComputedImport = "computed-import",
         ComputedCode = "computed-code",
         AnyValue = "any-value";
+
+    /// <summary>The words that begin a declaration of locals, none of which an expression holds where code is strict, as a module's is.</summary>
+    private static readonly HashSet<string> DeclaringWords = new(StringComparer.Ordinal) { "const", "let", "var" };
 
     /// <summary>JavaScript's reserved words, and the few TypeScript reserves beside them.</summary>
     private static readonly HashSet<string> Reserved = new(StringComparer.Ordinal)
@@ -95,17 +106,11 @@ internal sealed class JsReading
     /// <summary>The words that may stand before a parameter's name in a constructor, making it a property of its type.</summary>
     private static readonly HashSet<string> ParameterModifiers = new(StringComparer.Ordinal) { "public", "private", "protected", "readonly", "override" };
 
-    /// <summary>The calls of a test framework that declare a group of tests.</summary>
-    private static readonly HashSet<string> TestGroups = new(StringComparer.Ordinal) { "describe", "context", "suite" };
+    /// <summary>What the members of a script's top, and of the file's every other script, are reached through by a name: the global object.</summary>
+    private static readonly HashSet<string> Globals = new(StringComparer.Ordinal) { "window", "globalThis", "global", "self" };
 
-    /// <summary>The calls of a test framework that declare a test.</summary>
-    private static readonly HashSet<string> TestCases = new(StringComparer.Ordinal) { "it", "test", "specify" };
-
-    /// <summary>The members of a test call that are one too: <c>it.only</c>, <c>test.each</c>, <c>test.describe</c>.</summary>
-    private static readonly HashSet<string> TestVariants = new(StringComparer.Ordinal)
-    {
-        "only", "skip", "todo", "each", "concurrent", "failing", "fails", "fixme", "describe", "serial", "parallel",
-    };
+    /// <summary>The members whose function is run once for each of what they are called on, or given.</summary>
+    private static readonly HashSet<string> Repeats = new(StringComparer.Ordinal) { "forEach", "map", "flatMap", "each" };
 
     /// <summary>The endings and parts of the names of the files bundlers and generators write.</summary>
     private static readonly string[] GeneratedEndings = [".min.js", ".min.mjs", ".min.cjs", ".bundle.js"];
@@ -192,11 +197,54 @@ internal sealed class JsReading
     /// </summary>
     private readonly Dictionary<(ScannedText Scan, int At), ChainLink> _chains = [];
 
-    /// <summary>For each text a body is read in, where the expression each of its tokens stands in ends (<see cref="ExpressionEnd"/>): found once a scope needs it.</summary>
-    private readonly Dictionary<ScannedText, int[]> _ends = [];
+    /// <summary>For each text a body is read in, where the expression each of its tokens stands in ends, and where the statement does (<see cref="ExpressionEnd"/>): each found once a scope needs it.</summary>
+    private readonly Dictionary<(ScannedText Scan, bool Statement), int[]> _ends = [];
 
     /// <summary>Each name an import binds, by that name.</summary>
     private readonly Dictionary<string, Binding> _bindings = new(StringComparer.Ordinal);
+
+    /// <summary>
+    /// Each local a function binds to a module it loads - <c>const { join } = require('path')</c> in one - and to what it
+    /// takes of Vitest from <c>import.meta.vitest</c>: what tells the calls of a module known by its name, wherever the
+    /// file loads it, and binds no name of the file.
+    /// </summary>
+    private readonly Dictionary<string, JsBound> _inner = new(StringComparer.Ordinal);
+
+    /// <summary>The names of <c>__dirname</c> and <c>__filename</c> the file gives a value that says nothing of where it is.</summary>
+    private readonly HashSet<string> _elsewhere = new(StringComparer.Ordinal);
+
+    /// <summary>How the file's names make a path.</summary>
+    private readonly JsPaths _pathNames;
+
+    /// <summary>The paths the file's code makes, read beside its strings.</summary>
+    private readonly ScanPaths _paths;
+
+    /// <summary>The snapshots beside the file each node's assertions compare with, each once.</summary>
+    private readonly HashSet<(QualifiedName? From, string Names)> _snapshots = [];
+
+    /// <summary>The test frameworks the file shows signs of: their imports, their names, its own path.</summary>
+    private readonly HashSet<string> _signs = new(StringComparer.Ordinal);
+
+    /// <summary>Each test and group the file makes, each after the one it is in.</summary>
+    private readonly List<JsTest> _tests = [];
+
+    /// <summary>
+    /// Where each function opens that a call runs where it is written - a test's or a group's, a repeat's over a list - by
+    /// its text and the token its scope opens at (<see cref="RunHere"/>): any other its caller calls.
+    /// </summary>
+    private readonly HashSet<(ScannedText Scan, int At)> _here = [];
+
+    /// <summary>How many functions their callers call were open around each test and group as it was made (<see cref="Locals.Called"/>), by its key.</summary>
+    private readonly Dictionary<QualifiedName, int> _calledAround = [];
+
+    /// <summary>Whether a test made by a name of the project's own takes its fixtures as an object's names.</summary>
+    private bool _fixtures;
+
+    /// <summary>The namespaces of the program itself, which every file may add to (<see cref="IsShared"/>).</summary>
+    private readonly HashSet<QualifiedName> _shared = [];
+
+    /// <summary>The keys of the classes that extend another: a member of one may override one of its bases'.</summary>
+    private readonly HashSet<QualifiedName> _derived = [];
 
     /// <summary>
     /// The keys of the declarations at the file's top and at each wrapper's, by the wrapper's scope - none for the top's - and
@@ -247,12 +295,18 @@ internal sealed class JsReading
     /// <summary>The specifiers a <c>require</c> or an <c>import(...)</c> imports already, each imported once.</summary>
     private readonly HashSet<string> _required = new(StringComparer.Ordinal);
 
+    /// <summary>The specifiers a call loads whose names its code takes there, each imported once more by a prefix of its own (<see cref="Loaded"/>).</summary>
+    private readonly HashSet<string> _taken = new(StringComparer.Ordinal);
+
     /// <summary>
     /// Each member a body assigns through <c>this</c> - <c>this.x = ...</c> - in the order the bodies are read: the key of the
     /// node whose body it is, the name, and where the assignment's <c>this</c> and its <c>=</c> stand; what the file's fields
     /// are made of once it is read (<see cref="ThisFields"/>).
     /// </summary>
     private readonly List<(QualifiedName From, string Name, int This, int Assign)> _assigned = [];
+
+    /// <summary>Where the statement each token of the file stands in ends, once one is asked for (<see cref="StatementEnds"/>).</summary>
+    private int[]? _statementEnds;
 
     /// <summary>The bodies read once the declarations around them are: the file's, then each type's members'.</summary>
     private List<Action>? _bodies;
@@ -275,6 +329,9 @@ internal sealed class JsReading
     /// <summary>Whether the text is a single-file component's script, whose default export's options declare the component's members.</summary>
     private readonly bool _component;
 
+    /// <summary>The first and the last line of a component's <c>&lt;script setup&gt;</c>, where it has one.</summary>
+    private readonly (int First, int Last)? _setup;
+
     /// <summary>The body of each interface and object type alias the file's top declares, by its name: the props a component's <c>defineProps</c> names.</summary>
     private readonly Dictionary<string, (int Open, int Inner)> _typeBodies = new(StringComparer.Ordinal);
 
@@ -291,13 +348,16 @@ internal sealed class JsReading
     /// <param name="component">Whether the text is a Vue single-file component's script, whose default export - an object
     /// of the component's options, or one a call such as <c>defineComponent</c> is given - declares the component's
     /// members (<see cref="Options"/>).</param>
-    public JsReading(string language, string path, CodeText text, bool typescript, bool? markup = null, bool? module = null, bool component = false)
+    /// <param name="setup">The first and the last line of such a component's <c>&lt;script setup&gt;</c>, whose code runs
+    /// with each component, and not as its file is loaded; null where it has none.</param>
+    public JsReading(string language, string path, CodeText text, bool typescript, bool? markup = null, bool? module = null, bool component = false, (int First, int Last)? setup = null)
     {
         var name = CodeGraphIds.FileName(path);
 
         _typescript = typescript;
         _moduleSaid = module;
         _component = component;
+        _setup = setup;
 
         // JavaScript writes no type that a < could open, so every file of it may hold markup; TypeScript's .tsx alone does.
         _markup = markup ?? (!typescript || name.EndsWith(".tsx", StringComparison.OrdinalIgnoreCase));
@@ -306,10 +366,12 @@ internal sealed class JsReading
         _prefix = $"{language}:";
         _path = path;
         _declarations = typescript && (name.EndsWith(".d.ts", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".d.mts", StringComparison.OrdinalIgnoreCase) || name.EndsWith(".d.cts", StringComparison.OrdinalIgnoreCase));
-        _testFile = IsTestPath(path);
+        _testFile = JsTests.IsFile(path);
         _types = typescript ? TsTypes : null;
         _calls = typescript ? TsCalls : JsCalls;
         _memberCalls = _calls with { Keywords = new HashSet<string>(StringComparer.Ordinal) };
+        _pathNames = new JsPaths(path, ModuleOf, _elsewhere);
+        _paths = new ScanPaths(_extract, path, _pathNames.Rules);
     }
 
     /// <summary>The file's extract.</summary>
@@ -325,6 +387,8 @@ internal sealed class JsReading
 
         _constructors = Constructors();
         Directives(0, _scan.Count);
+        Names();
+        RunnerLoads();
 
         var top = _top = new ScanFrame(_scope, _scope, null, null);
         _bodies = [];
@@ -346,15 +410,20 @@ internal sealed class JsReading
 
         ThisFields();
         Exported();
+        Listed();
         _extract.Generated = Generated();
 
         if (_moduleSaid is not null && _moduleKey is not null && _topLines is var (first, last))
         {
-            _extract.Change(_moduleKey, node => node with { Start = first, End = last });
+            var runs = IsSetup(first) && IsSetup(last);
+            _extract.Change(_moduleKey, node => node with { Start = first, End = last, WithHolder = runs });
         }
 
         return _extract.Build();
     }
+
+    /// <summary>Whether <paramref name="line"/> is one of a component's <c>&lt;script setup&gt;</c>.</summary>
+    private bool IsSetup(int line) => _setup is var (first, last) && first <= line && line <= last;
 
     /// <summary>
     /// Notes that the tokens of <paramref name="scan"/> from <paramref name="from"/> to <paramref name="to"/> are code the
@@ -370,15 +439,6 @@ internal sealed class JsReading
                 ? (Math.Min(first, scan[from].Line), Math.Max(end, scan[last].EndLine))
                 : (scan[from].Line, scan[last].EndLine);
         }
-    }
-
-    /// <summary>Whether <paramref name="path"/> is a test file's: under a directory of tests, or named as a test is.</summary>
-    private static bool IsTestPath(string path)
-    {
-        var name = CodeGraphIds.FileName(path);
-
-        return name.Contains(".test.", StringComparison.OrdinalIgnoreCase) || name.Contains(".spec.", StringComparison.OrdinalIgnoreCase)
-            || path.Split('/')[..^1].Any(directory => directory is "test" or "tests" or "__tests__");
     }
 
     /// <summary>Why the file is generated: its name a bundler's or a generator's, or what its first lines say; <see langword="null"/> where it is not.</summary>
@@ -473,12 +533,15 @@ internal sealed class JsReading
             {
                 ExportFrom(at);
             }
-            else if ((_scan.Is(at, "const") || _scan.Is(at, "let") || _scan.Is(at, "var")) && !IsMember(_scan, _scan.Previous(at)))
+            else if (Declares(at))
             {
                 Required(at);
             }
         }
     }
+
+    /// <summary>Whether the token at <paramref name="at"/> is the <c>const</c>, <c>let</c> or <c>var</c> of a declaration, and no member's name.</summary>
+    private bool Declares(int at) => IsDeclaring(_scan, at) && !IsMember(_scan, _scan.Previous(at));
 
     /// <summary>An <c>import</c> statement at <paramref name="at"/>: its bindings, each an import of the file it names.</summary>
     private void Import(int at)
@@ -632,12 +695,13 @@ internal sealed class JsReading
             type = true;
         }
 
-        var imported = _scan.IsName(at) ? _scan.Text(at) : IsText(at) ? _scan.Value(at) : null;
-
-        if (imported is not { Length: > 0 })
+        if ((_scan.IsName(at) ? _scan.Text(at) : IsText(at) ? _scan.Value(at) : null) is not { Length: > 0 } written)
         {
             return null;
         }
+
+        // A string names an export too: a blank one, which no declaration has, still says the file is imported.
+        var imported = ExtractText.Whole(written);
 
         var next = _scan.Next(at);
         var local = _scan.Is(next, "as") && _scan.Next(next) < end && _scan.IsName(_scan.Next(next)) ? _scan.Text(_scan.Next(next)) : imported;
@@ -657,8 +721,8 @@ internal sealed class JsReading
 
     /// <summary>
     /// An <c>export ... from</c> at <paramref name="at"/>: what the file it names exports, made visible to every file that
-    /// imports this one - all of it, or the names it lists as that file declares them. A namespace it gives a name
-    /// (<c>export * as ns from</c>) is no name this one exports.
+    /// imports this one - all of it, or the names it lists, each by the name it gives it (<see cref="Reexport"/>). A
+    /// namespace it gives a name (<c>export * as ns from</c>) is no name this one exports.
     /// </summary>
     private void ExportFrom(int at)
     {
@@ -706,29 +770,53 @@ internal sealed class JsReading
             return;
         }
 
-        var shown = ScanCalls.Split(_scan, next + 1, _scan.Bounds(next, after).Inner, null)
+        var listed = ScanCalls.Split(_scan, next + 1, _scan.Bounds(next, after).Inner, null)
             .Select(piece => Specified(piece.Start, piece.End))
             .OfType<(string Imported, string Local, bool Type)>()
-            .Select(specified => specified.Imported)
-            .Distinct(StringComparer.Ordinal)
-            .ToList();
+            .ToLookup(specified => specified.Imported == specified.Local);
+        var shown = listed[true].Select(specified => specified.Imported).Distinct(StringComparer.Ordinal).ToList();
 
         if (shown.Count > 0)
         {
             Run(specifier, line, null, shown, export: true);
         }
+
+        foreach (var (imported, local, _) in listed[false])
+        {
+            Reexport(specifier, line, imported, local);
+        }
+    }
+
+    /// <summary>
+    /// What the file <paramref name="specifier"/> names exports by <paramref name="imported"/>, this one's importers' by
+    /// <paramref name="exported"/>: an export of it where the two are one name; else an import that shows it, by the other
+    /// name its prefix, which this file's importers take from it (<see cref="ExtractImport.Reexports"/>).
+    /// </summary>
+    private void Reexport(string specifier, int line, string imported, string exported)
+    {
+        var renamed = imported != exported;
+        Run(specifier, line, renamed ? exported : null, [imported], export: !renamed, reexports: renamed);
     }
 
     /// <summary>
     /// The declarators after a <c>const</c>, <c>let</c> or <c>var</c> at <paramref name="at"/>'s, each that a
     /// <c>require</c> declares (<see cref="RequireDeclared"/>) bound: a name to the file's namespace, or to the export a
     /// member of it names (<c>require('./x').default</c>); an object pattern each name it takes, by itself or renamed - one
-    /// that takes none (<c>{ ...rest }</c>, <c>{}</c>) the file imported, no name of it bound.
+    /// that takes none (<c>{ ...rest }</c>, <c>{}</c>) the file imported, no name of it bound. Another such word in the
+    /// statement - one left open - begins declarators that are read at it (<see cref="Directives"/>): each is read once.
     /// </summary>
     private void Required(int at)
     {
         var stop = StatementEnd(at, _scan.Count);
         var boundary = _scan.Is(_scan.LastOf(stop), ";") ? _scan.LastOf(stop) : stop;
+
+        for (var index = _scan.Next(at); index < boundary; index = _scan.Opens(index) ? _scan.Past(index) : index + 1)
+        {
+            if (Declares(index))
+            {
+                boundary = index;
+            }
+        }
 
         foreach (var (start, end) in Declarators(_scan.Next(at), boundary))
         {
@@ -869,8 +957,14 @@ internal sealed class JsReading
     /// written, then with each of the language's extensions, then the directory's <c>index</c> with each; a TypeScript file's
     /// <c>.js</c> its source's <c>.ts</c> first. One that names nothing of the tree - an absolute path, a URL - imports nothing.
     /// </summary>
-    private void Run(string specifier, int line, string? prefix, IReadOnlyList<string>? show, bool export, IReadOnlyList<string>? hide = null)
+    private void Run(string specifier, int line, string? prefix, IReadOnlyList<string>? show, bool export, IReadOnlyList<string>? hide = null, bool reexports = false)
     {
+        // An import of a framework, whatever it is of, says what the file's tests are of.
+        if (JsTests.Framework(JsBound.Of(specifier, null).Module) is { } framework)
+        {
+            _signs.Add(framework);
+        }
+
         if (SpecifierForm(specifier) is not { } form)
         {
             return;
@@ -880,7 +974,7 @@ internal sealed class JsReading
 
         foreach (var target in Tried(specifier, typescript: _typescript, node: !_typescript))
         {
-            _extract.Import(new ExtractImport(form, target, line) { Prefix = prefix, Show = show, Hide = hide, Export = export, Fallback = !first });
+            _extract.Import(new ExtractImport(form, target, line) { Prefix = prefix, Show = show, Hide = hide, Export = export, Reexports = reexports, Fallback = !first });
             first = false;
         }
     }
@@ -965,8 +1059,412 @@ internal sealed class JsReading
         return name.LastIndexOf('.') is var dot and > 0 ? name[dot..] : string.Empty;
     }
 
-    /// <summary>The specifier the text at <paramref name="at"/> holds; <see langword="null"/> where it is none - empty, interpolated, or left open.</summary>
-    private string? Specifier(int at) => SpecifierOf(_scan, at);
+    /// <summary>The specifier the string at <paramref name="at"/> is (<see cref="NamedBy"/>); <see langword="null"/> where it is none.</summary>
+    private string? Specifier(int at) => NamedBy(_scan, at);
+
+    // ---- What a runner's configuration loads ----
+
+    /// <summary>
+    /// What a runner's configuration has the runner load before or around the tests, where the file is one
+    /// (<see cref="NpmTools.IsRunnerConfiguration"/>): the value of each key of that name (<see cref="NpmTools.Loads"/>),
+    /// whatever object holds it, its strings read as package.json's sections' are (<see cref="NpmTools.Loaded"/>) - from the
+    /// root the object that holds it gives as the runner reads one (<see cref="NpmTools.RootOf"/>, <see cref="NpmTools.Root"/>):
+    /// a string, or a path joined from <c>__dirname</c> and strings, from the file's own directory where it gives none - each
+    /// imported for what loading it does alone, as <c>import './x'</c> is: a string, a list of them, or a path joined from
+    /// <c>__dirname</c> and strings; <c>false</c>, <c>null</c> and <c>undefined</c> load nothing, and <c>require.resolve</c> of
+    /// a string is imported where it is called. A key of that name inside what another loads is that one's alone. Where an
+    /// object on the way to the root spreads another in (<c>...base</c>), which may bring a root - or is held by no other object
+    /// and gives no root in a file that gives one, which may place it under a root by a name - its loads are named from every
+    /// root the file gives and from its directory. A load named from no root the file gives - or from one a configuration
+    /// merged in may give over it: spread into its object, or an argument of <c>mergeConfig</c> after another - where the file
+    /// merges in a configuration another file of the tree is, bound by an import of it, is named from that one's roots first
+    /// (<see cref="ExtractImport.RootFrom"/>, <see cref="FileExtract.LoadRoots"/>), as Vitest names what its configuration
+    /// loads from the root of a Vite configuration it merges in; one the file declares is read by its own roots. Any other
+    /// value - a variable, a call, a template with a hole - and any root given one - a property of the root's name written
+    /// alone (<c>{ root }</c>) among them - or a path from the root of a disk, is marked: what it, or a configuration that
+    /// merges this one in, loads may be any file of the file's projects (<see cref="ExtractDynamic.ProjectWide"/>); and so is
+    /// a configuration merged in - by <c>mergeConfig</c>, or spread into an object a load is in or that is around one, or one at
+    /// the top - whose root the reader cannot tell: a package's, a call's, a file's no runner reads as a configuration; and so
+    /// is one a Vite configuration merges in from another file under no root of its own, from which Vitest names what a
+    /// configuration that merges the Vite one in loads, unseen by that one's reader. Every root the file gives the reader
+    /// reads is the file's (<see cref="FileExtract.LoadRoots"/>). Gone through once, a step a token, and each load's value once.
+    /// </summary>
+    private void RunnerLoads()
+    {
+        var name = CodeGraphIds.FileName(_path);
+
+        if (!NpmTools.IsRunnerConfiguration(name))
+        {
+            return;
+        }
+
+        var rule = NpmTools.RootOf(name);
+        var frames = new List<LoadFrame>();
+        var open = new Stack<LoadFrame>();
+        var loads = new List<(string Key, int Value, int End, LoadFrame? Holder)>();
+
+        // The brackets open around a token, the innermost on top; each mergeConfig call's opening parenthesis; each spread
+        // into an object.
+        var brackets = new Stack<string>();
+        var merges = new List<int>();
+        var spreads = new List<(int At, LoadFrame Frame)>();
+
+        for (var at = 0; at < _scan.Count;)
+        {
+            Work.Step();
+
+            if (_scan.Is(at, "{"))
+            {
+                var frame = new LoadFrame(open.TryPeek(out var outer) ? outer : null);
+                frames.Add(frame);
+                open.Push(frame);
+            }
+            else if (_scan.Is(at, "}"))
+            {
+                open.TryPop(out _);
+            }
+
+            if (_scan.Is(at, "{") || _scan.Is(at, "[") || _scan.Is(at, "("))
+            {
+                brackets.Push(_scan.Text(at));
+            }
+            else if (_scan.Is(at, "}") || _scan.Is(at, "]") || _scan.Is(at, ")"))
+            {
+                brackets.TryPop(out _);
+            }
+
+            var holder = open.TryPeek(out var top) ? top : null;
+            var previous = _scan.Previous(at);
+
+            if (holder is not null && _scan.Is(at, "...") && (_scan.Is(previous, "{") || _scan.Is(previous, ",")))
+            {
+                holder.Spreads = true;
+
+                if (brackets.TryPeek(out var inner) && inner == "{")
+                {
+                    spreads.Add((at, holder));
+                }
+            }
+
+            if (_scan.IsName(at) && _scan.Text(at) == "mergeConfig" && _scan.Is(_scan.Next(at), "("))
+            {
+                merges.Add(_scan.Next(at));
+            }
+
+            // A property of the root's name written alone - { root, test: ... } - gives the root a variable holds, which the
+            // reader does not read.
+            if (rule is { } shorthand && holder is not null && _scan.IsName(at) && _scan.Text(at) == shorthand.Key
+                && (_scan.Is(previous, "{") || _scan.Is(previous, ",")) && (_scan.Is(_scan.Next(at), ",") || _scan.Is(_scan.Next(at), "}")))
+            {
+                holder.Root = (RunnerRoot.Untold, _scan[at].Line);
+            }
+
+            // A key of an object: a name or a string before a colon, where a brace or a comma begins the property.
+            var key = _scan.IsName(at) ? _scan.Text(at) : NamedBy(_scan, at);
+            var value = _scan.Next(_scan.Next(at));
+
+            if (key is null || !_scan.Is(_scan.Next(at), ":") || !(_scan.Is(previous, "{") || _scan.Is(previous, ",")) || value >= _scan.Count)
+            {
+                at = _scan.Next(at);
+                continue;
+            }
+
+            if (rule is { } given && key == given.Key && holder is not null)
+            {
+                holder.Root = (RootAt(value, ValueEnd(value)), _scan[value].Line);
+            }
+            else if (NpmTools.Loads.Contains(key))
+            {
+                // What the value holds is the load's alone: read by its own reading, never as keys of the configuration.
+                var end = ValueEnd(value);
+                loads.Add((key, value, end, holder));
+                at = end;
+                continue;
+            }
+
+            at = _scan.Next(at);
+        }
+
+        // The root each object's loads are named from, the outermost made first: its own; where a root reaches inside, the
+        // nearest around it; and whether an object on the way spreads another in - or, held by no other and giving no root in
+        // a file that gives one, may be placed under a root by a name (const test = { setupFiles }; export default { root,
+        // test }), as one spread in may bring a root.
+        var rootGiven = frames.Exists(frame => frame.Root is { Root.Given: true });
+
+        foreach (var frame in frames)
+        {
+            var outer = rule is { Reaches: true } ? frame.Outer : null;
+            frame.From = frame.Root is { Root.Given: true } own ? own : outer?.From;
+            frame.Spread = frame.Spreads || (frame.Root is not { Root.Given: true } && (outer?.Spread == true || (frame.Outer is null && rootGiven)));
+        }
+
+        // Every root the file gives, for an object that spreads another in, and its directory's, each once.
+        var rooted = frames.Select(frame => frame.Root).OfType<(RunnerRoot Root, int Line)>().ToList();
+
+        // A root the reader cannot tell is a doubt of the projects' tests, at each line that gives one: what the file loads, or
+        // a configuration that merges it in, may be named from it. Every one it reads is the file's, for such a configuration.
+        foreach (var line in rooted.Where(root => root.Root.Unread).Select(root => root.Line).Distinct())
+        {
+            _extract.Dynamic(line, "the root the files it loads are named from, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+        }
+
+        if (rooted.Select(root => root.Root.Directory).OfType<string>().Select(CodeGraphIds.Clean).Distinct(StringComparer.Ordinal).ToList() is { Count: > 0 } roots)
+        {
+            _extract.LoadRoots = roots;
+        }
+
+        // The objects a load is in and those around them, and each at the top: a configuration spread into one may give the
+        // root its loads, or a configuration's that merges this one in, are named from. Each object added once.
+        var reaching = new HashSet<LoadFrame>(frames.Where(frame => frame.Outer is null));
+
+        foreach (var (_, _, _, holder) in loads)
+        {
+            for (var frame = holder; frame is not null && reaching.Add(frame); frame = frame.Outer)
+            {
+                Work.Step();
+            }
+        }
+
+        // Each configuration the file merges in from elsewhere, by mergeConfig or spread into such an object: each file of the
+        // tree's it may be, by an import of it; a doubt where the reader cannot tell its root. Whether one comes after another
+        // argument of its mergeConfig, whose root it may give over.
+        var crosses = new List<(int Line, IReadOnlyList<string> Configs)>();
+        var overridden = false;
+
+        foreach (var (source, named, later) in merges.SelectMany(MergedIn).Concat(spreads.Where(spread => reaching.Contains(spread.Frame)).Select(spread => SpreadIn(spread.At))))
+        {
+            Work.Step();
+
+            // One the file declares: its roots are the file's.
+            if (named && !_bindings.ContainsKey(_scan.Text(source)))
+            {
+                continue;
+            }
+
+            List<string> configs = named && _bindings[_scan.Text(source)].Specifier is var specifier && SpecifierForm(specifier) == CodeImportForms.Relative
+                ? [.. Tried(specifier, typescript: _typescript, node: !_typescript).Select(CodeGraphIds.Clean).Where(path => NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(path))).Distinct(StringComparer.Ordinal)]
+                : [];
+
+            if (configs.Count > 0)
+            {
+                crosses.Add((_scan[source].Line, configs));
+            }
+            else
+            {
+                _extract.Dynamic(_scan[source].Line, "a configuration merged in, whose root - from which what this one loads is named - the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+            }
+
+            overridden |= later;
+        }
+
+        // Vitest names what its configuration loads from the root of a Vite configuration it merges in; where that one merges
+        // in another file's under no root of its own, the root is that file's, which the reader of Vitest's does not follow.
+        if (name.StartsWith("vite.config.", StringComparison.Ordinal) && (_extract.LoadRoots is null || overridden))
+        {
+            foreach (var line in crosses.Select(cross => cross.Line).Distinct())
+            {
+                _extract.Dynamic(line, "a configuration merged in, whose root a test runner's configuration that merges this one in names what it loads from, unseen by that one's reader", NpmTools.RunnerLoad, projectWide: true);
+            }
+        }
+
+        List<string> every = [.. rooted.Select(root => root.Root.Directory).OfType<string>().Prepend(".").Distinct(StringComparer.Ordinal)];
+
+        foreach (var (key, value, end, holder) in loads)
+        {
+            var line = _scan[value].Line;
+            var from = holder?.From;
+            var spread = holder?.Spread == true || overridden;
+
+            IReadOnlyList<string> froms = spread ? every : [from?.Root.Directory ?? "."];
+
+            if (LoadedBy(value, end) is not { } texts)
+            {
+                _extract.Dynamic(line, $"what {key} loads, given a value the reader does not read", NpmTools.RunnerLoad, projectWide: true);
+                continue;
+            }
+
+            // A path joined from __dirname is the file's own directory's, whatever root the runner names the rest from. One named
+            // from no root the file gives, or one a configuration merged in may give over it, where the file merges in one of
+            // another file, is named from that one's roots first - each file it may be - and from the file's own directory where
+            // it is none of the tree's: a run for each.
+            foreach (var (text, beside) in texts)
+            {
+                foreach (var root in beside ? ["."] : froms)
+                {
+                    List<(string Target, string? Config)> tried = [.. NpmTools.Loaded(text, root).Select(target => (target, (string?)null))];
+                    IEnumerable<IReadOnlyList<string>> across = !beside && (from is null || spread) && root == "." ? crosses.Select(cross => cross.Configs) : [];
+
+                    foreach (var run in across.Select(configs => (List<(string Target, string? Config)>)[.. configs.SelectMany(config => tried.Select(one => (one.Target, (string?)config))), .. tried]).DefaultIfEmpty(tried))
+                    {
+                        var first = true;
+
+                        foreach (var (target, config) in run)
+                        {
+                            _extract.Import(new ExtractImport(CodeImportForms.Relative, CodeGraphIds.Clean(target), line) { Show = [], Fallback = !first, RootFrom = config });
+                            first = false;
+                        }
+                    }
+                }
+            }
+        }
+
+        // The arguments of the mergeConfig call opened at the parenthesis at <call> whose root the reader does not read in this
+        // file - each that is no object and no define* call of one - each with whether it is a name alone and whether another
+        // argument comes before it.
+        IEnumerable<(int At, bool Named, bool Later)> MergedIn(int call)
+            => ScanCalls.Split(_scan, call + 1, _scan.CloseOf(call), _types)
+                .Select((argument, index) => (argument.Start, argument.End, Later: index > 0))
+                .Where(argument => !_scan.Is(argument.Start, "{") && !(_scan.IsName(argument.Start) && _scan.Text(argument.Start).StartsWith("define", StringComparison.Ordinal) && _scan.Is(_scan.Next(argument.Start), "(")))
+                .Select(argument => (argument.Start, _scan.IsName(argument.Start) && _scan.Next(argument.Start) >= argument.End, argument.Later));
+
+        // What the spread at <spread> spreads in, with whether it is a name alone; its object reads it wherever it stands.
+        (int At, bool Named, bool Later) SpreadIn(int spread)
+            => (_scan.Next(spread), _scan.IsName(_scan.Next(spread)) && (_scan.Is(_scan.Next(_scan.Next(spread)), ",") || _scan.Is(_scan.Next(_scan.Next(spread)), "}")), false);
+    }
+
+    /// <summary>
+    /// The root the value from <paramref name="value"/> to <paramref name="end"/> of a runner's configuration gives
+    /// (<see cref="NpmTools.Root"/>): a string, or a path joined from <c>__dirname</c> and strings, the file's own directory and
+    /// what follows; one the reader cannot tell where it is any other.
+    /// </summary>
+    private RunnerRoot RootAt(int value, int end)
+        => _scan.Next(value) >= end ? NpmTools.Root(NamedBy(_scan, value))
+            : !_scan.Is(value, "[") && !_scan.Is(value, "{") && LoadedBy(value, end) is [{ Beside: true } joined] ? NpmTools.Root(joined.Text)
+            : RunnerRoot.Untold;
+
+    /// <summary>Where the value of a property that begins at <paramref name="value"/> ends: at the comma or the bracket after it, past every group it holds.</summary>
+    private int ValueEnd(int value)
+    {
+        var at = value;
+
+        while (at < _scan.Count && !_scan.Is(at, ",") && !_scan.Is(at, "}") && !_scan.Is(at, "]") && !_scan.Is(at, ")") && !_scan.Is(at, ";"))
+        {
+            at = _scan.Opens(at) ? _scan.Past(at) : _scan.Next(at);
+        }
+
+        return at;
+    }
+
+    /// <summary>
+    /// The strings the value from <paramref name="value"/> to <paramref name="end"/> of a runner's configuration names the
+    /// files it loads by (<see cref="RunnerLoads"/>), each with whether it is from the file's own directory rather than the
+    /// runner's root, in the order the file writes them: a string; each one of a list's items and an object's values, however
+    /// deep, followed on a stack of its own; a path joined from <c>__dirname</c> and strings - <c>path.join(__dirname,
+    /// 'setup.js')</c> - as <c>./</c> and those, from the file's directory; none for <c>true</c>, <c>false</c>, <c>null</c>,
+    /// <c>undefined</c>, a number and <c>require.resolve</c> of a string, imported where it is called; <see langword="null"/>
+    /// where the reader does not read it, or a part of it.
+    /// </summary>
+    private List<(string Text, bool Beside)>? LoadedBy(int value, int end)
+    {
+        var texts = new List<(string Text, bool Beside)>();
+        var pending = new Stack<(int Value, int End)>([(value, end)]);
+
+        while (pending.TryPop(out var one))
+        {
+            Work.Step();
+
+            if (one.Value >= one.End)
+            {
+                return null;
+            }
+
+            if (_scan.Next(one.Value) >= one.End)
+            {
+                if (NamedBy(_scan, one.Value) is { } text)
+                {
+                    texts.Add((text, false));
+                }
+                else if (!(_scan.Is(one.Value, "false") || _scan.Is(one.Value, "true") || _scan.Is(one.Value, "null") || _scan.Is(one.Value, "undefined") || _scan[one.Value].Kind == ScanTokenKind.Number))
+                {
+                    return null;
+                }
+
+                continue;
+            }
+
+            // A list's items, an object's values - a transformer's options, a module mapping's files - each read so, the
+            // first on top.
+            if ((_scan.Is(one.Value, "[") || _scan.Is(one.Value, "{")) && _scan.Past(one.Value) >= one.End)
+            {
+                var listed = _scan.Is(one.Value, "[");
+                var items = ScanCalls.Split(_scan, one.Value + 1, _scan.CloseOf(one.Value), _types);
+
+                for (var at = items.Count - 1; at >= 0; at--)
+                {
+                    var (start, stop) = items[at];
+
+                    // An object's property is a key, a colon and its value; any other - a spread, a computed key - is not read.
+                    var colon = _scan.Next(start);
+
+                    if (!listed && !_scan.Is(colon, ":"))
+                    {
+                        return null;
+                    }
+
+                    pending.Push((listed ? start : _scan.Next(colon), stop));
+                }
+
+                continue;
+            }
+
+            if (JoinedOrResolved(one.Value, one.End) is not { } joined)
+            {
+                return null;
+            }
+
+            texts.AddRange(joined);
+        }
+
+        return texts;
+    }
+
+    /// <summary>
+    /// What the call from <paramref name="value"/> to <paramref name="end"/> names (<see cref="LoadedBy"/>):
+    /// <c>require.resolve</c> of a string none, for it is imported where it is called; <c>path.join</c> or <c>path.resolve</c>
+    /// of <c>__dirname</c> and strings the path they make, from the file's directory; <see langword="null"/> for any other.
+    /// </summary>
+    private List<(string Text, bool Beside)>? JoinedOrResolved(int value, int end)
+    {
+        // require.resolve('./x'), or path.join(__dirname, 'x'): a name, a dot, the call's name and its parentheses alone.
+        var member = _scan.Next(_scan.Next(value));
+        var open = _scan.Next(member);
+
+        if (!_scan.IsName(value) || !_scan.Is(_scan.Next(value), ".") || !_scan.Is(open, "(") || _scan.Past(open) < end)
+        {
+            return null;
+        }
+
+        if (_scan.Is(value, "require") && _scan.Is(member, "resolve"))
+        {
+            return WholeSpecifier(_scan, open) is not null ? [] : null;
+        }
+
+        var pieces = ScanCalls.Split(_scan, open + 1, _scan.CloseOf(open), _types);
+        var names = pieces.Skip(1).Select(piece => _scan.Next(piece.Start) >= piece.End ? NamedBy(_scan, piece.Start) : null).ToList();
+
+        return (_scan.Is(member, "join") || _scan.Is(member, "resolve")) && pieces.Count > 1 && _scan.Is(pieces[0].Start, "__dirname") && _scan.Next(pieces[0].Start) >= pieces[0].End && names.TrueForAll(piece => piece is not null)
+            ? [($"./{string.Join('/', names)}", true)]
+            : null;
+    }
+
+    /// <summary>
+    /// An object a runner's configuration opens (<see cref="RunnerLoads"/>): the one around it, the root it gives and its line,
+    /// whether it spreads another in, and - once the file is gone through - the root its loads are named from and whether an
+    /// object on the way to that spreads another in.
+    /// </summary>
+    /// <param name="outer">The object around it; <see langword="null"/> for one at the top.</param>
+    private sealed class LoadFrame(LoadFrame? outer)
+    {
+        public LoadFrame? Outer { get; } = outer;
+
+        public (RunnerRoot Root, int Line)? Root { get; set; }
+
+        public bool Spreads { get; set; }
+
+        public (RunnerRoot Root, int Line)? From { get; set; }
+
+        public bool Spread { get; set; }
+    }
 
     // ---- Statements: what stands at a module's top and in a namespace ----
 
@@ -1370,7 +1868,10 @@ internal sealed class JsReading
             if (OptionFunction(pieceStart, pieceEnd) is var (nameAt, function))
             {
                 var name = _scan.Text(nameAt);
-                Callable(pieceStart, pieceStart, nameAt, name, function, members, [], [], [], "method", seenIn, exports: null);
+                var own = Callable(pieceStart, pieceStart, nameAt, name, function, members, [], [], [], "method", seenIn, exports: null);
+
+                // data, setup, a hook, a guard: the framework runs it wherever it makes the component, and no name calls it.
+                _extract.Change(own, node => node with { WithHolder = true });
 
                 if (name is "data" or "setup")
                 {
@@ -1389,8 +1890,9 @@ internal sealed class JsReading
     /// <c>props</c>' - each a member of the component of <paramref name="subKind"/> over its piece: a function its
     /// function, a value a member whose code is what the value holds; a key written alone names the script's own
     /// declaration, already the component's, and is its code. A key among <paramref name="hashes"/> whose value is an object is
-    /// read by the framework's own rule (<see cref="Watched"/>), and a value is a member of <paramref name="fields"/> where it is
-    /// given, as a Backbone object's fields are.
+    /// read by the framework's own rule (<see cref="Watched"/>), and the functions its constructor calls
+    /// (<see cref="BackboneMakes"/>) are run as one is; a value is a member of <paramref name="fields"/> where it is given,
+    /// as a Backbone object's fields are.
     /// </summary>
     private void OptionMembers(int open, int end, QualifiedName? key, ScanFrame members, string subKind, QualifiedName? seenIn, IReadOnlyDictionary<string, Hash>? hashes = null, string? fields = null, List<string>? modifiers = null, string? extends = null)
     {
@@ -1406,13 +1908,15 @@ internal sealed class JsReading
                 continue;
             }
 
+            QualifiedName? made = null;
+
             if (MethodNameAt(pieceStart, pieceEnd) is var methodAt and >= 0 && FunctionAt(methodAt, pieceEnd, methodName: true) is { } method)
             {
-                Callable(pieceStart, pieceStart, methodAt, _scan.Text(methodAt), method, members, [], [], [.. modifiers ?? []], subKind, seenIn, exports: null, extends);
+                made = Callable(pieceStart, pieceStart, methodAt, _scan.Text(methodAt), method, members, [], [], [.. modifiers ?? []], subKind, seenIn, exports: null, extends);
             }
             else if (name is not null && _scan.Is(next, ":") && FunctionAt(_scan.Next(next), pieceEnd) is { } function)
             {
-                Callable(pieceStart, pieceStart, _scan.Next(next), name, function, members, [], [], [.. modifiers ?? []], subKind, seenIn, exports: null, extends);
+                made = Callable(pieceStart, pieceStart, _scan.Next(next), name, function, members, [], [], [.. modifiers ?? []], subKind, seenIn, exports: null, extends);
             }
             else if (name is not null && _scan.Is(next, ":"))
             {
@@ -1423,6 +1927,11 @@ internal sealed class JsReading
             else
             {
                 Code(pieceStart, pieceEnd, key);
+            }
+
+            if (made is not null && hashes is not null && BackboneMakes.Contains(_extract.Node(made).Name))
+            {
+                _extract.Change(made, node => node with { WithHolder = true });
             }
         }
     }
@@ -1759,6 +2268,9 @@ internal sealed class JsReading
                 Scope = frame.Scope,
                 Summary = ScanComments.Summary(_scan, start),
                 SeenIn = _scope,
+
+                // The whole export, made as the file is loaded: a name a require binds reaches its members, and never it.
+                WithHolder = exported == "default",
             });
 
             Registered(key, frame, exported);
@@ -1898,6 +2410,7 @@ internal sealed class JsReading
         var key = DeclareType(start, head, _scan.LastOf(last), frame, name, "class", modifiers, marks, signatureEnd: objects[0].Open, seenIn);
         var members = frame.Inside(frame.Qualify(name), frame.Qualify(name), key, name);
 
+        _derived.Add(key);
         Mention(key, CodeEdgeKinds.Inherits, string.Join('.', chain), _scan[nameAt].Line);
         DecoratorCalls(key, decorators, frame.Owner);
         OptionMembers(objects[0].Open, objects[0].Close, key, members, "method", seenIn: null, BackboneHashes, "field");
@@ -1907,6 +2420,9 @@ internal sealed class JsReading
             OptionMembers(objects[1].Open, objects[1].Close, key, members, "method", seenIn: null, null, "field", ["static"]);
         }
     }
+
+    /// <summary>What runs as an object of a type Backbone builds is made, which no name calls: its constructor, and what Backbone's own calls.</summary>
+    private static readonly HashSet<string> BackboneMakes = new(StringComparer.Ordinal) { "constructor", "initialize", "preinitialize" };
 
     /// <summary>The hashes of the object a call of <c>extend</c> is given, each read as Backbone reads it.</summary>
     private static readonly IReadOnlyDictionary<string, Hash> BackboneHashes = new Dictionary<string, Hash>(StringComparer.Ordinal) { ["events"] = Hash.Events, ["routes"] = Hash.Routes };
@@ -2021,6 +2537,9 @@ internal sealed class JsReading
             SubKind = "module",
             Scope = frame.Scope,
             SeenIn = _module ? QualifiedName.Of(_path) : null,
+
+            // Run as the file is loaded, as its top is.
+            WithHolder = true,
         });
 
         _extract.Scope(qualified, open: false, parent: parent);
@@ -2378,20 +2897,20 @@ internal sealed class JsReading
                         selectors.Add($"|{pipe}");
                         break;
 
-                    case "templateUrl" when decorator == "Component" && _scan.Value(valueAt) is { Length: > 0 } url:
+                    case "templateUrl" when decorator == "Component" && Specifier(valueAt) is { } url:
                         var template = Beside(url);
                         templates.Add(template);
                         Run(template, line, null, null, export: false);
                         break;
 
-                    case "styleUrl" when decorator == "Component" && _scan.Value(valueAt) is { Length: > 0 } sheet:
+                    case "styleUrl" when decorator == "Component" && Specifier(valueAt) is { } sheet:
                         Run(Beside(sheet), line, null, null, export: false);
                         break;
 
                     case "styleUrls" when decorator == "Component" && _scan.Is(valueAt, "["):
                         foreach (var (itemStart, itemEnd) in ScanCalls.Split(_scan, valueAt + 1, Math.Min(_scan.Bounds(valueAt, pieceEnd).Inner, pieceEnd), null))
                         {
-                            if (itemStart < itemEnd && _scan.Value(itemStart) is { Length: > 0 } style)
+                            if (itemStart < itemEnd && Specifier(itemStart) is { } style)
                             {
                                 Run(Beside(style), line, null, null, export: false);
                             }
@@ -2562,6 +3081,11 @@ internal sealed class JsReading
 
         var key = DeclareType(start, head, Math.Min(inner, _scan.Count - 1), frame, name, "class", modifiers, marks, signatureEnd: open, seenIn);
 
+        if (_scan.Is(cursor, "extends"))
+        {
+            _derived.Add(key);
+        }
+
         // Its type parameters are its clauses' and its members', which are read once this reading is done.
         using (HoldingTypeParameters(typeParameters))
         {
@@ -2642,21 +3166,16 @@ internal sealed class JsReading
 
         foreach (var (pieceStart, pieceEnd) in ScanCalls.Split(_scan, open + 1, inner, _types))
         {
-            var member = _scan.IsName(pieceStart) ? _scan.Text(pieceStart) : IsText(pieceStart) ? _scan.Value(pieceStart) : null;
-
-            if (member is not { Length: > 0 })
-            {
-                continue;
-            }
-
-            var memberKey = _extract.Add(new ExtractNode(Id(inside.Qualify(member)), CodeNodeKinds.Member, member, inside.Qualify(member), _scan[pieceStart].Line, _scan[_scan.LastOf(pieceEnd)].EndLine, _scan.Signature(pieceStart, pieceEnd))
-            {
-                SubKind = "constant",
-                Scope = inside.Scope,
-                Parent = key,
-                Summary = ScanComments.Summary(_scan, pieceStart),
-                ValueType = name,
-            });
+            // What the value of one that nothing names calls is its type's.
+            var memberKey = DeclaredName(pieceStart) is not { } member ? key
+                : _extract.Add(new ExtractNode(Id(inside.Qualify(member)), CodeNodeKinds.Member, member, inside.Qualify(member), _scan[pieceStart].Line, _scan[_scan.LastOf(pieceEnd)].EndLine, _scan.Signature(pieceStart, pieceEnd))
+                {
+                    SubKind = "constant",
+                    Scope = inside.Scope,
+                    Parent = key,
+                    Summary = ScanComments.Summary(_scan, pieceStart),
+                    ValueType = name,
+                });
 
             if (ScanCalls.TopLevel(_scan, pieceStart, pieceEnd, "=", _types) is var assign && assign < pieceEnd)
             {
@@ -2718,7 +3237,7 @@ internal sealed class JsReading
 
         if (IsText(nameAt))
         {
-            names = [_scan.Text(nameAt)];
+            names = [ExtractText.Flat(_scan.Text(nameAt))];
             cursor = _scan.Next(nameAt);
         }
         else
@@ -2754,6 +3273,11 @@ internal sealed class JsReading
             if (outermost)
             {
                 Registered(key, frame, name);
+            }
+
+            if (IsShared(inside))
+            {
+                _shared.Add(qualified);
             }
 
             _extract.Scope(qualified, open: true, parent: inside.Scope);
@@ -2800,7 +3324,22 @@ internal sealed class JsReading
             Modifiers = [.. modifiers, .. marks],
             SeenIn = seenIn,
             MembersByReceiver = subKind == "class",
+            Found = IsFound(marks),
+            Unmade = subKind == "type" || (subKind == "interface" && !IsShared(frame)) || modifiers.Contains("abstract", StringComparer.Ordinal),
         };
+
+    /// <summary>
+    /// Whether every file may declare in what <paramref name="frame"/> does - the program itself, or a namespace of it that
+    /// no module holds - so that an interface there may be one with a class another file declares, whose values it names.
+    /// </summary>
+    private bool IsShared(ScanFrame frame) => frame.Scope is not { } scope || _shared.Contains(scope);
+
+    /// <summary>
+    /// Whether what carries the decorators <paramref name="marks"/> names is handed to code that no reference names
+    /// (<see cref="ExtractNode.Found"/>): every decorator is a function the running code gives the declaration to, which
+    /// may keep it - a route, a component, an injected service - and none only describes it.
+    /// </summary>
+    private static bool IsFound(IReadOnlyList<string> marks) => marks.Count > 0;
 
     /// <summary>Notes that the node of <paramref name="key"/>, named <paramref name="name"/>, stands at the file's top - or a wrapper's, as of the place the reading stands (<see cref="_region"/>) - where <paramref name="frame"/> is the top's: what an export list names.</summary>
     private void Registered(QualifiedName key, ScanFrame frame, string name)
@@ -2965,14 +3504,9 @@ internal sealed class JsReading
             return Unnamed(at, end, frame);
         }
 
-        var name = _scan.IsName(at) ? _scan.Text(at)
-            : IsText(at) ? _scan.Value(at)
-            : _scan[at].Kind == ScanTokenKind.Number ? _scan.Text(at)
-            : null;
-
-        if (name is not { Length: > 0 })
+        if ((_scan[at].Kind == ScanTokenKind.Number ? _scan.Text(at) : DeclaredName(at)) is not { } name)
         {
-            return StatementEnd(at, end, commas: place == MemberPlace.Interface, typed: place == MemberPlace.Interface);
+            return IsText(at) ? Unnamed(at, end, frame) : StatementEnd(at, end, commas: place == MemberPlace.Interface, typed: place == MemberPlace.Interface);
         }
 
         var nameAt = at;
@@ -3020,10 +3554,15 @@ internal sealed class JsReading
             || _scan.Is(next, "!") || _scan.Is(next, "<") || _scan.Is(next, "}") || _scan.Is(next, ",") || _scan[next].Line > _scan[at].EndLine;
     }
 
-    /// <summary>A member no name of its own names, at <paramref name="at"/>: passed over to its end, what a body of it calls its type's.</summary>
+    /// <summary>
+    /// A member no name of its own names - a signature's, one the code computes, a string that gives none
+    /// (<see cref="DeclaredName"/>) - at <paramref name="at"/>: passed over to its end, what a body or a value of it calls
+    /// its type's.
+    /// </summary>
     private int Unnamed(int at, int end, ScanFrame frame)
     {
-        var cursor = _scan.Is(at, "[") ? _scan.Past(at) : at;
+        var holder = frame.Parent!;
+        var cursor = _scan.Is(at, "[") ? _scan.Past(at) : IsText(at) ? _scan.Next(at) : at;
 
         if (_scan.Is(cursor, "?"))
         {
@@ -3032,13 +3571,20 @@ internal sealed class JsReading
 
         if ((_scan.Is(cursor, "(") || _scan.Is(cursor, "<")) && Declared(cursor, end, noBody: false) is { Body: >= 0 } function)
         {
-            var holder = frame.Parent!;
             var locals = new Locals(function.Parameters);
             Defer(() => Calls(_text, function.Body + 1, function.Last + (function.Arrow ? 1 : 0), holder, locals, frame.Owner));
             return function.Last + 1;
         }
 
-        return StatementEnd(at, end, commas: true, typed: true);
+        var stop = StatementEnd(at, end, commas: true, typed: true);
+
+        if (ScanCalls.TopLevel(_scan, cursor, stop, "=", _types) is var assign && assign < stop)
+        {
+            var valueAt = _scan.Next(assign);
+            Defer(() => Calls(_text, valueAt, stop, holder, new Locals(), frame.Owner));
+        }
+
+        return stop;
     }
 
     /// <summary>
@@ -3071,6 +3617,10 @@ internal sealed class JsReading
             Prototype = _declarations,
             ValueType = ValueTypeOf(typeStart, typeEnd, assign, boundary),
             SeenIn = seenIn,
+            Found = IsFound(marks),
+
+            // Its value is made with each object of its type; a static one's, with the type.
+            WithHolder = assign < boundary && !ambient,
         });
 
         if (typeStart >= 0 && IsFunctionType(typeStart, typeEnd) && frame.Owner is { } owner)
@@ -3083,7 +3633,7 @@ internal sealed class JsReading
             TypeReferences(key, typeStart, typeEnd);
         }
 
-        Overriding(key, name, nameAt, modifiers);
+        Overriding(key, name, nameAt, modifiers, declared: false);
         DecoratorCalls(key, decorators, frame.Owner);
 
         if (assign < boundary && !ambient)
@@ -3137,13 +3687,17 @@ internal sealed class JsReading
 
     /// <summary>
     /// An <c>overrides</c> edge from the member of <paramref name="key"/>, named at <paramref name="nameAt"/>, to the one of
-    /// its name its bases declare, where TypeScript's <c>override</c> marks it.
+    /// its name its bases declare: where TypeScript's <c>override</c> marks it - and where no word does, for neither
+    /// language needs one, from a function the body of a class that extends another declares (<paramref name="declared"/>),
+    /// which asks whether a base declares one (<see cref="ExtractReference.Probe"/>).
     /// </summary>
-    private void Overriding(QualifiedName key, string name, int nameAt, List<string> modifiers)
+    private void Overriding(QualifiedName key, string name, int nameAt, List<string> modifiers, bool declared)
     {
-        if (modifiers.Contains("override", StringComparer.Ordinal))
+        var marked = modifiers.Contains("override", StringComparer.Ordinal);
+
+        if (marked || (declared && !name.StartsWith('#') && !modifiers.Contains(CodeModifiers.Static, StringComparer.Ordinal)))
         {
-            _extract.Reference(key, CodeEdgeKinds.Overrides, name, _scan[nameAt].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base));
+            _extract.Reference(key, CodeEdgeKinds.Overrides, name, _scan[nameAt].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Base), probe: !marked);
         }
     }
 
@@ -3424,6 +3978,9 @@ internal sealed class JsReading
                 Prototype = ambient,
                 ValueType = ValueTypeOf(typeStart, typeEnd, assign, pieceEnd),
                 SeenIn = seenIn,
+
+                // Made with each component, whatever names it.
+                WithHolder = frame.Parent is null && valueAt >= 0 && !ambient && IsSetup(_scan[begins].Line),
             });
 
             Registered(key, frame, name);
@@ -3538,6 +4095,8 @@ internal sealed class JsReading
             Extends = extends,
             Joined = extends is not null,
             MembersByReceiver = extends is not null,
+            Found = IsFound(marks),
+            WithHolder = subKind == "constructor",
         });
 
         // A member extending a type from outside its body binds no name of its file's: what is called on the type reaches it.
@@ -3565,7 +4124,7 @@ internal sealed class JsReading
             _typeParameters.ExceptWith(own);
         }
 
-        Overriding(key, name, nameAt, modifiers);
+        Overriding(key, name, nameAt, modifiers, declared: subKind != "constructor" && frame.Parent is { } holder && _derived.Contains(holder));
         DecoratorCalls(key, decorators, frame.Owner);
 
         // What its parameters' decorators call, and what their defaults read and hold.
@@ -3729,41 +4288,65 @@ internal sealed class JsReading
     {
         var stop = Math.Min(end, _scan.Count);
 
+        // Where nothing but the file's end stops it, its end is found with every other's, however many begin in one.
+        if (at < stop && stop == _scan.Count && !commas && !typed)
+        {
+            return Math.Max((_statementEnds ??= StatementEnds())[at], at + 1);
+        }
+
         for (var index = at; index < stop;)
         {
-            if (_scan.Is(index, ";") || (commas && _scan.Is(index, ",")))
-            {
-                return index + 1;
-            }
-
             // A typed member's value is code, as any statement's, a comma in it no member's end: private ok: boolean = this.n < 3,
             // [KEY] = new Map<string, number>().
             typed &= !_scan.Is(index, "=");
             commas &= !_scan.Is(index, "=");
 
-            if (_scan.Is(index, "}") || _scan.Is(index, ")") || _scan.Is(index, "]"))
-            {
-                return Math.Max(index, at + 1);
-            }
+            var (past, ends) = StatementPast(index, stop, commas, typed);
 
-            var past = _scan.Opens(index) ? Math.Min(_scan.Bounds(index, stop).Past, stop)
-                : typed && _scan.Is(index, "<") ? Math.Min(Angle(_scan, index, stop), stop)
-                : index + 1;
-
-            if (past >= stop)
+            if (ends)
             {
-                return stop;
-            }
-
-            if (_scan[past].Line > _scan[past - 1].EndLine && EndsStatement(past - 1) && (!GoesOnAt(past) || (typed && (_scan.Is(past, "[") || _scan.Is(past, "(") || _scan.Is(past, "<")))))
-            {
-                return past;
+                return Math.Max(past, at + 1);
             }
 
             index = past;
         }
 
         return stop;
+    }
+
+    /// <summary>Where a statement goes on past the token at <paramref name="index"/>, a group whole, as <see cref="StatementEnd"/> reads one - or, where that token ends it, where it ends.</summary>
+    private (int Past, bool Ends) StatementPast(int index, int stop, bool commas, bool typed)
+    {
+        if (_scan.Is(index, ";") || (commas && _scan.Is(index, ",")))
+        {
+            return (index + 1, true);
+        }
+
+        if (_scan.Is(index, "}") || _scan.Is(index, ")") || _scan.Is(index, "]"))
+        {
+            return (index, true);
+        }
+
+        var past = _scan.Opens(index) ? Math.Min(_scan.Bounds(index, stop).Past, stop)
+            : typed && _scan.Is(index, "<") ? Math.Min(Angle(_scan, index, stop), stop)
+            : index + 1;
+
+        return (past, past >= stop
+            || (_scan[past].Line > _scan[past - 1].EndLine && EndsStatement(past - 1) && (!GoesOnAt(past) || (typed && (_scan.Is(past, "[") || _scan.Is(past, "(") || _scan.Is(past, "<"))))));
+    }
+
+    /// <summary>For each token of the file, where the statement it stands in ends, in the group it stands in: read from the file's end back, each by the one after it.</summary>
+    private int[] StatementEnds()
+    {
+        var ends = new int[_scan.Count];
+
+        for (var at = _scan.Count - 1; at >= 0; at--)
+        {
+            var (past, last) = StatementPast(at, _scan.Count, commas: false, typed: false);
+            ends[at] = last ? past : ends[past];
+        }
+
+        return ends;
     }
 
     /// <summary>
@@ -4181,11 +4764,24 @@ internal sealed class JsReading
         /// <summary>Each name's bindings, by the scope each is of, the outermost first.</summary>
         private readonly Dictionary<string, List<(int Scope, LocalName Name)>> _names = new(StringComparer.Ordinal);
 
+        /// <summary>Code outside every function its caller calls: a file's top, a value's initializer.</summary>
         public Locals()
         {
         }
 
-        public Locals(Parameters parameters) => Bind(parameters);
+        /// <summary>A function's body, which its callers call, with what its <paramref name="parameters"/> bind.</summary>
+        public Locals(Parameters parameters)
+        {
+            Called = 1;
+            Bind(parameters);
+        }
+
+        /// <summary>
+        /// How many functions their callers call are open - the body's own among them, where it is one's - and not run
+        /// where they are written, as a test's function and a repeat's are: a test made in any of them is run in groups
+        /// the caller's code makes.
+        /// </summary>
+        public int Called { get; private set; }
 
         /// <summary>
         /// The types the body writes - a declarator's annotation, a parameter's, a return type, a call's type arguments -
@@ -4211,16 +4807,18 @@ internal sealed class JsReading
 
         /// <summary>
         /// Opens a scope of <paramref name="scan"/> that ends at the token <paramref name="end"/>: a block's, or a
-        /// function's - which binds its <c>var</c>s and its parameters too - where <paramref name="function"/>.
+        /// function's - which binds its <c>var</c>s and its parameters too - where <paramref name="function"/>, one its
+        /// caller calls where <paramref name="called"/> (<see cref="Called"/>).
         /// </summary>
-        public void Open(ScannedText scan, int end, bool function)
+        public void Open(ScannedText scan, int end, bool function, bool called = false)
         {
             if (function)
             {
                 _functions.Add(_scopes.Count);
             }
 
-            _scopes.Add(new LocalScope(scan, end, function));
+            _scopes.Add(new LocalScope(scan, end, function) { Called = function && called });
+            Called += function && called ? 1 : 0;
         }
 
         /// <summary>Closes each scope of <paramref name="scan"/> the reading has come to the end of at <paramref name="at"/>, the innermost first.</summary>
@@ -4344,6 +4942,7 @@ internal sealed class JsReading
                 _functions.RemoveAt(_functions.Count - 1);
             }
 
+            Called -= _scopes[index].Called ? 1 : 0;
             _scopes.RemoveAt(index);
         }
     }
@@ -4356,6 +4955,9 @@ internal sealed class JsReading
     {
         /// <summary>The names it binds, each once, in the order bound.</summary>
         public List<string> Bound { get; } = [];
+
+        /// <summary>Whether it is a function's its caller calls (<see cref="Locals.Called"/>).</summary>
+        public bool Called { get; init; }
     }
 
     /// <summary>What one scope binds a name: a value - of a type where the code says one - a value of a function type, a function the body declares; any of them together.</summary>
@@ -4367,8 +4969,10 @@ internal sealed class JsReading
     /// module's, made where it is first needed: a reference by
     /// its name and arity, qualified by its receiver where the code says - a member's, <c>this</c>, <c>super</c>, an
     /// import's prefix - <c>new</c> an <c>instantiates</c> one, a JSX element's component a call, and what it cannot bind
-    /// marked dynamic. A template's and an element's code are read as text of their own, an import a call makes an import,
-    /// and a test file's test calls nodes of their own. <paramref name="owner"/> is the type whose members the body sees.
+    /// marked dynamic. A template's and an element's code are read as text of their own, an import a call makes an import
+    /// with the names the code takes of it used (<see cref="Loaded"/>), what a call reads by what it is given kept
+    /// (<see cref="Given"/>), each string's path too, and a test's and a group's calls nodes of their own.
+    /// <paramref name="owner"/> is the type whose members the body sees.
     /// </summary>
     /// <remarks>
     /// What a template's holes and an element's expressions hold, and what a test group's arguments hold, is a run of
@@ -4419,8 +5023,8 @@ internal sealed class JsReading
 
     /// <summary>
     /// One run of code <see cref="Calls"/> reads: its text, where it stands and ends, the node of what it calls, whether it
-    /// is the run its caller asked for - the code itself, not a hole's or a group's - and what it goes on with once the runs
-    /// it began are read.
+    /// is the run its caller asked for - the code itself, not a hole's or a group's - where the loop it stands in ends, and
+    /// what it goes on with once the runs it began are read.
     /// </summary>
     private sealed record CallsRun(InterpolatedText Text, int From, int To, QualifiedName? Key, bool Outermost)
     {
@@ -4435,6 +5039,15 @@ internal sealed class JsReading
 
         /// <summary>How many scopes were open as it was reached: what it closes back to once it is read (<see cref="Locals.Depth"/>).</summary>
         public int Depth { get; set; }
+
+        /// <summary>The token the last loop to end of those it has reached ends at: what it makes before that it may make many times.</summary>
+        public int LoopEnd { get; set; }
+
+        /// <summary>
+        /// Whether its code says a test's description, in which a call makes no test: a test's name is its description, written
+        /// whole, so no text is part of two names, however they nest.
+        /// </summary>
+        public bool Describes { get; init; }
     }
 
     /// <summary>
@@ -4474,9 +5087,11 @@ internal sealed class JsReading
             {
                 // The literal's constant parts - a template's holes are code, read as code - are its data; markup holds
                 // none but its attributes' strings.
+                var joined = _paths.Joins(scan, at, key, text.Interpolations);
+
                 foreach (var (value, part) in scan.LiteralParts(token))
                 {
-                    _extract.Literal(value, part, key);
+                    _extract.Literal(value, part, key, joined);
                 }
 
                 // A JSX attribute's string - className, class, id - names the rules that style the element, as any markup's do.
@@ -4499,7 +5114,7 @@ internal sealed class JsReading
 
                     for (var hole = holes.Count - 1; hole >= 0; hole--)
                     {
-                        runs.Push(new CallsRun(holes[hole], 0, holes[hole].Scan.Count, key, Outermost: false));
+                        runs.Push(new CallsRun(holes[hole], 0, holes[hole].Scan.Count, key, Outermost: false) { Describes = run.Describes });
                     }
 
                     run.At = at + 1;
@@ -4527,18 +5142,15 @@ internal sealed class JsReading
                 {
                     at = typedPast - 1;
                 }
-                else if (scan.Is(at, "[") && scan.Match(at) is var closing and > 0 && scan.Is(scan.Next(closing), "(") && EndsOperand(scan, scan.Previous(at)))
+                else if (scan.Is(at, "[") && scan.Match(at) is var shut and > 0 && EndsOperand(scan, scan.Previous(at)))
                 {
-                    _extract.Dynamic(token.Line, "a call through a computed member", FunctionValue);
-                }
-                else if (scan.Is(at, "[") && scan.Match(at) is var shut and > 0 && EndsOperand(scan, scan.Previous(at)) && StringMember(text, at, shut) is { } named)
-                {
-                    // styles['btn-big'] reads the member a string names as styles.btn reads its own: qualified by its receiver alike.
-                    _extract.Reference(From(), CodeEdgeKinds.Uses, named, token.Line, qualifier: Receiver(scan, at, locals, out _, out _));
+                    Element(scan, at, shut, From, locals);
                 }
 
                 continue;
             }
+
+            _paths.Begins(scan, at, key, text.Interpolations);
 
             var word = scan.Text(at);
             var line = token.Line;
@@ -4581,9 +5193,19 @@ internal sealed class JsReading
 
                         if (scan.Is(head, "(") && scan.Match(head) is var headEnd and > 0)
                         {
-                            locals.Open(scan, BodyEnd(scan, scan.Next(headEnd), statement: true), function: false);
+                            var loop = BodyEnd(scan, scan.Next(headEnd), statement: true);
+                            locals.Open(scan, loop, function: false);
+                            run.LoopEnd = Math.Max(run.LoopEnd, loop);
                         }
 
+                        continue;
+
+                    case "while" when scan.Is(next, "(") && scan.Match(next) is var condition and > 0 && !scan.Is(scan.Next(condition), ";"):
+                        run.LoopEnd = Math.Max(run.LoopEnd, BodyEnd(scan, scan.Next(condition), statement: true));
+                        continue;
+
+                    case "do" when scan.Is(next, "{"):
+                        run.LoopEnd = Math.Max(run.LoopEnd, BodyEnd(scan, next));
                         continue;
 
                     case "class":
@@ -4602,21 +5224,23 @@ internal sealed class JsReading
                         _extract.Reference(From(), CodeEdgeKinds.Calls, "constructor", line, ScanCalls.CallArity(scan, next, scan.CloseOf(next), _calls), new ExtractQualifier(CodeQualifierKinds.Base));
                         continue;
 
-                    // import('./x'), require('./x'): the file imported, no name of it bound; one the code computes, marked dynamic.
+                    // import('./x'), require('./x'): the file imported, and what is taken of it used; one the code computes
+                    // may be of any file, found by its name as the code runs.
                     case "import" or "require" when scan.Is(next, "(") && !locals.HoldsValue(word) && !_bindings.ContainsKey(word):
-                        if (WholeSpecifier(scan, next) is not { } specifier)
+                        if (WholeSpecifier(scan, next) is { } specifier)
                         {
-                            _extract.Dynamic(line, $"an {(word == "import" ? "import" : "import by require")} of a module the code computes", ComputedImport);
+                            Loaded(scan, at, scan.CloseOf(next), specifier, line, From);
                         }
-                        else if (_required.Add(specifier))
+                        else
                         {
-                            Run(specifier, line, null, [], export: false);
+                            _extract.Dynamic(line, $"an {(word == "import" ? "import" : "import by require")} of a module the code computes", ComputedImport, reflects: true);
                         }
 
                         continue;
 
+                    // The code its string holds may name any declaration, and make some.
                     case "eval" when scan.Is(next, "("):
-                        _extract.Dynamic(line, "a call of eval", ComputedCode);
+                        _extract.Dynamic(line, "a call of eval", ComputedCode, reflects: true);
                         continue;
 
                     case "as" or "satisfies" when _typescript && !scan.Is(next, "const"):
@@ -4640,19 +5264,27 @@ internal sealed class JsReading
                 // An arrow's one parameter is its own: its scope ends where the arrow's body does.
                 if (scan.Is(next, "=>"))
                 {
-                    locals.Open(scan, BodyEnd(scan, scan.Next(next)), function: true);
+                    locals.Open(scan, BodyEnd(scan, scan.Next(next)), function: true, called: !_here.Contains((scan, at)));
                     locals.Value(word, null, ofFunction: true);
                     continue;
                 }
+            }
 
-                // A test call is a node of its own, what its arguments hold a run of code of that node's, read first.
-                if (_testFile && (TestGroups.Contains(word) || TestCases.Contains(word)) && !locals.HoldsValue(word)
-                    && TestCall(scan, at) is { } test && Test(scan, at, test, key) is { } tested)
+            // A test call is a node of its own, what it is given a run of code of that node's, read first: a table's or a
+            // condition's, then its description's and its other arguments'.
+            if (!run.Describes && TestWordAt(scan, at, word, member, locals) is { } testWord && TestCall(scan, at, testWord) is { } test
+                && Test(scan, at, test, testWord, key, locals, looped: at < run.LoopEnd) is { } tested)
+            {
+                runs.Push(new CallsRun(text, tested.Described, test.Close, tested.Key, Outermost: false));
+                runs.Push(new CallsRun(text, tested.From, tested.Described, tested.Key, Outermost: false) { Describes = true });
+
+                for (var before = test.Before.Count - 1; before >= 0; before--)
                 {
-                    runs.Push(new CallsRun(text, tested.From, test.Close, tested.Key, Outermost: false));
-                    run.At = test.Close + 1;
-                    return true;
+                    runs.Push(new CallsRun(text, test.Before[before].From, test.Before[before].To, tested.Key, Outermost: false));
                 }
+
+                run.At = test.Close + 1;
+                return true;
             }
 
             // A tagged template: a call of what stands before the template.
@@ -4691,8 +5323,17 @@ internal sealed class JsReading
                 continue;
             }
 
+            Given(scan, at, call, member, key, From, locals);
+
             if (member)
             {
+                // for (const name of names) and names.forEach(name => ...) alike, its function run where it is written.
+                if (Repeats.Contains(word))
+                {
+                    run.LoopEnd = Math.Max(run.LoopEnd, call.Close);
+                    RunHere(scan, ScanCalls.Split(scan, call.Open + 1, call.Close, _types));
+                }
+
                 MemberCall(scan, previous, call, From(), locals, word, line, owner);
                 continue;
             }
@@ -4727,7 +5368,7 @@ internal sealed class JsReading
 
     /// <summary>
     /// The names of the functions the tokens from <paramref name="from"/> to <paramref name="to"/> declare outside every
-    /// group they hold - a <c>function</c> where a statement begins (<see cref="Declares"/>) - each a local function of the
+    /// group they hold - a <c>function</c> where a statement begins (<see cref="Declares(ScannedText, int, int)"/>) - each a local function of the
     /// innermost scope of <paramref name="locals"/>: a group's own are bound as its scope opens.
     /// </summary>
     private static void Hoisted(ScannedText scan, int from, int to, Locals locals)
@@ -4858,7 +5499,7 @@ internal sealed class JsReading
     private void Signature(ScannedText scan, int open, int close, Locals locals)
     {
         var parameters = ParametersOf(scan, open, close);
-        locals.Open(scan, FunctionEnd(scan, close), function: true);
+        locals.Open(scan, FunctionEnd(scan, close), function: true, called: !_here.Contains((scan, open)));
         locals.Bind(parameters);
 
         foreach (var (start, end) in parameters.TypeSpans)
@@ -5005,22 +5646,16 @@ internal sealed class JsReading
             return close;
         }
 
-        var end = ExpressionEnd(scan, at);
-
-        while (statement && scan.Is(end, ","))
-        {
-            end = ExpressionEnd(scan, scan.Next(end));
-        }
-
-        return end;
+        return ExpressionEnd(scan, at, statement);
     }
 
     /// <summary>
     /// The token the expression <paramref name="at"/> stands in ends at: the first <c>,</c> or <c>;</c> after it among the
-    /// tokens of its own group, or the bracket that closes the group - <paramref name="at"/> itself where it is a closer;
-    /// the text's end where neither stands. The ends of each text are found once, for all its tokens (<see cref="ExpressionEnds"/>).
+    /// tokens of its own group - no <c>,</c> where <paramref name="statement"/> - or the bracket that closes the group -
+    /// <paramref name="at"/> itself where it is a closer; the text's end where neither stands. The ends of each text are
+    /// found once, for all its tokens (<see cref="ExpressionEnds"/>).
     /// </summary>
-    private int ExpressionEnd(ScannedText scan, int at)
+    private int ExpressionEnd(ScannedText scan, int at, bool statement)
     {
         if (at < 0 || at >= scan.Count)
         {
@@ -5032,9 +5667,9 @@ internal sealed class JsReading
             return at;
         }
 
-        if (!_ends.TryGetValue(scan, out var ends))
+        if (!_ends.TryGetValue((scan, statement), out var ends))
         {
-            _ends[scan] = ends = ExpressionEnds(scan);
+            _ends[(scan, statement)] = ends = ExpressionEnds(scan, statement);
         }
 
         return ends[at];
@@ -5044,7 +5679,7 @@ internal sealed class JsReading
     /// For each token of <paramref name="scan"/>, where the expression it stands in ends (<see cref="ExpressionEnd"/>):
     /// read from the text's end back, a closer the end of what its group holds, its opener where the group around goes on.
     /// </summary>
-    private static int[] ExpressionEnds(ScannedText scan)
+    private static int[] ExpressionEnds(ScannedText scan, bool statement)
     {
         var ends = new int[scan.Count];
         var around = new Stack<int>();
@@ -5069,7 +5704,7 @@ internal sealed class JsReading
 
             ends[at] = end;
 
-            if (scan.Is(at, ",") || scan.Is(at, ";"))
+            if (scan.Is(at, ";") || (!statement && scan.Is(at, ",")))
             {
                 end = at;
             }
@@ -5080,18 +5715,98 @@ internal sealed class JsReading
 
     /// <summary>
     /// The member the brackets at <paramref name="open"/> and <paramref name="close"/> name by a string - <c>['btn-big']</c>,
-    /// a template of no hole - where they hold that string alone; <see langword="null"/> where they hold anything else, or
-    /// one of no character.
+    /// a template of no hole - where they hold that string alone (<see cref="NamedBy"/>); <see langword="null"/> where
+    /// they hold anything else, or one that names nothing.
     /// </summary>
-    private static string? StringMember(InterpolatedText text, int open, int close)
+    private static string? StringMember(ScannedText scan, int open, int close)
     {
-        var scan = text.Scan;
         var inside = scan.Next(open);
 
-        return inside < close && IsText(scan, inside) && scan.Next(inside) == close && !text.Interpolations.ContainsKey(scan[inside].Start)
-            && scan.Value(inside) is { Length: > 0 } value
-                ? value
-                : null;
+        return inside < close && scan.Next(inside) == close ? NamedBy(scan, inside) : null;
+    }
+
+    /// <summary>
+    /// A member the brackets at <paramref name="open"/> and <paramref name="close"/> name by what they hold: one a string
+    /// names alone, called or read as one a dot names is; one the code computes marked dynamic where it finds a
+    /// declaration by that name (<see cref="Holding"/>) - called, or of a module - and
+    /// otherwise, called, a call through the value the member holds. A type so read is used whole.
+    /// </summary>
+    private void Element(ScannedText scan, int open, int close, Func<QualifiedName> from, Locals locals)
+    {
+        var line = scan[open].Line;
+        var parenthesis = scan.Next(close);
+        var called = scan.Is(parenthesis, "(");
+
+        if (StringMember(scan, open, close) is { } named)
+        {
+            // styles['btn-big'] reads the member a string names as styles.btn reads its own: qualified by its receiver alike.
+            _extract.Reference(
+                from(),
+                called ? CodeEdgeKinds.Calls : CodeEdgeKinds.Uses,
+                named,
+                line,
+                called ? ScanCalls.CallArity(scan, parenthesis, scan.CloseOf(parenthesis), _calls) : null,
+                Receiver(scan, open, locals, out _, out _));
+            return;
+        }
+
+        if (Holding(scan, open, locals) is not var (name, module))
+        {
+            if (called)
+            {
+                _extract.Dynamic(line, "a call through a computed member", FunctionValue);
+            }
+
+            return;
+        }
+
+        if (called || module)
+        {
+            _extract.Dynamic(line, $"a member of {name} by a name the code computes", ComputedMember, reflects: true);
+        }
+
+        if (!module && name is not ("this" or "super") && !Globals.Contains(name))
+        {
+            var (type, qualifier) = Callee(name);
+            _extract.Reference(from(), CodeEdgeKinds.Uses, type, line, qualifier: qualifier);
+        }
+    }
+
+    /// <summary>
+    /// The name before the bracket at <paramref name="open"/> where its members are declarations, which a name finds as the
+    /// code runs - <c>this</c> and <c>super</c>, whose are their type's; the global object, whose are every script's; a
+    /// type; a module's namespace, which the answer says it is - and no value whose members only hold what they were given;
+    /// <see langword="null"/> where it is such a value, or no name alone.
+    /// </summary>
+    private (string Name, bool Module)? Holding(ScannedText scan, int open, Locals locals)
+    {
+        var at = scan.Previous(open);
+        at = Unasserted(scan, scan.Is(at, "?.") ? scan.Previous(at) : at);
+
+        if (!scan.IsName(at) || IsMember(scan, scan.Previous(at)))
+        {
+            return null;
+        }
+
+        var name = scan.Text(at);
+
+        if (name is "this" or "super")
+        {
+            return (name, false);
+        }
+
+        if (locals.Binds(name) || (Builtins.Contains(name) && !Globals.Contains(name)))
+        {
+            return null;
+        }
+
+        // A style sheet's names and data's are values to the code that reads them, as an object's are.
+        if (_bindings.TryGetValue(name, out var binding) && binding is { Prefixed: true, Export: null })
+        {
+            return ExportsNothing(binding.Specifier) ? null : (name, true);
+        }
+
+        return !IsValue(name) || (Globals.Contains(name) && !_bindings.ContainsKey(name) && TopKeys(name).Count == 0) ? (name, false) : null;
     }
 
     /// <summary>Whether an operand ends at <paramref name="at"/>, so a <c>[</c> after it is a member's: a name but a keyword an expression begins after, a literal, a group's closer.</summary>
@@ -5129,7 +5844,7 @@ internal sealed class JsReading
             }
         }
 
-        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true))
+        foreach (var later in ScanCalls.LaterDeclarators(scan, at, Math.Min(to, scan.Count), lineEnds: true, other => IsDeclaring(scan, other)))
         {
             var after = scan.Next(later);
 
@@ -5348,7 +6063,7 @@ internal sealed class JsReading
             { Kind: CodeQualifierKinds.This, Name: null } => new ExtractQualifier(CodeQualifierKinds.This, name),
             { Kind: CodeQualifierKinds.This } => new ExtractQualifier(CodeQualifierKinds.Value) { Link = link.Reference },
             { Kind: CodeQualifierKinds.Prefix } => new ExtractQualifier(CodeQualifierKinds.Named) { Link = link.Reference },
-            { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Value } named when named.Name is not null || named.Link is not null
+            { Kind: CodeQualifierKinds.Named or CodeQualifierKinds.Value, WritesNames: true } named
                 => new ExtractQualifier(named.Kind) { Link = link.Reference },
             _ => new ExtractQualifier(CodeQualifierKinds.Value),
         };
@@ -5556,7 +6271,7 @@ internal sealed class JsReading
 
         if (written is ["Function"])
         {
-            _extract.Dynamic(scan[at].Line, "a function made by new Function", ComputedCode);
+            _extract.Dynamic(scan[at].Line, "a function made by new Function", ComputedCode, reflects: true);
             return past;
         }
 
@@ -5642,76 +6357,683 @@ internal sealed class JsReading
         return written[0] is "this" or "Function" ? null : string.Join('.', Called(written));
     }
 
-    /// <summary>A test call's shape: where its description's arguments open and close, and whether it is a group's.</summary>
-    private readonly record struct TestShape(int Open, int Close, bool Group, string Written);
+    // ---- Modules a call names ----
+
+    /// <summary>The module <paramref name="name"/> is bound to, by an import of the file or by what one of its functions loads (<see cref="_inner"/>); none where it is bound to none.</summary>
+    private JsBound? ModuleOf(string name)
+        => _bindings.TryGetValue(name, out var binding) ? JsBound.Of(binding.Specifier, binding.Export) : InnerOf(name);
+
+    /// <summary>The module a local named <paramref name="name"/> is bound to by what a function loads (<see cref="_inner"/>); none where it is bound to none.</summary>
+    private JsBound? InnerOf(string name) => _inner.TryGetValue(name, out var inner) ? inner : null;
 
     /// <summary>
-    /// The test call whose first name is at <paramref name="at"/> - <c>describe</c>, <c>it</c>, <c>test</c> and the rest,
-    /// with <c>.only</c>, <c>.skip</c>, <c>.each(table)</c> and the rest - where it gives its description in parentheses;
-    /// <see langword="null"/> where it does not.
+    /// What the file's names say before its code is read, in one pass over its tokens: each local a function binds to a
+    /// module it loads (<see cref="_inner"/>); whether <c>__dirname</c> and <c>__filename</c> are the file's own
+    /// (<see cref="_elsewhere"/>) - one the file declares is, only where the value it is given comes to exactly the file's
+    /// directory, or the file, as its paths are worked out (<see cref="ScanPaths.ValueOf"/>), each declaration in turn, so
+    /// one may be made of another declared before it; and the test frameworks whose names it reads members of
+    /// (<see cref="_signs"/>), where all it does with a name is that, for one it declares, is given or hands on may be
+    /// anything.
     /// </summary>
-    private static TestShape? TestCall(ScannedText scan, int at)
+    private void Names()
     {
-        var word = scan.Text(at);
-        var group = TestGroups.Contains(word);
-        var written = word;
-        var next = scan.Next(at);
+        // Each declared, with the first and the last token of the value it is given; -1 where it is given none the file says.
+        var declared = new List<(string Name, int First, int Last)>();
+        var read = new HashSet<string>(StringComparer.Ordinal);
+        var other = new HashSet<string>(StringComparer.Ordinal);
 
-        while (scan.Is(next, ".") && scan.IsName(scan.Next(next)) && TestVariants.Contains(scan.Text(scan.Next(next))))
+        for (var at = 0; at < _scan.Count; at++)
         {
-            var variant = scan.Text(scan.Next(next));
-            group |= variant == "describe";
-            written += "." + variant;
-            next = scan.Next(scan.Next(next));
-
-            if (variant == "each")
+            if (!_scan.IsName(at) || IsMember(_scan, _scan.Previous(at)))
             {
-                if (scan.Is(next, "("))
+                continue;
+            }
+
+            var word = _scan.Text(at);
+            var next = _scan.Next(at);
+            var member = IsMember(_scan, next) && _scan.IsName(_scan.Next(next)) ? _scan.Next(next) : -1;
+
+            switch (word)
+            {
+                case "require" or "import" when _scan.Is(next, "("):
+                    if (WholeSpecifier(_scan, next) is { } specifier)
+                    {
+                        Keep(at, _scan.CloseOf(next), specifier);
+                    }
+
+                    break;
+
+                // if (import.meta.vitest) { const { it, expect } = import.meta.vitest; ... }: tests written beside what they test.
+                case "import" when _scan.Is(member, "meta"):
+                    if (_scan.Is(_scan.Next(member), ".") && _scan.Next(_scan.Next(member)) is var vitest && _scan.Is(vitest, "vitest"))
+                    {
+                        Keep(at, vitest, "vitest");
+                    }
+
+                    break;
+
+                // const __dirname = ..., or with a type of one name written before its '=': the value is from past that to
+                // the statement's end, its ';' left out.
+                case "__dirname" or "__filename" when IsDeclaring(_scan, _scan.Previous(at)):
                 {
-                    next = scan.Past(next);
+                    var equals = _scan.Is(next, ":") && _scan.IsName(_scan.Next(next)) ? _scan.Next(_scan.Next(next)) : next;
+                    var last = _scan.Previous(StatementEnd(at, _scan.Count));
+
+                    last = _scan.Is(last, ";") ? _scan.Previous(last) : last;
+                    declared.Add(_scan.Is(equals, "=") && last > equals ? (word, _scan.Next(equals), last) : (word, -1, -1));
+                    break;
                 }
-                else if (IsTemplate(scan, next))
-                {
-                    next = scan.Next(next);
-                }
+
+                case "test" when member >= 0 && JsTests.IsPlaywrights(_scan.Text(member)) && (ModuleOf(word) is not { } bound || JsTests.Framework(bound.Module) is null):
+                    _signs.Add(CodeTestFrameworks.Playwright);
+                    break;
+
+                default:
+                    if (JsTests.Giving(word) is not null && !_bindings.ContainsKey(word))
+                    {
+                        (member >= 0 ? read : other).Add(word);
+                    }
+
+                    break;
             }
         }
 
-        if (!scan.Is(next, "(") || scan.Match(next) is not (var close and > 0))
+        foreach (var (name, first, last) in declared)
+        {
+            var value = first < 0 ? null : _paths.ValueOf(_scan, first, last, _text.Interpolations);
+            var names = value is not null && value.StartsWith(PathText.Here, StringComparison.Ordinal) ? CodeGraphIds.Clean(value[PathText.Here.Length..]) : null;
+
+            if (names != (name == "__dirname" ? "." : CodeGraphIds.FileName(_path)))
+            {
+                _elsewhere.Add(name);
+            }
+        }
+
+        _signs.UnionWith(JsTests.SignsOf(_path));
+        _signs.UnionWith(read.Except(other).SelectMany(name => JsTests.Giving(name) ?? []));
+
+        void Keep(int first, int last, string module)
+        {
+            foreach (var (local, taken) in Takes(_scan, first, last))
+            {
+                if (local is not null && !_bindings.ContainsKey(local))
+                {
+                    _inner.TryAdd(local, JsBound.Of(module, taken));
+                }
+            }
+        }
+    }
+
+    /// <summary>Whether the token at <paramref name="at"/> declares the variable after it: <c>const</c>, <c>let</c>, <c>var</c>.</summary>
+    private static bool IsDeclaring(ScannedText scan, int at) => scan.IsName(at) && DeclaringWords.Contains(scan.Text(at));
+
+    /// <summary>
+    /// What the code takes of the module the tokens from <paramref name="first"/> to <paramref name="last"/> answer -
+    /// <c>require('./x')</c>, <c>await import('./x')</c>, <c>jest.requireActual('./x')</c> - each by the name the module
+    /// exports it by, none for the module itself, with the local it is bound to where it is bound to one: the member read
+    /// of it; each name of the pattern it is declared by or given to, or that the function <c>then</c> is given takes; the
+    /// module itself where it is bound to one name, called or handed on; nothing where it is a statement of its own, which
+    /// loads the module for what that does.
+    /// </summary>
+    private static List<(string? Local, string? Taken)> Takes(ScannedText scan, int first, int last)
+    {
+        var past = scan.Next(last);
+
+        // (await import('./x')).run()
+        while (scan.Previous(first) is var around and >= 0)
+        {
+            if (scan.Is(around, "(") && scan.Match(around) == past && !EndsOperand(scan, scan.Previous(around)))
+            {
+                past = scan.Next(past);
+            }
+            else if (!scan.Is(around, "await"))
+            {
+                break;
+            }
+
+            first = around;
+        }
+
+        var before = scan.Previous(first);
+        var target = scan.Is(before, "=") ? scan.Previous(before) : -1;
+
+        // const { run }: Runner = await import('./run')
+        if (scan.IsName(target) && scan.Previous(FirstOfChain(scan, target)) is var colon && scan.Is(colon, ":")
+            && scan.Previous(colon) is var typed && IsDeclaring(scan, scan.Previous(scan.Is(typed, "}") ? scan.Match(typed) : typed)))
+        {
+            target = typed;
+        }
+
+        var local = scan.IsName(target) && !IsMember(scan, scan.Previous(target)) ? scan.Text(target) : null;
+
+        if (IsMember(scan, past) && scan.Next(past) is var member && scan.IsName(member))
+        {
+            var name = scan.Text(member);
+
+            if (name is not ("then" or "catch" or "finally"))
+            {
+                return [(local, name)];
+            }
+
+            var given = scan.Next(scan.Next(member));
+            given = scan.Is(given, "async") ? scan.Next(given) : given;
+
+            // import('./x').then(({ run }) => run())
+            return name == "then" && scan.Is(given, "(") && scan.Is(scan.Next(given), "{") ? TakenBy(scan, scan.Next(given)) : [(null, null)];
+        }
+
+        if (!scan.Is(past, "(") && !scan.Is(past, "[") && !IsTemplate(scan, past))
+        {
+            if (scan.Is(target, "}") && scan.Match(target) is var open and >= 0)
+            {
+                return TakenBy(scan, open);
+            }
+
+            if (local is not null)
+            {
+                return [(local, null)];
+            }
+
+            var begins = before < 0 || scan.Is(before, ";") || scan.Is(before, "{") || scan.Is(before, "}") || scan.Is(before, ")")
+                || (EndsOperand(scan, before) && scan[before].EndLine < scan[first].Line);
+
+            if (begins && (past >= scan.Count || scan.Is(past, ";") || scan.Is(past, "}") || scan[past].Line > scan[scan.Previous(past)].EndLine))
+            {
+                return [];
+            }
+        }
+
+        return [(null, null)];
+    }
+
+    /// <summary>
+    /// What the pattern the brace at <paramref name="open"/> opens takes of a module (<see cref="Takes"/>): each of its
+    /// keys, with the local it binds where it binds one name to it, and the module itself where it takes the rest of it.
+    /// </summary>
+    private static List<(string? Local, string? Taken)> TakenBy(ScannedText scan, int open)
+    {
+        var taken = new List<(string? Local, string? Taken)>();
+
+        foreach (var (start, end) in ScanCalls.Split(scan, open + 1, scan.Bounds(open, scan.Count).Inner, null))
+        {
+            if (scan.Is(start, "..."))
+            {
+                taken.Add((null, null));
+            }
+            else if ((scan.IsName(start) ? scan.Text(start) : NamedBy(scan, start)) is { } key)
+            {
+                var colon = scan.Next(start);
+                var value = scan.Next(colon);
+                taken.Add((!scan.Is(colon, ":") ? key : value < end && scan.IsName(value) ? scan.Text(value) : null, key));
+            }
+        }
+
+        return taken;
+    }
+
+    /// <summary>
+    /// The module <paramref name="specifier"/> names, which the code from <paramref name="first"/> to
+    /// <paramref name="last"/> loads: imported, with no name of the file bound to it, and what the code takes of it there
+    /// (<see cref="Takes"/>) used by <paramref name="from"/>'s node - the whole of it what it exports by default, as a
+    /// component loaded as it is needed is - through an import by a prefix no name of the code is: the specifier, quoted.
+    /// </summary>
+    private void Loaded(ScannedText scan, int first, int last, string specifier, int line, Func<QualifiedName> from)
+    {
+        if (_required.Add(specifier))
+        {
+            Run(specifier, line, null, [], export: false);
+        }
+
+        if (SpecifierForm(specifier) is null)
+        {
+            return;
+        }
+
+        var prefix = $"'{specifier}'";
+
+        foreach (var name in Takes(scan, first, last).Select(taken => taken.Taken ?? "default").Distinct(StringComparer.Ordinal))
+        {
+            if (_taken.Add(specifier))
+            {
+                Run(specifier, line, prefix, null, export: false);
+            }
+
+            _extract.Reference(from(), CodeEdgeKinds.Uses, name, line, qualifier: new ExtractQualifier(CodeQualifierKinds.Prefix, prefix));
+        }
+    }
+
+    /// <summary>
+    /// What the call <paramref name="call"/> of the name at <paramref name="at"/> loads or reads by what it is given,
+    /// besides what it calls: the module a runner's mock, a resolve or a mock's own module names; the mock kept beside
+    /// that module, which stands in its place; the snapshots a test's assertion compares with, where its framework keeps
+    /// them by default (<see cref="JsTests.Snapshots"/>); and the directory it lists, where no string names that -
+    /// <c>readdirSync(__dirname)</c> - for one a string names is read with the string (<see cref="ScanPaths"/>).
+    /// </summary>
+    private void Given(ScannedText scan, int at, ScannedCall call, bool member, QualifiedName? key, Func<QualifiedName> from, Locals locals)
+    {
+        var word = scan.Text(at);
+        var line = scan[at].Line;
+        var receiver = member ? scan.Previous(scan.Previous(at)) : -1;
+        var on = scan.IsName(receiver) ? scan.Text(receiver) : null;
+
+        if (member && JsTests.NamesModule(on, word) && WholeSpecifier(scan, call.Open) is { } specifier)
+        {
+            Loaded(scan, FirstOfChain(scan, at), call.Close, specifier, line, from);
+
+            // jest.mock('./x') alone: the mock written beside the module, in __mocks__, where there is one.
+            if (word is "mock" or "doMock" or "requireMock" or "importMock" && scan.Next(scan.Next(call.Open)) >= call.Close && SpecifierForm(specifier) == CodeImportForms.Relative)
+            {
+                var name = CodeGraphIds.FileName(specifier);
+                var stem = name.LastIndexOf('.') is var dot and > 0 && ScriptExtensions.Contains(name[dot..]) ? name[..dot] : name;
+
+                if (PathText.Of(PathText.Join(PathText.Here, $"{specifier[..^name.Length]}__mocks__"), line, key, $"{stem}.*") is { } mock)
+                {
+                    _extract.Path(mock);
+                }
+            }
+        }
+        else if (word == "resolve" && ((on == "require" && !locals.Binds(on)) || (on == "meta" && scan.Is(FirstOfChain(scan, receiver), "import")))
+            && WholeSpecifier(scan, call.Open) is { } resolved && _required.Add(resolved))
+        {
+            Run(resolved, line, null, [], export: false);
+        }
+
+        if (_testFile && member)
+        {
+            var file = CodeGraphIds.FileName(_path);
+
+            foreach (var (names, within) in JsTests.Snapshots(word, file))
+            {
+                if (_snapshots.Add((key, names)) && PathText.Of(PathText.Join(PathText.Here, names), line, key, within) is { } snapshot)
+                {
+                    _extract.Path(snapshot);
+                }
+            }
+        }
+    }
+
+    // ---- Tests ----
+
+    /// <summary>A name whose call makes tests: what a framework names it, the framework an import gives it by - none where no import says one - and whether the file binds or declares it.</summary>
+    private readonly record struct TestWord(string Made, string? Framework, bool Own);
+
+    /// <summary>
+    /// A test call's shape: where its description's arguments open and close; what makes it, as a framework names it; its
+    /// name and the members after it, as written; whether it is given a table; whether the last of those members may mark
+    /// the test it is written in instead; and the spans of what it is given before its description - a table, a condition
+    /// - and of its type's arguments.
+    /// </summary>
+    private sealed record TestShape(
+        int Open,
+        int Close,
+        string Made,
+        string Written,
+        bool Cases,
+        bool Marks,
+        IReadOnlyList<(int From, int To)> Before,
+        IReadOnlyList<(int From, int To)> Types);
+
+    /// <summary>
+    /// What a call of <paramref name="word"/> at <paramref name="at"/> makes, where it makes tests: a name a test
+    /// framework's import binds, anywhere - by the name the framework gives it, the framework itself its <c>test</c>, as
+    /// Node's is; a framework's word in a test file, but one the file itself binds or declares where other code uses it
+    /// too (<see cref="JsTests.IsMarked"/>); and <c>test</c> of the context Node gives a test, for a test in it.
+    /// <see langword="null"/> where it makes none.
+    /// </summary>
+    private TestWord? TestWordAt(ScannedText scan, int at, string word, bool member, Locals locals)
+    {
+        if (member)
+        {
+            var context = scan.Previous(scan.Previous(at));
+
+            return word == "test" && _signs.Contains(CodeTestFrameworks.Node) && scan.IsName(context) && !IsMember(scan, scan.Previous(context)) && locals.HoldsValue(scan.Text(context))
+                ? new TestWord(word, CodeTestFrameworks.Node, Own: false)
+                : null;
+        }
+
+        var held = locals.HoldsValue(word);
+
+        if ((held ? InnerOf(word) : ModuleOf(word)) is { } bound && JsTests.Framework(bound.Module) is { } framework)
+        {
+            var made = bound.Export is null or "default" ? "test" : bound.Export;
+            return JsTests.Makes(made) ? new TestWord(made, framework, Own: true) : null;
+        }
+
+        if (held || !_testFile || !JsTests.Makes(word))
         {
             return null;
         }
 
-        return new TestShape(next, close, group, written);
+        var own = _bindings.ContainsKey(word) || TopKeys(word).Count > 0;
+        return own && JsTests.IsMarked(word) ? null : new TestWord(word, null, own);
+    }
+
+    /// <summary>
+    /// The test call whose first name is at <paramref name="at"/> - <c>describe</c>, <c>it</c>, <c>test</c> and the rest,
+    /// with <c>.only</c>, <c>.skip</c>, <c>.each(table)</c>, <c>.skipIf(condition)</c> and the rest, and its type's
+    /// arguments after any of them - where it gives its description in parentheses; <see langword="null"/> where it does
+    /// not, or is the definition of a method so named.
+    /// </summary>
+    private TestShape? TestCall(ScannedText scan, int at, TestWord word)
+    {
+        var made = word.Made;
+        var written = new List<string> { scan.Text(at) };
+        var cases = false;
+        var before = new List<(int From, int To)>();
+        var types = new List<(int From, int To)>();
+        var next = PastTypes(scan, scan.Next(at), types);
+
+        while (scan.Is(next, ".") && scan.IsName(scan.Next(next)) && JsTests.IsVariant(scan.Text(scan.Next(next))))
+        {
+            var variant = scan.Text(scan.Next(next));
+            made = JsTests.Makes(variant) ? variant : made;
+            written.Add(variant);
+            next = PastTypes(scan, scan.Next(scan.Next(next)), types);
+
+            if (variant is not ("each" or "for" or "skipIf" or "runIf"))
+            {
+                continue;
+            }
+
+            cases |= variant is "each" or "for";
+
+            // Its table, a tagged template's among them, or its condition: code of the test's.
+            if (scan.Is(next, "(") && scan.Match(next) is var shut and > 0)
+            {
+                before.Add((next + 1, shut));
+                next = scan.Next(shut);
+            }
+            else if (IsTemplate(scan, next))
+            {
+                before.Add((next, next + 1));
+                next = scan.Next(next);
+            }
+        }
+
+        return scan.Is(next, "(") && scan.Match(next) is var close and > 0 && !IsDefinition(scan, new ScannedCall(at, next, close, null))
+            ? new TestShape(next, close, made, string.Join('.', written), cases, written[^1] is "skip" or "fixme" or "fail", before, types)
+            : null;
+    }
+
+    /// <summary>The index past the type's arguments at <paramref name="at"/>, their span among <paramref name="types"/>; <paramref name="at"/> where none are written there.</summary>
+    private int PastTypes(ScannedText scan, int at, List<(int From, int To)> types)
+    {
+        if (_types is null || ScanCalls.TypeArgumentsEnd(scan, at, _types) is not (var past and > 0))
+        {
+            return at;
+        }
+
+        types.Add((at + 1, past - 1));
+        return past;
     }
 
     /// <summary>
     /// A test framework's call at <paramref name="at"/> as a node of its own, named by its description and held by the node
-    /// of <paramref name="parent"/> - none at a module's top - what its arguments call its own: answers its key and where
-    /// the code its arguments hold begins, read as that node's (<see cref="Calls"/>); <see langword="null"/> where it gives
-    /// no description.
+    /// of <paramref name="parent"/> - none at a module's top - what its arguments call its own, and the types its type's
+    /// arguments name and the name it is made by, where the file or its project gives that, used by it: answers its key,
+    /// where the code its arguments hold begins, read as that node's (<see cref="Calls"/>), and where its description, the
+    /// first of that code, ends: where it begins, for one given none. <see langword="null"/> where it makes none: it is given no description - which a group may do without, what it holds
+    /// then what is around it, as its runner lists it - or is another call - one that marks the test it is written in,
+    /// <c>test.skip(isMac, 'why')</c>, or a pattern's <c>test</c>.
     /// </summary>
-    private (QualifiedName Key, int From)? Test(ScannedText scan, int at, TestShape test, QualifiedName? parent)
+    private (QualifiedName Key, int From, int Described)? Test(ScannedText scan, int at, TestShape test, TestWord word, QualifiedName? parent, Locals locals, bool looped)
     {
         var pieces = ScanCalls.Split(scan, test.Open + 1, test.Close, _types);
 
-        if (pieces.Count == 0 || test.Close >= scan.Count || ExtractText.Flat(scan.Spelled(pieces[0].Start, pieces[0].End)) is not { Length: > 0 } name)
+        if (pieces.Count == 0 || test.Close >= scan.Count)
         {
             return null;
         }
 
-        var qualified = parent is null ? ExtractText.Qualify(_scope, name) : _extract.Node(parent).Qualified.Under(name);
+        var (first, end) = pieces[0];
+        var group = JsTests.IsGroup(test.Made);
+        var untitled = IsFunction(scan, first);
+        var marks = (test.Marks && !IsText(scan, first)) || (IsMember(scan, scan.Previous(at)) && !untitled);
+
+        // A group given no title - Playwright's test.describe(() => { ... }) - is none, and runs its function where it is
+        // written: what that function makes stands there, in no caller's groups.
+        if (untitled && group)
+        {
+            RunHere(scan, pieces);
+            return null;
+        }
+
+        // What may be no test is one by the function it is given: t.test('part', () => {}) is, and pattern.test(text) is not.
+        if (marks && !pieces.Skip(1).Any(piece => IsFunction(scan, piece.Start)))
+        {
+            return null;
+        }
+
+        // A test that is only a function is listed by the function's own name, where it has one.
+        var title = !untitled ? Title(scan, first, end, locals) : OwnName(scan, first);
+        var name = untitled ? title ?? "(anonymous)" : ExtractText.Flat(scan.Spelled(first, end));
+
+        if (name.Length == 0)
+        {
+            return null;
+        }
+
+        // Made in a function its caller calls - more of them are open than around the test or group it is in, or any where
+        // it is in none - it is run in the groups the caller is in, which no text here says.
+        int? calledThere = parent is { } held && _calledAround.TryGetValue(held, out var heldCalled) ? heldCalled : null;
+        var inCaller = locals.Called > (calledThere ?? 0);
+        var inFunction = parent is not null && calledThere is null;
+
+        // A test is its file's, a script's as well as a module's: nothing names a test, and two files' tests of one
+        // description are two, each run as its file is.
+        var qualified = parent is null ? ExtractText.Qualify(_scope ?? QualifiedName.Of(_path), name) : _extract.Node(parent).Qualified.Under(name);
         var key = _extract.Add(new ExtractNode(Id(qualified), CodeNodeKinds.Member, name, qualified, scan[at].Line, scan[test.Close].EndLine, ExtractText.Signature($"{test.Written}({name})"))
         {
-            SubKind = test.Group ? "testGroup" : "test",
+            SubKind = group ? "testGroup" : "test",
             Scope = _scope,
             Parent = parent,
             Summary = scan == _scan ? ScanComments.Summary(scan, at) : null,
             Test = true,
             SeenIn = _module ? QualifiedName.Of(_path) : null,
+
+            // Declared by a function, it runs where that function is called: each test whose code calls shared() runs the
+            // tests shared declares.
+            WithHolder = inCaller && inFunction,
         });
 
-        return (key, pieces[0].Start);
+        _calledAround[key] = locals.Called;
+        RunHere(scan, pieces);
+
+        _tests.Add(new JsTest(key, parent, test.Made, title)
+        {
+            Framework = word.Framework,
+            Own = word.Own,
+            Cases = test.Cases || looped,
+            Tags = TagsOf(scan, pieces),
+            InCaller = inCaller,
+        });
+
+        if (inCaller && inFunction)
+        {
+            // What declares it runs before it does, and gives it what it uses.
+            _extract.Reference(key, CodeEdgeKinds.References, _extract.Node(parent!).Name, scan[at].Line, qualifier: new ExtractQualifier(CodeQualifierKinds.Own, parent));
+        }
+
+        if (word is { Own: true, Framework: null })
+        {
+            _fixtures |= pieces.Skip(1).Any(piece => TakesNames(scan, piece.Start));
+
+            // A test of the project's own - test built by extend, with its fixtures: each test made by it runs them.
+            var (made, qualifier) = Callee(scan.Text(at));
+            _extract.Reference(key, CodeEdgeKinds.Uses, made, scan[at].Line, qualifier: qualifier);
+        }
+
+        foreach (var (from, to) in test.Types)
+        {
+            if (scan == _scan)
+            {
+                TypeReferences(key, from, to, locals.TypeParameters);
+            }
+        }
+
+        return (key, first, untitled ? first : end);
+    }
+
+    /// <summary>
+    /// What each test of the file is listed by, once the whole of it is read, for a sign of its framework may stand
+    /// anywhere: the frameworks it may be of (<see cref="JsTests.Frameworks"/>) and, by the one rule of tests in groups
+    /// (<see cref="TitledGroup"/>), the titles around it - a test's, which a subtest is in, as a group's - whether it has
+    /// several cases, and the tags it and those around it carry, those Playwright reads in a title where it may be
+    /// Playwright's.
+    /// </summary>
+    private void Listed()
+    {
+        var groups = new Dictionary<QualifiedName, TitledGroup>();
+
+        foreach (var test in _tests)
+        {
+            IReadOnlyList<string> frameworks = test.Framework is { } known ? [known] : JsTests.Frameworks(test.Made, test.Own, _signs, _fixtures);
+            var titled = frameworks.Contains(CodeTestFrameworks.Playwright, StringComparer.Ordinal) && test.Title is { } title ? JsTests.TagsIn(title) : [];
+            IReadOnlyList<string> tags = [.. titled, .. test.Tags];
+            var written = test.Around is { } key ? groups.GetValueOrDefault(key) : null;
+
+            // Made in a function its caller calls, it is in the groups written around it there, then in those its caller makes.
+            var around = test.InCaller ? TitledGroup.InCaller(written) : written;
+
+            if (!JsTests.IsGroup(test.Made))
+            {
+                // Every framework it may be of lists it by the same names.
+                var listed = TitledGroup.Test(frameworks, around, test.Title, test.Cases, tags);
+                _extract.Change(test.Key, node => node with { Listed = listed });
+            }
+
+            groups[test.Key] = new TitledGroup(around, test.Title, test.Cases, tags);
+        }
+    }
+
+    /// <summary>
+    /// The title the argument from <paramref name="start"/> to <paramref name="end"/> gives, as a runner prints it: one
+    /// string, or strings joined by <c>+</c>; the name of the class or the function it names, or whose <c>name</c> it
+    /// reads - one the file declares, or a class an import binds by its name, as a capital says it is;
+    /// <see langword="null"/> where code makes it, a hole of a template among that.
+    /// </summary>
+    private string? Title(ScannedText scan, int start, int end, Locals locals)
+    {
+        if (scan.IsName(start))
+        {
+            var name = scan.Text(start);
+            var past = scan.Next(start);
+            past = scan.Is(past, ".") && scan.Is(scan.Next(past), "name") ? scan.Next(scan.Next(past)) : past;
+
+            if (past < end || locals.Binds(name))
+            {
+                return null;
+            }
+
+            return !_bindings.TryGetValue(name, out var binding) ? !_values.Contains(name) && TopKeys(name).Count > 0 ? name : null
+                : binding.Export is { } export and not "default" && IsTypeName(export) && export.Any(char.IsLower) ? export
+                : null;
+        }
+
+        var parts = new List<string>();
+
+        for (var at = start; at < end && scan.IsString(scan[at]) && scan.Value(at) is { } part; at = scan.Next(scan.Next(at)))
+        {
+            parts.Add(part);
+
+            if (scan.Next(at) >= end)
+            {
+                return Printed(string.Concat(parts));
+            }
+
+            if (!scan.Is(scan.Next(at), "+"))
+            {
+                return null;
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary><paramref name="text"/>, a string's value, as an extract keeps it (<see cref="WrittenStrings.Kept"/>); <see langword="null"/> where it is empty.</summary>
+    private static string? Printed(string text) => WrittenStrings.Kept(text) is { Length: > 0 } kept ? kept : null;
+
+    /// <summary>The name the function expression at <paramref name="at"/> is written with; none where it is written with none.</summary>
+    private static string? OwnName(ScannedText scan, int at)
+    {
+        at = scan.Is(at, "async") ? scan.Next(at) : at;
+        return scan.Is(at, "function") && FunctionName(scan, at).Name is var name && scan.IsName(name) ? scan.Text(name) : null;
+    }
+
+    /// <summary>Whether a function expression or an arrow begins at <paramref name="at"/>, of any text's code.</summary>
+    private bool IsFunction(ScannedText scan, int at)
+    {
+        at = scan.Is(at, "async") && !scan.Is(scan.Next(at), "=>") ? scan.Next(at) : at;
+
+        return scan.Is(at, "function") || (scan.IsName(at) && scan.Is(scan.Next(at), "=>"))
+            || (scan.Is(at, "(") && scan.Match(at) is var close and > 0 && IsArrowParameters(scan, close));
+    }
+
+    /// <summary>
+    /// Notes each function among <paramref name="pieces"/>, the arguments of a call that runs it where it is written - a
+    /// test's or a group's, a repeat's over a list - as one no caller calls (<see cref="_here"/>): by the token its scope
+    /// opens at, an arrow's or a function's parenthesis, or an arrow's one parameter.
+    /// </summary>
+    private void RunHere(ScannedText scan, List<(int Start, int End)> pieces)
+    {
+        foreach (var (start, _) in pieces)
+        {
+            var at = scan.Is(start, "async") && !scan.Is(scan.Next(start), "=>") ? scan.Next(start) : start;
+
+            if (scan.Is(at, "function"))
+            {
+                at = FunctionName(scan, at).Name;
+                at = scan.IsName(at) ? scan.Next(at) : at;
+            }
+
+            if (_typescript && scan.Is(at, "<"))
+            {
+                at = Angle(scan, at, scan.Count);
+            }
+
+            if (at > 0 && (scan.Is(at, "(") || (scan.IsName(at) && scan.Is(scan.Next(at), "=>"))))
+            {
+                _here.Add((scan, at));
+            }
+        }
+    }
+
+    /// <summary>Whether the function at <paramref name="at"/> takes an object's names first, as a test takes its fixtures: <c>({ page }) =&gt; ...</c>.</summary>
+    private static bool TakesNames(ScannedText scan, int at)
+    {
+        at = scan.Is(at, "async") ? scan.Next(at) : at;
+
+        if (scan.Is(at, "function"))
+        {
+            at = FunctionName(scan, at).Name;
+            at = scan.IsName(at) ? scan.Next(at) : at;
+        }
+
+        return scan.Is(at, "(") && scan.Is(scan.Next(at), "{");
+    }
+
+    /// <summary>The tags the options among the arguments <paramref name="pieces"/> give: <c>{ tag: '@slow' }</c>, <c>{ tags: ['@a', '@b'] }</c>, each a string the code writes.</summary>
+    private static List<string> TagsOf(ScannedText scan, List<(int Start, int End)> pieces)
+    {
+        var tags = new List<string>();
+
+        foreach (var (start, end) in pieces.Where(piece => scan.Is(piece.Start, "{")))
+        {
+            foreach (var (option, past) in ScanCalls.Split(scan, start + 1, Math.Min(scan.Bounds(start, end).Inner, end), null))
+            {
+                var value = scan.Next(scan.Next(option));
+
+                if (!(scan.Is(option, "tag") || scan.Is(option, "tags")) || !scan.Is(scan.Next(option), ":"))
+                {
+                    continue;
+                }
+
+                var values = scan.Is(value, "[") ? ScanCalls.Split(scan, value + 1, Math.Min(scan.Bounds(value, past).Inner, past), null) : [(value, past)];
+                tags.AddRange(values.Where(one => scan.Next(one.Start) >= one.End).Select(one => scan.Value(one.Start) is { } tag ? Printed(tag) : null).OfType<string>());
+            }
+        }
+
+        return tags;
     }
 
     /// <summary>
@@ -5747,7 +7069,7 @@ internal sealed class JsReading
     /// one an export declares in place (<see cref="Export(QualifiedName, string, int)"/>): one at the file's top by its own name,
     /// seen from everywhere; one by another name, or one a wrapper's body declares by any, that name its importers'
     /// (<see cref="ExtractNode.Exports"/>) and its own still where it was seen - the module's, the wrapper's code alone - and each
-    /// name an import binds made visible to the file's importers as an export of the file it imports.
+    /// name an import binds made visible to the file's importers by the name it is exported by (<see cref="Reexport"/>).
     /// </summary>
     private void Exported()
     {
@@ -5766,7 +7088,7 @@ internal sealed class JsReading
             }
             else if (_bindings.TryGetValue(local, out var binding) && binding.Export is { } name)
             {
-                Run(binding.Specifier, line, null, [name], export: true);
+                Reexport(binding.Specifier, line, name, exported);
             }
         }
     }
@@ -5986,8 +7308,22 @@ internal sealed class JsReading
 
     private bool IsText(int at) => IsText(_scan, at);
 
-    /// <summary>The specifier the text at <paramref name="at"/> of <paramref name="scan"/> holds (<see cref="Specifier(int)"/>).</summary>
-    private static string? SpecifierOf(ScannedText scan, int at) => scan.Value(at) is { Length: > 0 } value ? value : null;
+    /// <summary>
+    /// What the string at <paramref name="at"/> of <paramref name="scan"/> names - a module, a member - as an extract holds
+    /// a name, whole; <see langword="null"/> where it is no string alone - it holds code, or was left open - or is blank,
+    /// which names nothing.
+    /// </summary>
+    private static string? NamedBy(ScannedText scan, int at)
+        => scan.Value(at) is { } value && !string.IsNullOrWhiteSpace(value) ? ExtractText.Whole(value) : null;
+
+    /// <summary>
+    /// The name the token at <paramref name="at"/> gives a member it declares: a name, or what a string names it by
+    /// (<see cref="NamedBy"/>) on one line, as a declaration's name is; <see langword="null"/> where it gives none.
+    /// </summary>
+    private string? DeclaredName(int at)
+        => _scan.IsName(at) ? _scan.Text(at)
+            : NamedBy(_scan, at) is { } named && named.AsSpan().IndexOfAny('\r', '\n') < 0 ? named
+            : null;
 
     /// <summary>
     /// The specifier the call whose parenthesis is at <paramref name="open"/> is given as its whole first argument - one
@@ -5998,7 +7334,7 @@ internal sealed class JsReading
     {
         var argument = scan.Next(open);
         var after = scan.Next(argument);
-        return after == scan.CloseOf(open) || scan.Is(after, ",") ? SpecifierOf(scan, argument) : null;
+        return after == scan.CloseOf(open) || scan.Is(after, ",") ? NamedBy(scan, argument) : null;
     }
 
     /// <summary>Whether <paramref name="name"/> is written as a type's is: its first letter, past any <c>_</c> or <c>$</c>, a capital.</summary>

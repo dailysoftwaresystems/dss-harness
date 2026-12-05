@@ -40,7 +40,10 @@ public static partial class HelpTopics
         builder.AppendLine("A procedure specific to this repository - a corpus run, a benchmark, a round trip");
         builder.AppendLine($"- is declared under predefinedRunners and started with '{ToolPackage.Command} run <name>'.");
         builder.AppendLine("It runs across the legs it declares, with the same isolation, locking, stall");
-        builder.AppendLine("bounds, witnesses and reporting build and test get.");
+        builder.AppendLine("bounds, witnesses and reporting build and test get. A runner that names its");
+        builder.AppendLine("'legs' runs on them alone: --legs names among them, and a leg outside them is");
+        builder.AppendLine("refused before any host is measured, naming the runner's own - its expected");
+        builder.AppendLine("exceptions hold on those legs, and its steps were written for them.");
         builder.AppendLine();
         builder.AppendLine("A runner declares phases, or an action file, never both. Every key either takes");
         builder.AppendLine("is listed at the end.");
@@ -265,6 +268,39 @@ public static partial class HelpTopics
         builder.AppendLine();
         AppendWrapped(
             builder,
+            "An agent's run_runner call gives an action's inputs as --input does, and is held to more, by the same "
+            + $"rule: a value for an input {HarnessLayout.RunnerEnvDirectoryName} supplies, or one named as one of the "
+            + "runner's secrets, is refused - an agent never stands in for the runner's own values, which may say where "
+            + "its work is sent; so is a value a step's line splices into the script it hands a shell - sh -c's and the "
+            + "words after it, which the script may run, cmd /c's, pwsh -Command's, the command line ssh hands the remote "
+            + "shell: each script the reader of heavy commands reads - or into the code it hands an interpreter on its "
+            + "command line, or one standing where the line names what runs: the program a command runs, the script file "
+            + "it hands a shell - fish's and csh's script and script file too, whose grammar it does not read, and those of "
+            + "a shell a runner starts, setsid bash x.sh - a variable's name, and the value of each variable that chooses "
+            + "what runs, by the shell's own table and the cited table of them, in any case - "
+            + $"{Agents.Policy.CommandAnalysis.VariablesSaid}, whose meaning to the program that reads it the table does not "
+            + "tell, so one there is refused as unread - and the code, script, module, package, command, program or loaded "
+            + "file an interpreter or a package runner is given, each package an install takes, each file a test runner "
+            + "runs, and where it takes the code it runs from - php -c and -d, node --env-file, deno --config and "
+            + "--import-map, the categories python -W imports - by the one table of them - "
+            + $"{Agents.Policy.CommandAnalysis.InterpretersSaid}, each name also with its version after it, python3.12 - "
+            + "and what a program a package runner runs by its name runs in turn, each wrapper and shell among it read as "
+            + "the command's own, npx env FOO=1 node x.js - or one after a program another input's value names, which "
+            + "reads it by a grammar of its own, or names anywhere in a line that reader cannot read whole, an option of a "
+            + "wrapper's, a runner's or an interpreter's that it does not read, or a command it does not name of one whose "
+            + "commands it reads whole, among what leaves a line unread, unless the "
+            + "input declares a pattern, the person's own word on what its value may be; and so is a value that begins "
+            + "with -, which the program it reaches would read as an option, unless the input's own pattern takes it. "
+            + "Each is refused naming the input, and "
+            + "a line that splices it with its step. A host running one of the call's legs is told the values are an "
+            + "agent's and holds them so by its own values. A person's own "
+            + $"{CommandLineInputs.Option} is held to none of these. A refusal of a required input with no value, of one a "
+            + "step names that has none, or of a name no step reads, speaks to an agent's call of its own inputs, never "
+            + $"{CommandLineInputs.Option}. What a runner reaches is the same whoever starts it: its "
+            + $"{HarnessLayout.RunnerEnvDirectoryName} values, its secrets and the network, as the isolation leaves it.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
             "An input may declare what its value must be: 'pattern', a .NET regular expression the whole value must "
             + "match, case and all - [0-9]+ takes 12 and not 12a; and for a list, 'separator', the text between its "
             + "items, matched as written, with 'minItems', 'maxItems' or both, each at least 1. An item is the text "
@@ -439,7 +475,11 @@ public static partial class HelpTopics
         builder.AppendLine("again. A leg a host would run is refused before any host is measured, and so is");
         builder.AppendLine("--local-copy on the command. A run check's runner runs within the leg's own work,");
         builder.AppendLine("so it is held to the same: one that writes the tree is refused wherever the leg it");
-        builder.AppendLine("checks would work in a copy, --local-copy among them.");
+        builder.AppendLine("checks would work in a copy, --local-copy among them. Whether a run writes the");
+        builder.AppendLine("tree is read from the configuration its legs run with - the tree's own - and");
+        builder.AppendLine("nowhere else: a workflow's run step whose run read the runner as one that does");
+        builder.AppendLine("not, and so claimed no write on its tree, is refused, nothing run; an agent's");
+        builder.AppendLine("run_runner call is refused where the agent may not write its tree.");
         builder.AppendLine();
         builder.AppendLine("Every key");
         builder.AppendLine();

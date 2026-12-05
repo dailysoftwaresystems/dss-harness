@@ -10,9 +10,11 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>section</c> from its start tag to its end tag - or to what closed it - and the <c>body</c> one that holds what
 /// no other does, a <c>&lt;template&gt;</c>'s content among them; each class the document writes a <c>uses</c> of the
 /// rule <c>.name</c> and each id a <c>uses</c> of <c>#id</c>, looked for among rules alone; a custom element
-/// (<c>&lt;my-widget&gt;</c>) an <c>instantiates</c> of a component of that name; a <c>script src</c>, <c>link href</c>,
-/// <c>img src</c> and <c>a href</c> naming a local file by a relative path - one that climbs among them - an import of
-/// it; an <c>on*=</c> handler the body of the function HTML makes of it, given <c>event</c>, read by the JavaScript
+/// (<c>&lt;my-widget&gt;</c>) an <c>instantiates</c> of a component of that name; each file an attribute names by a
+/// relative address (<see cref="MarkupAddresses"/>) - one that climbs among them - an import of it, what a script or a
+/// style sheet declares the page's to name and what any other declares none of it; each file of the tree an import map
+/// names an import, and each bare name it maps the address of one for the scripts of the page's folder and below it; an
+/// <c>on*=</c> handler the body of the function HTML makes of it, given <c>event</c>, read by the JavaScript
 /// reader (<see cref="EmbeddedCode.Script"/>) - what it calls and uses its section's; each inline <c>&lt;script&gt;</c>
 /// of JavaScript read by the JavaScript reader as its own program - a module where its type says - and each
 /// <c>&lt;style&gt;</c> by the style sheet's, in the syntax its <c>lang</c> or <c>type</c> names (<c>text/less</c>,
@@ -32,8 +34,8 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
     /// <summary>The landmark elements: the regions a page is told by.</summary>
     private static readonly HashSet<string> Landmarks = new(StringComparer.Ordinal) { "main", "nav", "header", "footer", "aside", "article", "section" };
 
-    /// <summary>The attributes a local file is named by, each with the element it belongs to.</summary>
-    private static readonly (string Element, string Attribute)[] Linked = [("script", "src"), ("link", "href"), ("img", "src"), ("a", "href")];
+    /// <summary>The type a script is written with that says what the bare names its page's modules import are.</summary>
+    private const string ImportMap = "importmap";
 
     /// <summary>The types a script of JavaScript is written with, as HTML runs one: none, and the JavaScript MIME types.</summary>
     private static readonly HashSet<string> JavaScriptTypes = new(StringComparer.OrdinalIgnoreCase)
@@ -47,7 +49,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
     public string Language => "html";
 
     /// <inheritdoc/>
-    public int Version => 3;
+    public int Version => 7;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".html", ".htm");
@@ -57,13 +59,15 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "HTML documents (.html, .htm): each landmark and each element with an id as a section from its start tag to its end tag, a template's content among them, each class and id as a use of the rule that styles it - a class a template's tag is written into, a {{ }}, a {% %} or a {# #}, none - a custom element as an instantiates of a component of that name, a script src, link href, img src and a href naming a local file by a relative path as an import of it, an on*= handler as the body of the function HTML makes of it, given event, read by the JavaScript reader - return validate(this) a call of validate, go alone a use - each inline script of JavaScript read by the JavaScript reader as a program of its own - a module where its type says - and each style element by the style sheet's reader, in the syntax its lang or type names (CSS where it names none, text/less, text/scss, text/x-scss, text/sass), on the lines they stand on; a file whose content is an Angular template - an element's (click), [x], *ngFor or #x, a {{ }} or a control-flow block in its text, no script's or style's text among them - read as one, a component's self-closing tag closed as Angular closes it: its component tags, the selectors of components declared elsewhere, as instantiates, but ng-container, ng-template and ng-content, and each attribute's, mustache's and block's code read by the JavaScript reader as Angular compiles it - (click)=\"save()\" statements its event runs, [x], bind-x and {{ }} what their expressions read, a {{ }} in an attribute's value among them, [class.x] a use of the rule .x besides, each pipe - {{ total | money: 'USD' }} - an instantiates of the pipe whose @Pipe name it is, its operand and its arguments code, the pipes Angular's common package declares (date, async, currency and the rest) none; a structural directive's microsyntax - *ngFor's let item of items, index as i and trackBy: trackItem, *ngIf's user$ | async as user and else, any *x - its expressions code and its let and as names its own; @if with its as, @for with its track, its let names and $index and the rest of its context, @switch, @case, @defer's when conditions, @placeholder, @loading, @error, and @let, whose name is the view's; #x and ref-x a name declared over the whole view its element stands in - the template, an ng-template's content, an element a structural directive is written on, a block's body - and let-x one over what its ng-template holds - each name read by itself a member of the component whose templateUrl names the file, joined where a TypeScript file declares it; a file whose texts or attribute values write a tag of a template engine the graph does not read - {% %} and {# #} (Jinja, Django, Liquid, Twig), {{# }}, {{/ }}, {{^ }}, {{> }} and {{!-- --}} (Handlebars, Mustache) - read as a page, every tag of the engine, its {{ }} among them, marked dynamic",
+        "HTML documents (.html, .htm): each landmark and each element with an id as a section from its start tag to its end tag, a template's content among them, each class and id as a use of the rule that styles it - a class a template's tag is written into, a {{ }}, a {% %} or a {# #}, none - a custom element as an instantiates of a component of that name, each file an attribute names by a relative address as an import of it - a script's src, a link's href and its imagesrcset, an img's and a source's src and srcset, the src of an audio, a video, a track, an input, an embed, an iframe and a frame, a video's poster, an object's data, a background, an a's and an area's href, SVG's href and xlink:href, and each url() and image-set() of a style attribute - an address's query and fragment taken off and its percent-escapes read, and where an a, an area, an embed, an object or a frame names a folder, every file in it, but what a script's and a link's file alone declares the page's to name; one that begins with / and has an extension as a path, looked for anywhere, since only its server knows its root; an import map's files, each an import, and the bare names it maps (not a scope's) the addresses the scripts of the page's folder and below it import them by; an on*= handler as the body of the function HTML makes of it, given event, read by the JavaScript reader - return validate(this) a call of validate, go alone a use - each inline script of JavaScript read by the JavaScript reader as a program of its own - a module where its type says - and each style element by the style sheet's reader, in the syntax its lang or type names (CSS where it names none, text/less, text/scss, text/x-scss, text/sass), on the lines they stand on; a file whose content is an Angular template - an element's (click), [x], *ngFor or #x, a {{ }} or a control-flow block in its text, no script's or style's text among them - read as one, a component's self-closing tag closed as Angular closes it: its component tags, the selectors of components declared elsewhere, as instantiates, but ng-container, ng-template and ng-content, and each attribute's, mustache's and block's code read by the JavaScript reader as Angular compiles it - (click)=\"save()\" statements its event runs, [x], bind-x and {{ }} what their expressions read, a {{ }} in an attribute's value among them, [class.x] a use of the rule .x besides, each pipe - {{ total | money: 'USD' }} - an instantiates of the pipe whose @Pipe name it is, its operand and its arguments code, the pipes Angular's common package declares (date, async, currency and the rest) none; a structural directive's microsyntax - *ngFor's let item of items, index as i and trackBy: trackItem, *ngIf's user$ | async as user and else, any *x - its expressions code and its let and as names its own; @if with its as, @for with its track, its let names and $index and the rest of its context, @switch, @case, @defer's when conditions, @placeholder, @loading, @error, and @let, whose name is the view's; #x and ref-x a name declared over the whole view its element stands in - the template, an ng-template's content, an element a structural directive is written on, a block's body - and let-x one over what its ng-template holds - each name read by itself a member of the component whose templateUrl names the file, joined where a TypeScript file declares it; a file whose texts or attribute values write a tag of a template engine the graph does not read - {% %} and {# #} (Jinja, Django, Liquid, Twig), {{# }}, {{/ }}, {{^ }}, {{> }} and {{!-- --}} (Handlebars, Mustache) - read as a page, every tag of the engine, its {{ }} among them, marked dynamic",
         [
-            ("style-attributes", "a style attribute's declarations: no rule of their own"),
-            ("other-scripts", "a script of another type - a JSON block, an import map, a template a framework reads: its text read as no code"),
+            ("style-attributes", "a style attribute's declarations: no rule of their own, though the files their addresses name are read"),
+            ("other-scripts", "a script of another type - a JSON block, speculation rules, a template a framework reads: its text read as no code"),
             ("other-styles", "a style element of another syntax (lang=\"stylus\", a template's type): its text read as no style sheet"),
             ("plain-elements", "an element with no id and no landmark tag: no node of its own, its lines its enclosing section's"),
-            ("external-links", "an href or src that names no file of the tree - another site's, a rooted path, an anchor, data: - no import of it"),
+            ("external-links", "an address that names no file of the tree - another site's, an anchor, data: - and a route, which begins with / and whose last name has no extension: no import of it"),
+            ("served-addresses", "an address the browser loads nothing from by itself - a form's action and a button's formaction, a cite, a ping, a longdesc, a meta element's refresh or image - which names what a server answers: no import of it; the folder a base element moves the page's addresses to, which are read from the page's own; and the page a server picks of a folder: every file in it is read"),
+            ("written-addresses", "an address that code or a template's tag writes, one a framework reads from an attribute of its own (data-src, [src]), one in a srcdoc's page, and a url() in an SVG presentation attribute (fill, filter, mask): no import of it"),
             ("unbound-templates", "an Angular template no component names by templateUrl, and one written in a file of another extension: its names are bound to no component, so a call or a read its code makes by itself reaches nothing; a template of another engine that writes no tag but {{ }}: read as Angular's, bound to no component alike"),
             ("defer-triggers", "an Angular @defer's on triggers, which name an event and a template's element, and a structural directive's context keys (index in index as i): no code read"),
             new CodeGraphLimit("template-engine", "a template of another engine in an .html file - Jinja, Django, Liquid, Twig, Handlebars, Mustache - as a tag only such an engine writes tells it: read as a page, its sections, classes and ids a page's - a class one of its tags is written into none - its engine's tags read as no code - each marked dynamic, the names it writes bound to nothing") { Signs = [OtherEngine] },
@@ -113,7 +117,8 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
         var ids = new ExtractIds();
         var nodes = new List<ExtractNode>();
         var references = new List<ExtractReference>();
-        var imports = new List<ExtractImport>();
+        var links = new FileLinks(input.Path, lineCount);
+        var roots = new List<ExtractAddressRoot>();
         var embedded = new List<FileExtract>();
         var handlers = new List<CodeRegion>();
 
@@ -193,11 +198,17 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
                 handlers.Add(new CodeRegion(from, "event", handler.ValueAt, handler.Value));
             }
 
-            if (Linked.FirstOrDefault(linked => linked.Element == element.Name) is ({ }, { } named)
-                && element.Attributes.FirstOrDefault(attribute => attribute.Name == named) is { Value: { Length: > 0 } written } attribute
-                && Local(written) is { } target)
+            foreach (var written in MarkupAddresses.Of(element))
             {
-                imports.Add(new ExtractImport(CodeImportForms.Relative, target, FileExtract.LineWithin(attribute.Line, lineCount)));
+                if (FileAddress.Of(written.Written) is { } address)
+                {
+                    links.Add(address, written.Line, folder: written.Use == MarkupAddressUse.Opens, apart: written.Use != MarkupAddressUse.Loads);
+                }
+            }
+
+            if (element.Name == "script" && string.Equals(ScriptType(element), ImportMap, StringComparison.OrdinalIgnoreCase))
+            {
+                Mapped(markup, element, links, roots);
             }
 
             if (Embedded(markup, element, input.Path) is { } code)
@@ -219,7 +230,7 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
             embedded.Add(MarkupTemplates.Members(EmbeddedCode.Script(Language, input.Path, markup.Text, markup.Lines, regions, typescript: false), MarkupDialect.Angular));
         }
 
-        return EmbeddedCode.Merged(new FileExtract([.. nodes]) { References = references, Imports = imports, Dynamic = engine }, embedded);
+        return EmbeddedCode.Merged(new FileExtract([.. nodes]) { References = references, Imports = links.Imports, AddressRoots = roots, Paths = links.Paths, Dynamic = engine }, embedded);
     }
 
     /// <summary>
@@ -297,9 +308,9 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
         return marks;
     }
 
-    /// <summary>The name a section is given: its id, where it has one; its tag otherwise.</summary>
+    /// <summary>The name a section is given, on one line and whole, as a node's is: its id, where it has one that is not blank; its tag otherwise.</summary>
     private static string SectionName(MarkupElement element)
-        => element.Attribute("id") is { Length: > 0 } id && ExtractText.Whole(id.Trim()) is { Length: > 0 } whole ? whole : element.Name;
+        => (element.Attribute("id") is { } id ? ExtractText.Value(id) : null) ?? element.Name;
 
     /// <summary>
     /// The code <paramref name="element"/> holds, read by its language's reader on the lines it stands on: an inline script
@@ -323,28 +334,44 @@ public sealed class HtmlExtractor : ICodeGraphExtractor
         return element.Name == "style" ? CssExtractor.Read(Language, new CodeFileInput(path, kept), element.Attribute("lang"), element.Attribute("type")) : null;
     }
 
+    /// <summary>
+    /// Reads the import map the script <paramref name="element"/> holds: each file of the tree it maps a name to is one the
+    /// page's modules load by that name, and each bare name it maps to one - but a scope's, which is one only for the
+    /// modules below its own address - an address of the scripts of the page's folder and below it, whole, or the beginning
+    /// of one where a separator ends it. A browser reads nothing of one that is no JSON object, and neither does this.
+    /// </summary>
+    private static void Mapped(MarkupText markup, MarkupElement element, FileLinks links, List<ExtractAddressRoot> roots)
+    {
+        if (element.Close <= element.OpenEnd
+            || JsonOutline.Load(EmbeddedCode.Kept(markup.Text, markup.Lines, [(element.OpenEnd, element.Close)]), lenient: false, out _) is not { } map)
+        {
+            return;
+        }
+
+        var everywhere = map["imports"];
+
+        foreach (var names in (map["scopes"]?.Properties ?? []).Select(scope => (JsonOutlineValue?)scope.Value).Prepend(everywhere))
+        {
+            foreach (var mapped in names?.Properties ?? [])
+            {
+                if (mapped.Value.NonEmpty is not { } written || FileAddress.Of(written) is not { } address)
+                {
+                    continue;
+                }
+
+                links.Add(address, mapped.Value.Line, apart: true);
+
+                if (ReferenceEquals(names, everywhere) && !address.Rooted && !string.IsNullOrWhiteSpace(mapped.Name) && JsReading.SpecifierForm(mapped.Name) == CodeImportForms.Address)
+                {
+                    roots.Add(new ExtractAddressRoot(ExtractText.Whole(mapped.Name), address.Names) { Whole = !mapped.Name.EndsWith('/'), Local = true });
+                }
+            }
+        }
+    }
+
     /// <summary>The type a script is written with: its <c>type</c>, else what a <c>language</c> names, as HTML reads them; empty where it says none.</summary>
     private static string ScriptType(MarkupElement element)
         => element.Attribute("type") is { } type ? type.Trim()
             : element.Attribute("language") is { Length: > 0 } language ? $"text/{language.Trim()}"
             : string.Empty;
-
-    /// <summary>
-    /// The local path <paramref name="written"/> names, its query and fragment taken off and its escapes read; null where it
-    /// names no file of the tree's own - another site's (a scheme, or <c>//</c>), a rooted path, or none at all: the one
-    /// reading of what a markup's <c>src</c> or <c>href</c> names, a page's and a component's block's alike.
-    /// </summary>
-    internal static string? Local(string written)
-    {
-        var raw = written.Trim().Split(['?', '#'], 2)[0];
-
-        if (raw.Length == 0 || raw[0] is '/' or '\\' || (raw.IndexOf(':', StringComparison.Ordinal) is var colon and >= 0 && (raw.IndexOf('/', StringComparison.Ordinal) is var slash && (slash < 0 || colon < slash))))
-        {
-            return null;
-        }
-
-        var target = CodeGraphIds.Clean(Uri.UnescapeDataString(raw));
-
-        return target is "." or ".." || target.EndsWith("/..", StringComparison.Ordinal) ? null : ExtractText.Whole(target);
-    }
 }

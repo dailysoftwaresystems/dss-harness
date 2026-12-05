@@ -143,12 +143,12 @@ public sealed class ReasonStepRunnerTests
             kit.Harness.Output,
             TimeProvider.System,
             isolation ?? new TestIsolation(),
-            tests ?? new MeasuredTests(),
-            kit.Harness.ChildSessions,
+            new FlowLegTools(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.ChildSessions, isolation ?? new TestIsolation(), tests ?? new MeasuredTests(), NoLegs.One, NoLegs.One),
             kit.Harness.GitClient,
             updates,
             graphService,
-            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs));
+            graphSyncs: graphSyncs ?? (graphService is null ? null : kit.Harness.GraphSyncs),
+            itemChanges: kit.Harness.ItemChanges);
 
     /// <summary>
     /// The kit's configuration with one leg declared, of the configuration <c>debug</c>: what a step's measure tool is
@@ -240,6 +240,34 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>The kit's slot, as the runner reads it.</summary>
+    /// <summary>
+    /// The kit's configuration on the client that starts a program of its own (<c>claude-code</c>), the program its slot
+    /// names one found on this machine that answers a version - dotnet: the update service a step makes it ready by, and
+    /// the program.
+    /// </summary>
+    /// <param name="kit">The kit.</param>
+    private static async Task<(ClaudeCodeUpdateService Updates, string Program)> ClaudeCodeReadyAsync(OrchestrationKit kit)
+    {
+        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
+        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
+        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
+
+        File.WriteAllText(
+            Path.Combine(kit.Main, ".harness-config", "config.json"),
+            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
+        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
+
+        return (new ClaudeCodeUpdateService(
+            kit.Harness.ProcessTable,
+            kit.Harness.ProcessRunner,
+            kit.Harness.FileSystem,
+            kit.Harness.FilePermissions,
+            kit.Harness.Platform,
+            kit.Harness.Identity,
+            Keys(kit)), named);
+    }
+
     private static AgentKeyStore Keys(OrchestrationKit kit)
         => new(kit.Harness.FileSystem, kit.Harness.FilePermissions, kit.Harness.Platform);
 
@@ -308,7 +336,7 @@ public sealed class ReasonStepRunnerTests
         var config = Path.Combine(kit.Main, ".harness-config", "config.json");
         File.WriteAllText(config, File.ReadAllText(config).Replace("\"worktrees\":", "\"agentPolicy\": { \"restrictions\": [\"Read(secrets/**)\"] },\n  \"worktrees\":", StringComparison.Ordinal));
         var run = Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" };
-        run = run with { Step = run.Step with { Restrictions = ["Run(rm *)"] } };
+        run = run with { Step = run.Step with { Restrictions = ["Write(gen/**)"] } };
 
         var result = await Runner(kit, agents).RunAsync(run, Token);
 
@@ -326,7 +354,7 @@ public sealed class ReasonStepRunnerTests
         // the policy as resolved, the configuration's own defaults among it.
         Assert.True(policy["agentPolicy"]!["worktreeRules"]!.GetValue<bool>());
         Assert.True(policy["agentPolicy"]!["protectedPaths"]!.GetValue<bool>());
-        Assert.Equal(["Read(secrets/**) (config)", "Run(rm *) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
+        Assert.Equal(["Read(secrets/**) (config)", "Write(gen/**) (agent)"], policy["agentPolicy"]!["restrictions"]!.AsArray().Select(one => one!.GetValue<string>()).Order(StringComparer.Ordinal));
 
         // The search the step asks, as its search names it: with none named, every source the configuration holds on.
         Assert.Equal(
@@ -493,37 +521,63 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// Where agentPolicy.isolation is required and the machine has no isolation of an agent's commands, the step does not
-    /// start: it ends failed with the code for what could not be started, saying why and what would give it one, and no
-    /// agent is asked. The isolation is asked of the step's own ground and its own directory. Where it is preferred, the
-    /// step starts, its request carrying why it runs on the words policy alone.
+    /// A launch starts a process of the agent's where an entry its order may serve from is on the client that starts one -
+    /// claude-code - never where that client's entries are all passed over, nor on API clients alone.
     /// </summary>
     [Fact]
-    public async Task AStepWithNoIsolationWhereItIsRequired_DoesNotStart_AndWherePreferredCarriesWhy()
+    public void ALaunchStartsAProcessOfTheAgents_WhereAnEntryItMayServeFromIsOnClaudeCode()
+    {
+        var api = new AgentRunEntry("claude-opus-5-5", "anthropic", "claude-api", "ANTHROPIC_KEY", null, Usable: true);
+        var code = new AgentRunEntry("claude-opus-5-5", "anthropic", ClaudeCodeClient.ClientName, null, null, Usable: true);
+        var passedOver = code with { Usable = false, WhyNot = "claude is not here" };
+
+        Assert.Equal(
+            (true, true, false, false, false),
+            (ReasonLaunch.StartsAProcess([code]), ReasonLaunch.StartsAProcess([api, code]), ReasonLaunch.StartsAProcess([passedOver, api]), ReasonLaunch.StartsAProcess([api]), ReasonLaunch.StartsAProcess([])));
+    }
+
+    /// <summary>
+    /// A step whose order starts no process of the agent's - an API client's - is never asked of the isolation: it starts
+    /// on any machine, its record saying it needs none. One whose order starts Claude Code's process asks it of the step's
+    /// own ground and its own directory, and where the machine has none starts under either mode all the same, its request
+    /// carrying why it runs with no isolation of the operating system's - under required, that nothing it writes is built,
+    /// tested or run here.
+    /// </summary>
+    [Fact]
+    public async Task AStepWithNoIsolation_StartsUnderEitherMode_SayingWhy_AndOneOnAnApiClientAsksNone()
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
         var isolation = TestIsolation.Unavailable("bubblewrap is not here", "install it");
 
-        var refused = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var api = await Runner(kit, agents, isolation: isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
 
+        Assert.True(api.Passed, api.Error);
+        Assert.Empty(isolation.Asked);
         Assert.Equal(
-            (false, HarnessExit.ToolMissing, "'think' is refused: agentPolicy.isolation is \"required\" and bubblewrap is not here, so no agent that may run a command starts here; install it"),
-            (refused.Passed, refused.Exit, refused.Error));
-        Assert.Empty(agents.Asked);
+            (DssHarness.Core.Agents.Isolation.LaunchIsolation.StartsNoProcess, (string?)null),
+            (agents.Asked.Single().Isolation!.Record.None, agents.Asked.Single().Isolation!.Notice));
+
+        var (updates, _) = await ClaudeCodeReadyAsync(kit);
+        var required =await Runner(kit, agents, updates, isolation).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 2) with { WorksIn = "a9" }, Token);
+
+        Assert.True(required.Passed, required.Error);
+        Assert.Equal(
+            "agentPolicy.isolation is \"required\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's, and nothing it writes is built, tested or run here; install it",
+            agents.Asked[1].Isolation!.Notice);
 
         var (ground, launchDirectory) = Assert.Single(isolation.Asked);
 
         Assert.Equal([kit.Worktree("a9"), kit.Layout.WorkDirectory("a9")], ground.WritableRoots);
         Assert.Equal(kit.Layout.InstanceDirectory("think", "a9"), launchDirectory);
 
-        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, null, "bubblewrap is not here", "install it"));
-        var ran = await Runner(kit, agents, isolation: preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")) with { WorksIn = "a9" }, Token);
+        var preferred = new TestIsolation((_, _) => new DssHarness.Core.Agents.Isolation.LaunchIsolation("preferred", null, "bubblewrap is not here", "install it"));
+        var ran = await Runner(kit, agents, updates, preferred).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5"), attempt: 3) with { WorksIn = "a9" }, Token);
 
         Assert.True(ran.Passed, ran.Error);
         Assert.Equal(
-            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent's commands run on the words policy alone, with no isolation of the operating system's; install it",
-            agents.Asked.Single().Isolation!.Notice);
+            "agentPolicy.isolation is \"preferred\" and bubblewrap is not here, so the agent runs with no isolation of the operating system's; install it",
+            agents.Asked[2].Isolation!.Notice);
     }
 
     /// <summary>
@@ -599,7 +653,7 @@ public sealed class ReasonStepRunnerTests
     }
 
     /// <summary>
-    /// What the step's agent is handed is never written where its commands write: a link one of them planted in its work
+    /// What the step's agent is handed is never written where it writes: a link planted in its work
     /// directory, where a skill's copy would go, leads no write of the tool's out of the places it writes - the copy is in
     /// the step's own directory, which the agent reads, and what the link leads to is untouched.
     /// </summary>
@@ -653,16 +707,16 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal((false, HarnessExit.ConfigInvalid), (unnamed.Passed, unnamed.Exit));
         Assert.Equal("'think' prompt names {skill} alone: name one - {skill.<name>} names it by its folder's name", unnamed.Error);
 
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Bash\n---\nSearch.\n");
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read, write]\n---\nYou work without the web.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "skills", "searching", "SKILL.md"), "---\ndescription: how to search\nallowed-tools: Edit\n---\nSearch.\n");
+        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", "flow", "agents", "narrow.md"), "---\nname: narrow\ndescription: narrow\ncapabilities: [read]\n---\nYou work without the web.\n");
         var narrow = new WorkflowStep { Name = "think", Type = "reason", Agent = "narrow", Prompt = "prompts/plan.md", Outputs = "schemas/plan.schema.json" };
 
-        var withoutRun = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
+        var withoutWrite = await Runner(kit, agents).RunAsync(Run(kit, prompt: "Plan with {skill.searching}.", agent: "reader") with { Step = narrow }, Token);
 
-        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutRun.Passed, withoutRun.Exit));
+        Assert.Equal((false, HarnessExit.ConfigInvalid), (withoutWrite.Passed, withoutWrite.Exit));
         Assert.Equal(
-            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Bash', and agent 'narrow' has no 'run' capability",
-            withoutRun.Error);
+            $"skill 'searching' ('{Path.Combine(kit.Main, ".harness-config", "skills", "searching", "SKILL.md")}') cannot be used by step 'think': it asks for the tool 'Edit', and agent 'narrow' has no 'write' capability",
+            withoutWrite.Error);
         Assert.Empty(agents.Asked);
     }
 
@@ -1329,25 +1383,7 @@ public sealed class ReasonStepRunnerTests
     {
         using var temp = new TempDirectory();
         var (kit, agents) = await ReadyAsync(temp);
-
-        var where = kit.Harness.Platform.Current == DssHarness.Core.Platform.PlatformId.Windows ? "where.exe" : "which";
-        var found = await kit.Harness.ProcessRunner.RunAsync(new DssHarness.Core.Processes.ProcessRequest { FileName = where, Arguments = ["dotnet"] }, Token);
-        var named = found.StandardOutput.Split(['\r', '\n'], StringSplitOptions.RemoveEmptyEntries)[0].Trim();
-
-        File.WriteAllText(
-            Path.Combine(kit.Main, ".harness-config", "config.json"),
-            File.ReadAllText(Path.Combine(kit.Main, ".harness-config", "config.json")).Replace("\"client\": \"claude-api\"", "\"client\": \"claude-code\""));
-        OrchestrationKit.Write(kit.Main, Path.Combine(".harness-config", "workflows", ".env", "a.env"), $"ANTHROPIC_KEY=sk-test-one\nCLAUDE_EXECUTABLE={named}\n");
-        kit.Harness.FilePermissions.ProtectSecret(Path.Combine(kit.Main, ".harness-config", "workflows", ".env", "a.env"));
-
-        var updates = new ClaudeCodeUpdateService(
-            kit.Harness.ProcessTable,
-            kit.Harness.ProcessRunner,
-            kit.Harness.FileSystem,
-            kit.Harness.FilePermissions,
-            kit.Harness.Platform,
-            kit.Harness.Identity,
-            Keys(kit));
+        var (updates, named) = await ClaudeCodeReadyAsync(kit);
 
         var result = await Runner(kit, agents, updates).RunAsync(Run(kit, made: new FlowMadeAgent("a9", "claude-opus-5-5")), Token);
 
@@ -1412,7 +1448,7 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// The engine's account of a stored stream holds what the stream shows and no more: the files the newest attempt
-    /// wrote, the last commands it ran and how each ended, and its last messages word for word - an earlier attempt's
+    /// wrote, every call it ran and how each ended, and its last messages word for word - an earlier attempt's
     /// events left out - beside the steps before it that left notes, named by step and not by path. Where the step
     /// streamed nothing there is no account, and the handoff stands on its first line alone.
     /// </summary>
@@ -1436,9 +1472,9 @@ public sealed class ReasonStepRunnerTests
         await stream.EmitAsync(new RunStarted(2));
         await stream.EmitAsync(new ToolCallStarted("c2", AgentTools.CreateFile, AgentToolRunner.Harness));
         await stream.EmitAsync(new ToolCallFinished("c2", Ok: true, TimeSpan.FromSeconds(1), "{\"path\": \"src/two.cs\", \"content\": \"two\"}", "written"));
-        await stream.EmitAsync(new ToolCallStarted("c3", AgentTools.RunCommand, AgentToolRunner.Harness));
-        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"program\": \"dotnet\", \"args\": [\"test\"]}", "2 tests failed"));
-        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentTools.RunCommand)]));
+        await stream.EmitAsync(new ToolCallStarted("c3", AgentMeasureSupport.ToolName, AgentToolRunner.Harness));
+        await stream.EmitAsync(new ToolCallFinished("c3", Ok: false, TimeSpan.FromSeconds(2), "{\"leg\": \"windows\", \"filter\": \"Shape\"}", "2 tests failed"));
+        await stream.EmitAsync(new AssistantMessage("I wrote the file.", [new AgentToolCall("c2", AgentTools.CreateFile), new AgentToolCall("c3", AgentMeasureSupport.ToolName)]));
         await stream.EmitAsync(new AssistantMessage("The tests failed.", []));
         stream.Dispose();
 
@@ -1448,8 +1484,8 @@ public sealed class ReasonStepRunnerTests
         Assert.DoesNotContain("src/one.cs", account, StringComparison.Ordinal);
         Assert.Contains("The files the attempt wrote:", account, StringComparison.Ordinal);
         Assert.Contains("- src/two.cs (create_file)", account, StringComparison.Ordinal);
-        Assert.Contains("The commands it ran and how each ended, in order:", account, StringComparison.Ordinal);
-        Assert.Contains("- dotnet test (failed)", account, StringComparison.Ordinal);
+        Assert.Contains("What it ran and how each ended, in order:", account, StringComparison.Ordinal);
+        Assert.Contains("""- measure {"leg":"windows","filter":"Shape"} (failed)""", account, StringComparison.Ordinal);
         Assert.Contains("The agent's last messages, word for word:", account, StringComparison.Ordinal);
         Assert.Contains("I wrote the file.", account, StringComparison.Ordinal);
         Assert.Contains("The tests failed.", account, StringComparison.Ordinal);
@@ -2262,6 +2298,37 @@ public sealed class ReasonStepRunnerTests
     private static IReadOnlyList<GraphStepLine> LinesOf(OrchestrationKit kit, string instance, string agent = "a9")
         => kit.Harness.OrchestrationStore.ReadGraphStepLines(kit.Layout.InstanceDirectory(instance, agent));
 
+    /// <summary>Another class of the graph tests' tree and its method, which another work item changes.</summary>
+    private const string PricerSource = "namespace Demo;\n\npublic sealed class Pricer\n{\n    public int Price()\n    {\n        return 1;\n    }\n}\n";
+
+    /// <summary>
+    /// The lines under <c>changed:</c> in the pack of a change-first step of the work item <paramref name="item"/> that
+    /// works in its agent <paramref name="agent"/>, whose view is synced as the engine syncs it where the step starts.
+    /// </summary>
+    private static async Task<IReadOnlyList<string>> ItemChangedAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+        => ChangedIn(await ItemPackAsync(kit, agents, item, agent));
+
+    /// <summary>The pack of that step, its page 1.</summary>
+    private static async Task<string> ItemPackAsync(OrchestrationKit kit, Agents agents, string item, string agent)
+    {
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit) with { Worktree = new DssHarness.Core.Codebase.CodebaseGraphWorktree(agent, kit.Worktree(agent)) }, Token);
+
+        var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{item}.think", agent: agent, made: false, prompt: "Go on."), Token);
+
+        Assert.True(result.Passed, result.Error);
+        return await PulledPackAsync(agents.Asked[^1]);
+    }
+
+    /// <summary>The lines under <c>changed:</c> in <paramref name="pack"/>; none where it lists no change.</summary>
+    private static IReadOnlyList<string> ChangedIn(string pack)
+    {
+        var lines = pack.Split('\n');
+        var section = Array.IndexOf(lines, "changed:");
+
+        return section < 0 ? [] : [.. lines.Skip(section + 1).TakeWhile(line => line.Contains(" | ", StringComparison.Ordinal))];
+    }
+
     /// <summary>
     /// Page 1 of the context pack the step's graph tool serves - what a step with the tool, pushed none, asks for.
     /// </summary>
@@ -2633,23 +2700,27 @@ public sealed class ReasonStepRunnerTests
         WithLegs(kit);
         var tests = new MeasuredTests();
 
-        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
+        var result = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed(head: "priority: 5\n")), Token);
 
         Assert.True(result.Passed, result.Error);
 
         var asked = agents.Asked.Single();
 
-        Assert.NotNull(asked.Measure);
+        // The leg tools beside it: build_leg, and no run_runner where the repository declares no runner.
+        Assert.NotNull(asked.Legs?.Measure);
+        Assert.NotNull(asked.Legs.Build);
+        Assert.Null(asked.Legs.RunRunner);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
         var records = AgentMeasureSupport.RecordsOf(step, "toolu_1");
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "TheShape", "windows / the plain form", records), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "TheShape", "windows / the plain form", records), Token);
 
         Assert.True(answer.Measured && answer.Passed, answer.Reason ?? answer.Detail);
 
         // The verdict spelt as the ledger and the help spell it, never the enum's own name.
         Assert.Equal("passed", answer.Verdict);
-        Assert.Equal("the tests passed\nlast line of the run", answer.Detail);
+        Assert.Equal("the tests passed", answer.Detail);
+        Assert.Null(answer.Red);
 
         var request = Assert.Single(tests.Asked);
 
@@ -2657,6 +2728,9 @@ public sealed class ReasonStepRunnerTests
         Assert.Equal(["windows"], request.LegNames);
         Assert.Equal(["TheShape"], request.Filters);
         Assert.False(request.LocalCopy);
+
+        // Asked of the machine's dispatch queue at the run's priority, as its step's own legs would be.
+        Assert.Equal(5, request.Priority);
 
         // Where its run's records are, and its ledger kept in the call's own records under the step's directory, by the
         // call's id - none of a red leg's logs, for its one leg passed.
@@ -2668,12 +2742,12 @@ public sealed class ReasonStepRunnerTests
         Assert.False(Directory.Exists(Path.Combine(records, OrchestratorLayout.StepLogsDirectoryName)));
 
         // A configuration the leg does not build, and a leg that is not declared: unmeasured, with the reason, and nothing run.
-        var otherConfig = await asked.Measure.Measure(new AgentMeasureCall("toolu_2", "windows", "release", "TheShape", "windows / release", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
+        var otherConfig = await asked.Legs.Measure!(new AgentMeasureCall("toolu_2", "windows", "release", "TheShape", "windows / release", AgentMeasureSupport.RecordsOf(step, "toolu_2")), Token);
 
         Assert.False(otherConfig.Measured);
         Assert.Equal("the leg 'windows' builds the configuration 'debug'", otherConfig.Reason);
 
-        var noLeg = await asked.Measure.Measure(new AgentMeasureCall("toolu_3", "linux", "debug", "TheShape", "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
+        var noLeg = await asked.Legs.Measure!(new AgentMeasureCall("toolu_3", "linux", "debug", "TheShape", "linux", AgentMeasureSupport.RecordsOf(step, "toolu_3")), Token);
 
         Assert.False(noLeg.Measured);
         Assert.Equal("no leg 'linux' is declared: the run's legs are windows", noLeg.Reason);
@@ -2700,7 +2774,7 @@ public sealed class ReasonStepRunnerTests
         Assert.True(result.Passed, result.Error);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
 
         var record = Assert.IsType<DssHarness.Core.Processes.ProcessScope>(Assert.Single(tests.Scopes)).Record();
         var file = OrchestratorLayout.ChildFile(step, Environment.ProcessId);
@@ -2744,7 +2818,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.True(result.Passed, result.Error);
 
-        _ = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", records), Token);
+        _ = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows", records), Token);
 
         Assert.Equal((began!.Value, $"/runs/{began.Value}"), (asItBegan!.RunId, asItBegan.RunDirectory));
         Assert.Empty(asItBegan.Legs ?? []);
@@ -2753,10 +2827,13 @@ public sealed class ReasonStepRunnerTests
 
     /// <summary>
     /// A measure call's answer is its leg's verdict as the one owner of what a verdict means reads it
-    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed; every
+    /// (<see cref="FlowLegVerdicts.ClassOf"/>): a red leg - its build or its tests failed - is measured and failed, with its
+    /// entry as a leg step hands it - the lines it printed among it; every
     /// other verdict that is no pass measured nothing of the cell - a leg another run's lock refused, one skipped as
     /// unavailable or for a missing tool, one not admitted, stopped, whose inputs moved, or one whose filter matched no test
-    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it.
+    /// - and is answered unmeasured, the leg's own words as why and the verdict spelt as the ledger spells it, with what
+    /// it showed as unpassed: the same entry a red leg's is, by its one owner - the leg's last lines among it - kept in the
+    /// call's answer as the agent is given it.
     /// </summary>
     [Theory]
     [InlineData(DssHarness.Core.Execution.LegVerdict.Failed, "test failed: 2 of 9 failed", true)]
@@ -2777,10 +2854,19 @@ public sealed class ReasonStepRunnerTests
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
         var step = kit.Layout.InstanceDirectory("think", "a9");
-        var answer = await agents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
+        var answer = await agents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), Token);
         var display = DssHarness.Core.Execution.Verdicts.Display(verdict);
 
-        Assert.Equal((measured, false, display, $"{detail}\nlast line of the run"), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal((measured, false, display, detail), (answer.Measured, answer.Passed, answer.Verdict, answer.Detail));
+        Assert.Equal((measured, !measured), (answer.Red is not null, answer.Unpassed is not null));
+
+        var entry = (answer.Red ?? answer.Unpassed)!;
+
+        Assert.Equal(["last line of the run"], entry["tail"]!.AsArray().Select(line => line!.GetValue<string>()));
+        Assert.Equal(("windows", display, detail), (entry["leg"]!.GetValue<string>(), entry["verdict"]!.GetValue<string>(), entry["detail"]!.GetValue<string>()));
+        Assert.Equal(
+            answer.Unpassed?.ToJsonString(),
+            AgentMeasureSupport.Said(new AgentMeasureCall("toolu_1", "windows", "debug", "Shape", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_1")), answer)["unpassed"]?.ToJsonString());
         Assert.Equal(measured ? "failed" : "unmeasured", answer.Result);
         Assert.Equal(measured ? null : $"the leg 'windows' came to {display}, which measures nothing of the cell: {detail}", answer.Reason);
         Assert.StartsWith("/runs/", answer.RunDirectory, StringComparison.Ordinal);
@@ -2802,10 +2888,10 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, agents, tests: tests).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var measure = agents.Asked.Single().Measure!;
+        var measure = agents.Asked.Single().Legs!.Measure!;
         var step = kit.Layout.InstanceDirectory("think", "a9");
 
-        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure.Measure(new AgentMeasureCall(id, "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
+        Task<AgentMeasureAnswer> MeasureAsync(string id) => measure(new AgentMeasureCall(id, "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, id)), Token);
 
         var cut = await MeasureAsync("toolu_1");
 
@@ -2830,7 +2916,7 @@ public sealed class ReasonStepRunnerTests
 
         _ = await Runner(kit, isolatedAgents, isolation: TestIsolation.UnavailableToExecutions("this machine has no sandbox", "install one"), tests: unisolated).RunAsync(Graphing(kit, Graphed()), Token);
 
-        var isolated = await isolatedAgents.Asked.Single().Measure!.Measure(new AgentMeasureCall("toolu_4", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
+        var isolated = await isolatedAgents.Asked.Single().Legs!.Measure!(new AgentMeasureCall("toolu_4", "windows", "debug", "", "windows", AgentMeasureSupport.RecordsOf(step, "toolu_4")), Token);
 
         Assert.Equal(
             (false, "the measure call 'toolu_4' of 'think' is refused: agentPolicy.isolation is \"required\" and this machine has no sandbox, so nothing the agents wrote is built, tested or run here; install one. Nothing was run."),
@@ -2859,7 +2945,7 @@ public sealed class ReasonStepRunnerTests
 
         Assert.Equal(worktree, asked.Workspace.Worktree);
 
-        var answer = await asked.Measure!.Measure(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
+        var answer = await asked.Legs!.Measure!(new AgentMeasureCall("toolu_1", "windows", "debug", "", "windows / the plain form", AgentMeasureSupport.RecordsOf(kit.Layout.InstanceDirectory("think", "a1"), "toolu_1")), Token);
 
         Assert.True(answer.Measured, answer.Reason);
 
@@ -2880,11 +2966,11 @@ public sealed class ReasonStepRunnerTests
         var result = await Runner(kit, agents).RunAsync(Graphing(kit, Graphed()), Token);
 
         Assert.True(result.Passed, result.Error);
-        Assert.Null(agents.Asked.Single().Measure);
+        Assert.Null(agents.Asked.Single().Legs);
     }
 
     /// <summary>
-    /// A step whose agent may run no command - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
+    /// A step whose agent is not given run - a read-only reviewer's definition says <c>capabilities: [read, web]</c> -
     /// is given no measure tool where the repository declares legs, by the one rule every client serves it by: a
     /// measurement builds and runs what it measures. Its launch is then asked to take no tool its server does not list.
     /// </summary>
@@ -2904,7 +2990,7 @@ public sealed class ReasonStepRunnerTests
         var asked = agents.Asked.Single();
 
         Assert.Equal([AgentCapability.Read, AgentCapability.Web], asked.Ground!.Capabilities);
-        Assert.Null(asked.Measure);
+        Assert.Null(asked.Legs);
     }
 
     /// <summary>
@@ -2935,6 +3021,208 @@ public sealed class ReasonStepRunnerTests
         Assert.True(pack.Contains("1 file(s) differing from its base", StringComparison.Ordinal), $"the pack does not lead with the worktree's change:\n{pack}");
         Assert.Contains("\nchanged:\n", pack, StringComparison.Ordinal);
         Assert.Contains("member public int Plan() | src/Planner.cs:5-8", pack, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a refresh: the item's agent is handed what another item folded and committed,
+    /// and its step is still served the item's own change alone - the other item's is in its worktree, and is the other
+    /// item's. Red where the worktree is compared with the agent's base, which no refresh moves.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARefresh_IsServedTheItemsOwnChanges_NeverTheFoldItsAgentWasHanded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "the other item's work", Token);
+
+        var refreshed = await items.RefreshAsync($"{ItemSteps.One}.catch-up", "a1");
+
+        Assert.True(refreshed.Passed, refreshed.Error);
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a seed of uncommitted work: the item's agent is made with what another item
+    /// folded and nobody committed, and its step is served the item's own change alone. Red where the worktree is compared
+    /// with the agent's base, which does not hold that work.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepWhoseAgentWasSeededWithUncommittedWork_IsServedTheItemsOwnChangesAlone()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+
+        Assert.Equal(OrchestrationKit.Read(kit.Main, Path.Combine("src", "Pricer.cs")), OrchestrationKit.Read(mine, Path.Combine("src", "Pricer.cs")));
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1")), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Change-first in a work item, after a rebase past the item's own fold: the item's work is folded and committed, and
+    /// its agent's base moved onto that commit - its worktree holds nothing its base does not - and its step is still
+    /// served what the item changed, with no line of it, for what a fold recorded is told by its declaration. Red where
+    /// the worktree is compared with the base it was moved to.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStepAfterARebasePastItsOwnFold_IsStillServedWhatTheItemFolded()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await kit.Harness.CommitAllAsync(kit.Main, "the item's own work", Token);
+        var was = kit.Record("a1").Base;
+
+        await items.RebaseAsync($"{ItemSteps.One}.rebase", "a1");
+
+        var changed = Assert.Single(await ItemChangedAsync(kit, agents, ItemSteps.One, "a1"));
+
+        Assert.NotEqual(was, kit.Record("a1").Base);
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", changed, StringComparison.Ordinal);
+        Assert.EndsWith(" | changed", changed, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A step of a work item whose agent only reads - a review of the item in a tree of its own - is served the item's own
+    /// changes alone, where a step of no item is served every item's since the run began: what such a step works over.
+    /// </summary>
+    [Fact]
+    public async Task AReadingStep_IsServedItsItemsChanges_AndOneOfNoItem_EveryItems()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var start = (await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token))!;
+        var items = new ItemSteps(kit);
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.One, "a1"), Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        OrchestrationKit.Write(await items.AgentAsync(ItemSteps.Two, "a2"), Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+
+        async Task<IReadOnlyList<string>> ReadingAsync(string instance, string reader)
+        {
+            var run = Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: instance, agent: reader, prompt: "Go on.");
+            var result = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph).RunAsync(run with { Place = run.Place! with { StartCommit = start, StartTree = DssHarness.Core.Repository.TreeDirectories.Of(start, []) } }, Token);
+
+            Assert.True(result.Passed, result.Error);
+            return ChangedIn(await PulledPackAsync(agents.Asked[^1]));
+        }
+
+        Assert.Contains("member public int Plan() | src/Planner.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.One}.review", "r1")), StringComparison.Ordinal);
+        Assert.Contains("member public int Price() | src/Pricer.cs:5-8", Assert.Single(await ReadingAsync($"{ItemSteps.Two}.review", "r2")), StringComparison.Ordinal);
+        Assert.Equal(2, (await ReadingAsync("final-review", "r3")).Count);
+    }
+
+    /// <summary>
+    /// A declaration an item changed more than once is told once, as its step's view holds it: added where the item added
+    /// it, whatever it made of it since, and with no lines where any of its changes was folded, or is another worktree's
+    /// than the view's. One the view does not hold, which the item only changed, is not told as taken out: another took it
+    /// out.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldEachDeclarationOnce_AsItsViewHoldsIt_AndNothingAnotherTookOut()
+    {
+        const string Ready = "    public int Ready() => 1;\n";
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        var shop = PricerSource.Replace("Pricer", "Shop", StringComparison.Ordinal).Replace("Price", "Open", StringComparison.Ordinal);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource), (Path.Combine("src", "Shop.cs"), shop));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+
+        // Each line without the id and the digest of what the view holds of it.
+        static IEnumerable<string> Told(IEnumerable<string> lines)
+            => lines.Select(line => line.Split(" | ") is [var declared, var at, var said] ? $"{declared[(declared.IndexOf(' ', StringComparison.Ordinal) + 1)..]} | {at.Split(' ')[0]} | {said}" : line);
+
+        static string Planner(string answer, string more) => PlannerSource.Replace("return 1;", $"return {answer};", StringComparison.Ordinal)[..^2] + more + "}\n";
+
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("2", Ready));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Pricer.cs"), PricerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var others = await items.AgentAsync(ItemSteps.Two, "a2");
+        OrchestrationKit.Write(others, Path.Combine("src", "Pricer.cs"), "namespace Demo;\n\npublic sealed class Pricer\n{\n}\n");
+        await items.FoldAsync($"{ItemSteps.Two}.fold", "a2");
+        await kit.Harness.CommitAllAsync(kit.Main, "both items' work", Token);
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), Planner("3", Ready.Replace("1", "2", StringComparison.Ordinal)));
+        OrchestrationKit.Write(mine, Path.Combine("src", "Shop.cs"), shop.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        _ = await kit.Harness.CodebaseGraph.SyncAsync(BaseSync(kit), Token);
+
+        var here = await ItemChangedAsync(kit, agents, ItemSteps.One, "a1");
+        var reading = await Runner(kit, agents, graphService: kit.Harness.CodebaseGraph)
+            .RunAsync(Graphing(kit, Graphed(think: "    graphFrom: changes\n"), instance: $"{ItemSteps.One}.review", agent: "r1", prompt: "Go on."), Token);
+
+        Assert.True(reading.Passed, reading.Error);
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Price() | src/Pricer.cs:5-8 | changed",
+                "member public int Open() | src/Shop.cs:5-8 | changed at 7",
+            ],
+            Told(here));
+        Assert.Equal(
+            [
+                "member public int Plan() | src/Planner.cs:5-8 | changed",
+                "member public int Ready() | src/Planner.cs:9-9 | added",
+                "member public int Open() | src/Shop.cs:5-8 | changed",
+            ],
+            Told(ChangedIn(await PulledPackAsync(agents.Asked[^1]))));
+    }
+
+    /// <summary>
+    /// A step of a work item is told what the item took out by its file, with no lines of a commit it is told from, and
+    /// what cannot be told of the item as what could not be compared - a file's, and one of no one file - so its pack
+    /// never says nothing else changed.
+    /// </summary>
+    [Fact]
+    public async Task AnItemsStep_IsToldWhatItTookOut_AndEachDoubt()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await GraphedTreeAsync(kit, (Path.Combine("src", "Pricer.cs"), PricerSource));
+        var items = new ItemSteps(kit);
+        var mine = await items.AgentAsync(ItemSteps.One, "a1");
+        File.Delete(Path.Combine(mine, "src", "Pricer.cs"));
+        await items.FoldAsync($"{ItemSteps.One}.fold", "a1");
+        var told = await ItemPackAsync(kit, agents, ItemSteps.One, "a1");
+        OrchestrationKit.Write(mine, Path.Combine("src", "Planner.cs"), PlannerSource.Replace("return 1;", "return 2;", StringComparison.Ordinal));
+        var byHand = await kit.FoldAsync("a1", apply: true);
+        File.Delete(kit.Layout.OwnChangesFile("f1"));
+
+        var doubted = (await ItemPackAsync(kit, agents, ItemSteps.One, "a1")).Split('\n');
+
+        Assert.True(byHand.Succeeded, OrchestrationKit.Describe(byHand));
+        Assert.Equal(["removed type Demo.Pricer | was in src/Pricer.cs"], ChangedIn(told));
+        Assert.Contains(", 1 file(s) its work item changed itself; packed from those changes first - 1 declaration(s) added, changed or taken out, ", told, StringComparison.Ordinal);
+        Assert.Contains(
+            $", 1 file(s) its work item changed itself; 1 changed file(s) could not be compared and 1 doubt(s) of what it changed, each listed under '{DssHarness.Core.Codebase.CodebaseContextPack.NotCompared}', so packed from the task: ",
+            doubted[0],
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                DssHarness.Core.Codebase.CodebaseContextPack.NotCompared,
+                "src/Planner.cs (a command run by hand took what agent 'a1' changed there ('m1'), and kept nothing of it)",
+                "any file (what 'f1' took of agent 'a1' is not known: its record is gone)",
+            ],
+            doubted[1..4]);
     }
 
     /// <summary>
@@ -3738,7 +4026,7 @@ public sealed class ReasonStepRunnerTests
             WorkflowFileParser.Parse("workflows/implementation/implementation.yml", File.ReadAllText(Path.Combine(workflows, "implementation", "implementation.yml"))),
             "implementation",
             relative => File.ReadAllText(Path.Combine([workflows, .. relative.Split('/')]))).Definition;
-        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && !one.Path.StartsWith(FlowScope.Recovery + ".", StringComparison.Ordinal));
+        var mend = FlowScope.Declared(definition).First(one => one.Step.Name == "mend" && one.Path.StartsWith("rounds.", StringComparison.Ordinal));
         var implement = ResumeChain.Root(definition, mend.Path, mend.Step);
 
         Assert.Equal(("implement", WorkflowStep.GraphFromChanges, (string?)null), (implement.Name, mend.Step.GraphFrom, implement.GraphFrom));

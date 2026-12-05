@@ -76,6 +76,24 @@ public sealed class AgentCallRecords : IDisposable
     }
 
     /// <summary>
+    /// The log of the phase a call ran whose answer is what the phase's child wrote on its standard output -
+    /// <c>harness_read</c>'s verb - beside the call's file (<see cref="ResultFile"/>): the child's command line, what it
+    /// wrote on both its streams, and how it ended.
+    /// </summary>
+    /// <param name="stepDirectory">The step's own directory.</param>
+    /// <param name="callId">The call's id, as its client named it.</param>
+    public static string PhaseLogFile(string stepDirectory, string callId)
+    {
+        ArgumentNullException.ThrowIfNull(stepDirectory);
+        ArgumentNullException.ThrowIfNull(callId);
+
+        return Path.Combine(stepDirectory, ToolResultsDirectoryName, PageKey.OfCall(callId) + PhaseLogExtension);
+    }
+
+    /// <summary>What a call's phase log ends with, beside its answer's <c>.txt</c>.</summary>
+    public const string PhaseLogExtension = ".log";
+
+    /// <summary>
     /// A call's id as the name of what the step keeps of the call apart from its result - a measure call's folder: the id
     /// itself where every character of it is a letter, a digit, <c>-</c> or <c>_</c> and it is shorter than a digest's name
     /// and not spelt as one, so a provider's id reads as itself; else the name its digest spells (<see cref="PageKey.OfCall"/>),

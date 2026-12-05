@@ -1,4 +1,5 @@
 using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
 
 namespace DssHarness.Tests;
 
@@ -23,11 +24,17 @@ public sealed class InputWatchTests
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
 
-        using (var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind))
+        using (var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind))
         {
             Assert.Equal(1, kind.Starts);
             Assert.Equal(
-                [WatchTarget.Entries(temp.Path), WatchTarget.NamesOnly(temp.Combine("src")), WatchTarget.Entries(temp.Combine("src", "a")), WatchTarget.Entries(temp.Combine("src", "a", "deep")), WatchTarget.Entries(temp.Combine("src", "b"))],
+                [
+                    WatchTarget.Entries(temp.Path),
+                    WatchTarget.NamesOnly(temp.Combine("src"), temp.Path),
+                    WatchTarget.Entries(temp.Combine("src", "a"), temp.Path),
+                    WatchTarget.Entries(temp.Combine("src", "a", "deep"), temp.Path),
+                    WatchTarget.Entries(temp.Combine("src", "b"), temp.Path),
+                ],
                 kind.Targets!.OrderBy(target => target.Directory, StringComparer.Ordinal));
             Assert.Equal(kind.Targets!.OrderBy(target => target.Directory, StringComparer.Ordinal), watch.Watched);
             Assert.Same(watch, kind.Sink);
@@ -49,7 +56,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind);
 
         kind.Sink!.Named(temp.Combine(directory.Split('/')));
 
@@ -63,7 +70,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind);
 
         kind.Sink!.Named(temp.Path);
 
@@ -84,7 +91,7 @@ public sealed class InputWatchTests
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
         var elsewhere = new List<string>();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind, heardElsewhere: elsewhere.Add);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind, heardElsewhere: elsewhere.Add);
 
         kind.Sink!.Named(temp.Combine(directory.Split('/')));
 
@@ -103,7 +110,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind);
 
         kind.Sink!.Written(temp.Combine(directory.Split('/')));
 
@@ -116,7 +123,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind);
 
         kind.Sink!.Written(temp.Combine("src", "b", "z.cpp"));
         kind.Sink!.Named(temp.Combine("README.md"));
@@ -135,7 +142,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, ignoringCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, ignoringCase ? StringComparer.OrdinalIgnoreCase : StringComparer.Ordinal, kind);
 
         kind.Sink!.Named(temp.Combine("SRC", "A"));
 
@@ -158,7 +165,7 @@ public sealed class InputWatchTests
         var factory = new HarnessFactory();
         var found = await new InputFingerprint(factory.FileSystem, factory.Platform, factory.Output).TakeAsync(temp.Path, Inputs, TestContext.Current.CancellationToken);
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind, reportsEarlierWrites, found.Files);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind, reportsEarlierWrites, found.Files);
 
         kind.Sink!.Named(temp.Combine("src", "a"));
 
@@ -180,7 +187,7 @@ public sealed class InputWatchTests
     {
         using var temp = Tree();
         var kind = new ScriptedWatchKind();
-        using var watch = new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind);
         var snapshot = new InputSnapshot([new FileFingerprint("README.md", 6, "abcdef")], []);
 
         Assert.Null(watch.Failure);
@@ -209,7 +216,7 @@ public sealed class InputWatchTests
         using var temp = Tree();
         var kind = ScriptedWatchKind.Refusing();
 
-        var refused = Assert.Throws<InputsUnwatchedException>(() => new InputWatch(temp.Path, Inputs, StringComparer.Ordinal, kind));
+        var refused = Assert.Throws<InputsUnwatchedException>(() => new InputWatch(new HarnessFactory().FileSystem, temp.Path, Inputs, StringComparer.Ordinal, kind));
 
         Assert.Equal(ScriptedWatchKind.Refused, refused.Message);
         Assert.Equal(ScriptedWatchKind.SystemsWords, refused.Why);
@@ -225,7 +232,7 @@ public sealed class InputWatchTests
         var kind = new ScriptedWatchKind();
         var gone = temp.Combine("gone");
 
-        var refused = Assert.Throws<InputsUnwatchedException>(() => new InputWatch(gone, Inputs, StringComparer.Ordinal, kind));
+        var refused = Assert.Throws<InputsUnwatchedException>(() => new InputWatch(new HarnessFactory().FileSystem, gone, Inputs, StringComparer.Ordinal, kind));
 
         Assert.Equal($"the inputs could not be watched, so none of this work was run: '{gone}' is not a directory", refused.Message);
         Assert.Equal(0, kind.Starts);
@@ -242,7 +249,7 @@ public sealed class InputWatchTests
         using var temp = new TempDirectory();
         var kind = new ScriptedWatchKind();
 
-        using var watch = new InputWatch(temp.Path, ["gen/a.json", "gen/deep/b.json", "out/c.json"], StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["gen/a.json", "gen/deep/b.json", "out/c.json"], StringComparer.Ordinal, kind);
 
         Assert.Equal([WatchTarget.NamesOnly(temp.Path)], watch.Watched);
 
@@ -276,13 +283,15 @@ public sealed class InputWatchTests
 
         var kind = new ScriptedWatchKind();
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, kind);
 
         var holding = inputs.Skip(1).Select(input => temp.Combine(input[..input.LastIndexOf('/')].Split('/'))).Append(temp.Path).ToList();
         var above = Enumerable.Range(0, tops).Select(top => temp.Combine($"t{top:000}")).ToList();
 
         Assert.Equal(
-            holding.Select(directory => WatchTarget.Entries(directory)).Concat(above.Select(directory => WatchTarget.NamesOnly(directory))).OrderBy(target => target.Directory, StringComparer.Ordinal),
+            holding.Select(directory => WatchTarget.Entries(directory, temp.Path))
+                .Concat(above.Select(directory => WatchTarget.NamesOnly(directory, temp.Path)))
+                .OrderBy(target => target.Directory, StringComparer.Ordinal),
             watch.Watched);
         Assert.Equal(directories + 1 + tops, kind.Targets!.Count);
     }
@@ -309,20 +318,288 @@ public sealed class InputWatchTests
 
         var kind = new ScriptedWatchKind();
 
-        using var watch = new InputWatch(temp.Path, inputs, StringComparer.Ordinal, kind);
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, inputs, StringComparer.Ordinal, kind);
 
         Assert.Equal(
             [
                 WatchTarget.NamesOnly(temp.Path),
-                WatchTarget.NamesOnly(temp.Combine("tests")),
-                WatchTarget.Entries(temp.Combine("tests", "unit")),
-                WatchTarget.Entries(temp.Combine("tests", "unit", "deep")),
+                WatchTarget.NamesOnly(temp.Combine("tests"), temp.Path),
+                WatchTarget.Entries(temp.Combine("tests", "unit"), temp.Path),
+                WatchTarget.Entries(temp.Combine("tests", "unit", "deep"), temp.Path),
             ],
             watch.Watched);
 
         kind.Sink!.Named(temp.Combine(directory.Split('/')));
 
         Assert.Equal(counted, watch.Changed);
+    }
+
+    /// <summary>
+    /// A directory that a link in the tree leads to is watched where it is, never through the link, and so is one that a
+    /// link in that one leads to: an input below both is counted by what happens to it there, to a directory above it
+    /// there, and to either link, which is heard where it is.
+    /// </summary>
+    [Theory]
+    [InlineData(false, "held/far/x.cpp")]
+    [InlineData(true, "held")]
+    [InlineData(true, "held/far")]
+    [InlineData(true, "real")]
+    [InlineData(true, "real/in")]
+    [InlineData(true, "way")]
+    public void AnInputBelowALinkInTheTree_IsHeardWhereItIs_AndByEachLinkChanging(bool named, string heard)
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+
+        temp.WriteFile(Path.Combine("held", "far", "x.cpp"), "x");
+        temp.WriteFile(Path.Combine("real", "note.txt"), "real");
+        TestLinks.DirectoryLink(temp.Combine("real", "in"), temp.Combine("held"));
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("real"));
+
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["way/in/far/x.cpp"], StringComparer.Ordinal, kind);
+
+        Assert.Equal(
+            [
+                WatchTarget.Entries(temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("held"), temp.Path),
+                WatchTarget.Entries(temp.Combine("held", "far"), temp.Path),
+                WatchTarget.Entries(temp.Combine("real"), temp.Path),
+            ],
+            watch.Watched);
+
+        if (named)
+        {
+            kind.Sink!.Named(temp.Combine(heard.Split('/')));
+        }
+        else
+        {
+            kind.Sink!.Written(temp.Combine(heard.Split('/')));
+        }
+
+        Assert.Equal(["way/in/far/x.cpp"], watch.Changed);
+    }
+
+    /// <summary>
+    /// An input that is a link to a file of the tree is counted by what happens to that file, where it is, and to the link,
+    /// whether each directory is watched for itself or the whole tree at once; another file beside it there counts nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public void AnInputThatIsALinkInTheTree_IsHeardWhereItLeads_AndByTheLinkChanging(bool wholeRoot)
+    {
+        using var temp = new TempDirectory();
+        var elsewhere = new List<string>();
+        WatchTarget[] watched = wholeRoot
+            ? [WatchTarget.AllTheWayDown(temp.Path)]
+            :
+            [
+                WatchTarget.NamesOnly(temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("real"), temp.Path),
+                WatchTarget.Entries(temp.Combine("real", "deep"), temp.Path),
+                WatchTarget.Entries(temp.Combine("src"), temp.Path),
+            ];
+
+        temp.WriteFile(Path.Combine("real", "deep", "x.cpp"), "x");
+        temp.WriteFile(Path.Combine("src", "note.txt"), "note");
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("src", "x.cpp"), temp.Combine("real", "deep", "x.cpp")));
+
+        foreach (var heard in new[] { temp.Combine("real", "deep", "x.cpp"), temp.Combine("src", "x.cpp") })
+        {
+            var kind = new ScriptedWatchKind(wholeRoot: wholeRoot);
+            using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["src/x.cpp"], StringComparer.Ordinal, kind, heardElsewhere: elsewhere.Add);
+
+            Assert.Equal(watched, watch.Watched);
+
+            kind.Sink!.Written(temp.Combine("real", "deep", "y.cpp"));
+            Assert.Empty(watch.Changed);
+
+            kind.Sink.Written(heard);
+            Assert.Equal(["src/x.cpp"], watch.Changed);
+        }
+
+        Assert.Equal(["real/deep/y.cpp", "real/deep/y.cpp"], elsewhere);
+    }
+
+    /// <summary>
+    /// Nothing is watched where a link leads out of the tree, or to nothing, only the link itself: what changed there is
+    /// told by the snapshots on either side. A tree that is itself reached through a link has its own directories in it all
+    /// the same.
+    /// </summary>
+    [Fact]
+    public async Task WhereALinkLeadsOutOfTheTree_NothingIsWatched_AndTheSnapshotsTell()
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+        var factory = new HarnessFactory();
+        var fingerprint = new InputFingerprint(factory.FileSystem, factory.Platform, kind);
+        string[] inputs = ["in/y.cpp", "none/z.cpp", "out/x.cpp"];
+
+        temp.WriteFile(Path.Combine("beside", "x.cpp"), "x");
+        temp.WriteFile(Path.Combine("tree", "real", "y.cpp"), "y");
+        Directory.CreateDirectory(temp.Combine("tree", "gone", "deep"));
+        TestLinks.DirectoryLink(temp.Combine("tree", "none"), temp.Combine("tree", "gone", "deep"));
+        Directory.Delete(temp.Combine("tree", "gone"), recursive: true);
+        TestLinks.DirectoryLink(temp.Combine("tree", "in"), temp.Combine("tree", "real"));
+        TestLinks.DirectoryLink(temp.Combine("tree", "out"), temp.Combine("beside"));
+        TestLinks.DirectoryLink(temp.Combine("alias"), temp.Combine("tree"));
+
+        var root = temp.Combine("alias");
+        var before = await fingerprint.TakeAsync(root, inputs, TestContext.Current.CancellationToken);
+        using var watch = fingerprint.Watch(root, inputs, before);
+
+        Assert.Equal([WatchTarget.Entries(root), WatchTarget.Entries(Path.Combine(root, "real"), root)], watch.Watched);
+
+        temp.WriteFile(Path.Combine("beside", "x.cpp"), "x, edited");
+
+        Assert.Empty(watch.Changed);
+        Assert.Equal(
+            (InputChange.Moved, "1 input changed: out/x.cpp"),
+            InputFingerprint.Compare(before, await fingerprint.TakeAsync(root, inputs, TestContext.Current.CancellationToken), watch) is var told ? (told.Change, told.Detail) : default);
+
+        kind.Sink!.Named(Path.Combine(root, "out"));
+        Assert.Equal(["out/x.cpp"], watch.Changed);
+    }
+
+    /// <summary>An input below a link to the tree itself is heard where it is in the tree, and by that link changing.</summary>
+    [Theory]
+    [InlineData("src", "x.cpp")]
+    [InlineData("self")]
+    public void AnInputBelowALinkToTheTree_IsHeardInIt(params string[] heard)
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+
+        temp.WriteFile(Path.Combine("src", "x.cpp"), "x");
+        TestLinks.DirectoryLink(temp.Combine("self"), temp.Path);
+
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Path, ["self/src/x.cpp"], StringComparer.Ordinal, kind);
+
+        Assert.Equal([WatchTarget.Entries(temp.Path), WatchTarget.Entries(temp.Combine("src"), temp.Path)], watch.Watched);
+
+        kind.Sink!.Named(temp.Combine(heard));
+        Assert.Equal(["self/src/x.cpp"], watch.Changed);
+    }
+
+    /// <summary>An input outside the tree is watched where it lies too, each directory on the way to it reached from where its name leaves the tree.</summary>
+    [Fact]
+    public void AnInputOutsideTheTree_IsWatchedFromWhereItsNameLeavesIt()
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+
+        Directory.CreateDirectory(temp.Combine("tree"));
+        temp.WriteFile(Path.Combine("shared", "deep", "x.cpp"), "x");
+
+        using var watch = new InputWatch(new HarnessFactory().FileSystem, temp.Combine("tree"), ["../shared/deep/x.cpp"], StringComparer.Ordinal, kind);
+
+        Assert.Equal(
+            [
+                WatchTarget.NamesOnly(temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("shared"), temp.Path),
+                WatchTarget.Entries(temp.Combine("shared", "deep"), temp.Path),
+                WatchTarget.NamesOnly(temp.Combine("tree")),
+            ],
+            watch.Watched);
+
+        kind.Sink!.Written(temp.Combine("shared", "deep", "x.cpp"));
+        Assert.Equal(["../shared/deep/x.cpp"], watch.Changed);
+    }
+
+    /// <summary>
+    /// While the work is isolated, what it hides is neither watched nor followed into, and nothing that happens there
+    /// counts, whichever thread tells of it and whatever it told before: the span says nothing of whether something is there.
+    /// What is not hidden is counted when all above it goes - written since, so a watch that can be told of a write made
+    /// before it began, macOS's, counts it too, on every system as on macOS - and the hidden file written since is left by
+    /// the hiding alone.
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task WhatTheIsolationHides_IsNeitherWatchedNorCounted_WhicheverThreadTellsOfIt(bool toldOfEarlierWrites)
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+        var factory = new HarnessFactory();
+        var fingerprint = new InputFingerprint(factory.FileSystem, HostDoubles.Platform(toldOfEarlierWrites ? PlatformId.MacOs : PlatformId.Linux), kind);
+        string[] inputs = ["kept/secrets/key.env", "late/key.env", "src/app.cpp", "way/key.env"];
+        InputWatch watch;
+
+        temp.WriteFile(Path.Combine("kept", "secrets", "key.env"), "key");
+        temp.WriteFile(Path.Combine("src", "app.cpp"), "app");
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("kept", "secrets"));
+
+        using (TestIsolation.Hiding(temp.Combine("kept", "secrets")))
+        {
+            watch = fingerprint.Watch(temp.Path, inputs, await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken));
+        }
+
+        using (watch)
+        {
+            Assert.Equal(toldOfEarlierWrites, watch.ReportsEarlierWrites);
+            Assert.Equal(
+                [WatchTarget.Entries(temp.Path), WatchTarget.NamesOnly(temp.Combine("kept"), temp.Path), WatchTarget.Entries(temp.Combine("src"), temp.Path)],
+                watch.Watched);
+
+            // Nothing holds the isolation here, as nothing does on the thread that a watch tells from.
+            Assert.Null(PhaseIsolation.Current);
+            temp.WriteFile(Path.Combine("kept", "secrets", "key.env"), "another key");
+            kind.Sink!.Written(temp.Combine("kept", "secrets", "key.env"));
+            kind.Sink.Named(temp.Combine("kept", "secrets"));
+            kind.Sink.Overflowed("Too many changes at once in directory.");
+            Assert.Empty(watch.Changed);
+
+            // Looked for while nothing was there, and now a link that leads to what is hidden.
+            TestLinks.DirectoryLink(temp.Combine("late"), temp.Combine("kept", "secrets"));
+            kind.Sink.Overflowed("Too many changes at once in directory.");
+            Assert.Empty(watch.Changed);
+            Assert.Null(watch.Failure);
+
+            // All that is above it going takes what is not hidden along, and nothing else: the file that is not hidden written
+            // since, as the hidden one was, so neither stands as the work found it.
+            temp.WriteFile(Path.Combine("src", "app.cpp"), "another app");
+            kind.Sink.Named(temp.Path);
+            Assert.Equal(["src/app.cpp"], watch.Changed);
+        }
+    }
+
+    /// <summary>
+    /// After an overflow an input that is a link is looked at where it leads, as the snapshot read it: one that stands so
+    /// is not counted, nor one that leads to a directory, which is no file then or now, and one whose file was written
+    /// since is.
+    /// </summary>
+    [Fact]
+    public async Task AfterAnOverflow_AnInputThatIsALink_IsLookedAtWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        var kind = new ScriptedWatchKind();
+        var factory = new HarnessFactory();
+        var fingerprint = new InputFingerprint(factory.FileSystem, factory.Platform, kind);
+        string[] inputs = ["directory.txt", "edited.txt", "kept.txt"];
+
+        Directory.CreateDirectory(temp.Combine("real"));
+        temp.WriteFile(Path.Combine("real", "edited.txt"), "first");
+        temp.WriteFile(Path.Combine("real", "kept.txt"), "kept");
+        TestLinks.OrSkip(() =>
+        {
+            Directory.CreateSymbolicLink(temp.Combine("directory.txt"), temp.Combine("real"));
+            File.CreateSymbolicLink(temp.Combine("edited.txt"), temp.Combine("real", "edited.txt"));
+            File.CreateSymbolicLink(temp.Combine("kept.txt"), temp.Combine("real", "kept.txt"));
+        });
+
+        var found = await fingerprint.TakeAsync(temp.Path, inputs, TestContext.Current.CancellationToken);
+        using var watch = fingerprint.Watch(temp.Path, inputs, found);
+
+        Assert.Equal(
+            [("directory.txt", null), .. inputs[1..].Select(input => (input, (DateTime?)File.GetLastWriteTimeUtc(temp.Combine("real", input))))],
+            found.Files.Select(file => (file.Path, file.Written)));
+        kind.Sink!.Overflowed("Too many changes at once in directory.");
+        Assert.Empty(watch.Changed);
+
+        temp.WriteFile(Path.Combine("real", "edited.txt"), "written again");
+        kind.Sink.Overflowed("Too many changes at once in directory.");
+        Assert.Equal(["edited.txt"], watch.Changed);
+        Assert.Null(watch.Failure);
     }
 
     /// <summary>A tree holding every one of <see cref="Inputs"/>.</summary>

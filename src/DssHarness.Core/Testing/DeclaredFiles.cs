@@ -51,16 +51,21 @@ internal sealed record DeclaredFiles(
         ArgumentException.ThrowIfNullOrWhiteSpace(directory);
         ArgumentException.ThrowIfNullOrWhiteSpace(linkRoot);
 
+        directory = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
+
         var namedNothing = new List<string>();
         var links = new List<string>();
         var unreadable = new List<string>();
         var unreadableDirectories = new List<string>();
 
+        // What a walk finds is below what is walked as it is spelt: nothing is asked of where a name that a test run chose leads.
+        string Below(string found) => PathPatterns.Normalize(SpeltPath.Relative(directory, found, StringComparison.Ordinal));
+
         // A directory beneath what a walk lists that cannot be read is passed by, and named once where an entry could have
         // named what it holds: what it holds was asked for and not reached, and the files beside it are reached all the same.
         void PassedBy(string under)
         {
-            var relative = PathPatterns.Normalize(Path.GetRelativePath(directory, under));
+            var relative = Below(under);
 
             if (!unreadableDirectories.Contains(relative, StringComparer.Ordinal))
             {
@@ -83,7 +88,7 @@ internal sealed record DeclaredFiles(
             [
                 .. fileSystem
                     .EnumerateReachableFiles(directory, (passed, _) => unlisted.Add(passed))
-                    .Select(file => (Relative: PathPatterns.Normalize(Path.GetRelativePath(directory, file)), File: file))
+                    .Select(file => (Relative: Below(file), File: file))
                     .Where(entry => GlobPattern.Reads(entry.Relative)),
             ];
 
@@ -118,7 +123,7 @@ internal sealed record DeclaredFiles(
                     // A directory the listing passed by is named where the pattern could have named what it holds, and
                     // no other.
                     var reachable = unlisted
-                        .Where(passed => PathPatterns.Normalize(Path.GetRelativePath(directory, passed)) is var under
+                        .Where(passed => Below(passed) is var under
                             && GlobPattern.Reads(under) && pattern.Overlaps(GlobPattern.Parse(under + "/**")))
                         .ToList();
 
@@ -133,7 +138,7 @@ internal sealed record DeclaredFiles(
                 }
                 else
                 {
-                    var full = Path.Combine(directory, relative);
+                    var full = SpeltPath.ByName(relative, directory);
 
                     // Never through a link, wherever on the way from the root it stands.
                     if (UnfollowedFiles.LinkOnTheWay(fileSystem, linkRoot, full, itself: true) is not null)
@@ -150,7 +155,7 @@ internal sealed record DeclaredFiles(
                         // named, never the whole entry lost with it.
                         matched.UnionWith(fileSystem
                             .EnumerateReachableFiles(full, (passed, _) => PassedBy(passed))
-                            .Select(file => PathPatterns.Normalize(Path.GetRelativePath(directory, file))));
+                            .Select(Below));
                     }
                     else
                     {
@@ -165,6 +170,63 @@ internal sealed record DeclaredFiles(
         }
 
         return new DeclaredFiles([.. matched], namedNothing, links, unreadable, unreadableDirectories);
+    }
+
+    /// <summary>
+    /// Whether <paramref name="declared"/> name <paramref name="file"/>, as <see cref="Find"/> would find it under
+    /// <paramref name="directory"/> were it there: a plain entry that is it, or a directory that holds it, compared as the
+    /// directory's file system finds one - by which <see cref="Find"/> finds it - or a pattern it matches. Nothing is listed
+    /// or read: for what is to be written there, before it is.
+    /// </summary>
+    /// <param name="names">
+    /// How the directory's file system compares names, asked once of it, or of the nearest directory of it that exists
+    /// where it is not made yet (<see cref="PathCase.Nearest"/>).
+    /// </param>
+    /// <param name="declared">The entries, as the invocation declares them.</param>
+    /// <param name="paths">The leg's directories, which fill the names an entry may use.</param>
+    /// <param name="directory">The directory every entry is relative to.</param>
+    /// <param name="file">The file, whole.</param>
+    /// <param name="setting">What to call the setting where an entry's name is filled in.</param>
+    public static bool Names(StringComparer names, IReadOnlyList<string> declared, LegPaths paths, string directory, string file, string setting)
+    {
+        ArgumentNullException.ThrowIfNull(names);
+        ArgumentNullException.ThrowIfNull(declared);
+        ArgumentNullException.ThrowIfNull(paths);
+        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        directory = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(directory));
+
+        if (!Within(directory, file, out var relative))
+        {
+            return false;
+        }
+
+        var comparison = PathCase.ComparisonOf(names);
+
+        foreach (var entry in declared)
+        {
+            string expanded;
+
+            try
+            {
+                expanded = LegPathNames.Expand(entry, paths, setting);
+            }
+            catch (HarnessException)
+            {
+                continue;
+            }
+
+            if (Within(directory, expanded, out var named)
+                && (GlobPattern.IsPattern(named)
+                    ? GlobPattern.Parse(named).Matches(relative)
+                    : relative.Equals(named, comparison) || relative.StartsWith(named + "/", comparison)))
+            {
+                return true;
+            }
+        }
+
+        return false;
     }
 
     /// <summary>

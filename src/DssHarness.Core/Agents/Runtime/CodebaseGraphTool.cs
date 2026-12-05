@@ -521,9 +521,9 @@ public sealed partial class CodebaseGraphTool(
             [GraphOp.Related] = $"related - what does one relation reach from it? as many hops as you ask, by distance, {RelatedLines} a page",
             [GraphOp.Outline] = $"outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations; with neither, the repository's; {OutlineLines} a page",
             [GraphOp.Around] = $"around - where does this node stand? what it is declared in - file, namespace, type - its siblings, its members, the declarations just before and after it, its callers and callees, {NodeLinesAKind} of each a page",
-            [GraphOp.Impact] = $"impact - what does changing it reach? its callers at every distance, what it overrides and what overrides it, its implementations, dispatchers and derived types, and every test that reaches any of them, each with the path it reaches by, {RelatedLines} of each a page",
+            [GraphOp.Impact] = $"impact - what does changing it reach? its callers at every distance, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, {RelatedLines} of each a page",
             [GraphOp.Body] = $"body - what are its lines? the lines of the nodes you name, read fresh and numbered, {BodyLines} lines a page",
-            [GraphOp.Sites] = $"sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, {RelatedLines} places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with every limit of each language whose files it read - one some file shows the sign of in full, with how many show it, every other by its short name on one line a language, 'help {HelpTopics.CodebaseGraphLanguages}' saying each in full",
+            [GraphOp.Sites] = $"sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, {RelatedLines} places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with every limit of each language a file it shows a place in was read by - one some file it shows the sign of in full, with how many show it, every other by its short name on one line a language, 'help {HelpTopics.CodebaseGraphLanguages}' saying each in full - and none of a language it shows nothing of",
             [GraphOp.Edit] = "edit - a node's lines replaced where the hash you give is its hash now",
             [GraphOp.WholeFile] = "wholeFile - lifts the narrowing of reads for one file for the rest of the step, with why",
             [GraphOp.Pack] = "pack - a page of your task's context pack - the part of the graph your task and the work before it reach - best first, from page 1 (where your first message holds a codebase part, that is page 1), its last line saying how to ask for the next",
@@ -821,7 +821,7 @@ public sealed partial class CodebaseGraphTool(
         }
 
         IReadOnlyList<GraphSection> sections = [.. files
-            .GroupBy(CodebaseGraphQueries.DirectoryOf, StringComparer.Ordinal)
+            .GroupBy(CodeGraphIds.DirectoryOf, StringComparer.Ordinal)
             .OrderBy(held => held.Key, StringComparer.Ordinal)
             .Select(held => Section($"{DirectoryShown(held.Key)} ({ReportText.Counted(held.Count(), "file")}):", [.. held.SelectMany(file => FileEntries(view, file))], OutlineLines))];
 
@@ -999,12 +999,13 @@ public sealed partial class CodebaseGraphTool(
     /// <c>impact</c>: what a change of a node reaches - the one walk of a change's impact the change-first pack leads with
     /// (<see cref="CodebaseContextPack.Impact"/>), from the node and every other part of its declaration - every other node it
     /// settles under a section of the relation whose edge reached it, the relations of <see cref="GraphRelations.Impact"/> in
-    /// their order and its tests last: its callers at every distance, what it overrides
-    /// and what overrides it, its implementations, the interface members that dispatch to it, its derived types, and every
-    /// test that reaches any of them. Each a node line with how many edges its best path has and that path, each edge of it
-    /// said as the pack says one and its confidence where it is not exact, nearest first and then best first, at
-    /// <see cref="RelatedLines"/> of each a page; a node the step may not read is neither listed nor gone through, only
-    /// counted, and a text search is added where the graph is not sure, as <c>related</c> adds one.
+    /// their order and its tests last: its callers at every distance, what it overrides and what overrides it, its
+    /// implementations, the interface members that dispatch to it, its derived types, what reads the file it is and what
+    /// imports it or takes it in, and every test that reaches any of them. Each a node line with how many edges its best
+    /// path has and that path, each edge of it said as the pack says one and its confidence where it is not exact, nearest
+    /// first and then best first, at <see cref="RelatedLines"/> of each a page; a node the step may not read is neither
+    /// listed nor gone through, only counted, and a text search is added where the graph is not sure, as <c>related</c>
+    /// adds one.
     /// </summary>
     private async Task<GraphToolAnswer> ImpactAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -1039,14 +1040,15 @@ public sealed partial class CodebaseGraphTool(
             {
                 settled[one.Id] = one;
 
-                if (one.By is not null)
+                if (one.By is not null && !on.IsSet(one.Id))
                 {
                     reached.Add(one);
                 }
             }
 
             // The path each node's best walk reached it by, from it back to the node asked about - every node on it settled
-            // before it, and named by its handle too, for an override and what it overrides carry one name.
+            // before it, and named by its handle too, for an override and what it overrides carry one name; a set of files
+            // by what it holds, for no answer names one otherwise.
             string PathOf(GraphWalked one)
             {
                 var steps = new List<string>();
@@ -1054,7 +1056,7 @@ public sealed partial class CodebaseGraphTool(
                 for (var at = one; at.By is { } by; at = settled[at.From!])
                 {
                     var from = on.Card(at.From!);
-                    var named = $"{ReportText.Printable(from.Name)} ({from.Handle})";
+                    var named = on.IsSet(from.Id) ? ReportText.Printable(from.Name) : $"{ReportText.Printable(from.Name)} ({from.Handle})";
                     var phrase = steps.Count == 0 ? CodebaseContextPack.Phrase(by, named) : CodebaseContextPack.Which(by, named);
                     steps.Add(string.Equals(by.Confidence, CodeConfidences.Exact, StringComparison.Ordinal) ? phrase : $"{phrase} ({by.Confidence})");
                 }
@@ -1281,7 +1283,7 @@ public sealed partial class CodebaseGraphTool(
     /// word's length and however many key paths it names); a quoted one asks by its value alone, never the symbols. Every place
     /// passes the step's reads at one gate (<see cref="SiteList"/>), and those they do not reach are counted. The coverage
     /// lines that end the answer say what the text search read, each file counted once it was read, and why; then every limit
-    /// of each language whose files the graph read (<see cref="Unseen"/>).
+    /// of each language a file the answer shows a place in was read by (<see cref="Unseen"/>), and no other's.
     /// </summary>
     private async Task<GraphToolAnswer> SitesAsync(JsonObject input, CancellationToken cancellationToken)
     {
@@ -1360,7 +1362,7 @@ public sealed partial class CodebaseGraphTool(
                 token).ConfigureAwait(false);
 
             var notes = new List<string>(Coverage(read, hits, searched, names));
-            notes.AddRange(Unseen(on));
+            notes.AddRange(Unseen(on, sites.Paths));
             notes.AddRange(search.LeftOut(ReportText.Printable));
 
             // A place left out may be a node or a literal's line where the graph read no node: places, either way.
@@ -1464,20 +1466,23 @@ public sealed partial class CodebaseGraphTool(
     }
 
     /// <summary>
-    /// Every limit of each language whose files the answer read from the graph - each file the view holds that an
+    /// Every limit of each language a file the answer shows a place in was read by - each of <paramref name="shown"/> that an
     /// implementation of a language read (<see cref="CodebaseGraphQueries.ReadByALanguage"/>) and the step may read - for each
     /// language once, in order, one rule for every language (<see cref="CodeGraphLimit"/>): a limit whose sign
     /// (<see cref="CodeGraphLimit.Signs"/>) some of those files give - the kind of a dynamic mark one holds, or what the linker found
     /// of its references and its imports, each sign one thing it knows (<see cref="CodebaseGraphQueries.SignsOf"/>) - said in full, as its help says it,
     /// with how many give it; and every other limit of the language by its short name (<see cref="CodeGraphLimit.Name"/>), on one
     /// line for the language that points to the help topic that says each in full under its name
-    /// (<see cref="HelpTopics.CodebaseGraphLanguages"/>) - none left unsaid, and the answer small.
+    /// (<see cref="HelpTopics.CodebaseGraphLanguages"/>) - none left unsaid of what the answer shows, and none said of a language
+    /// it shows nothing of, which the agent reads at the price of every answer and which says nothing of its places.
     /// What a <c>sites</c> answer ends with, read before what it says of those files is trusted. A file no implementation of
     /// a language read is said by the coverage lines: nothing is assumed of a language with no extractor.
     /// </summary>
-    private IEnumerable<string> Unseen(CodebaseGraphQueries view)
+    /// <param name="view">The view the answer was made on.</param>
+    /// <param name="shown">The files the answer shows a place in.</param>
+    private IEnumerable<string> Unseen(CodebaseGraphQueries view, IEnumerable<string> shown)
     {
-        var languages = view.Paths
+        var languages = shown
             .Where(path => _mayRead(path) && view.ReadByALanguage(path))
             .GroupBy(path => view.FileAt(path)!.Language!, StringComparer.Ordinal)
             .OrderBy(language => language.Key, StringComparer.Ordinal);
@@ -1495,15 +1500,15 @@ public sealed partial class CodebaseGraphTool(
 
             foreach (var limit in extractor.Help.DoesNotSee)
             {
-                var shown = limit.Signs.Count == 0 ? 0 : signs.Count(file => file.Any(limit.Signs.Contains));
+                var showing = limit.Signs.Count == 0 ? 0 : signs.Count(file => file.Any(limit.Signs.Contains));
 
-                if (shown == 0)
+                if (showing == 0)
                 {
                     named.Add(limit.Name);
                     continue;
                 }
 
-                yield return $"{extractor.Language} does not see {limit.Says} - shown by {ReportText.Counted(shown, "file")} read.";
+                yield return $"{extractor.Language} does not see {limit.Says} - shown by {ReportText.Counted(showing, "file")} read.";
             }
 
             if (named.Count > 0)
@@ -1557,6 +1562,10 @@ public sealed partial class CodebaseGraphTool(
 
         /// <summary>How many places were left out, each once: in files the step's reads do not reach.</summary>
         public int Left => _left.Count;
+
+        /// <summary>The files the answer shows a place in, each once, in ordinal order: each place's node's, and each raw line's.</summary>
+        public IReadOnlyList<string> Paths
+            => [.. _sites.Values.Select(site => site.Card.Path).Concat(_raw.Select(raw => raw.Path)).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
 
         /// <summary>The node <paramref name="card"/> as a place that decides as <paramref name="how"/> says, where the step may read it.</summary>
         public void Add(GraphCard card, string how, string confidence = CodeConfidences.Exact)

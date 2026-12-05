@@ -10,9 +10,9 @@ using DssHarness.Core.Repository;
 // in DssHarness.Core, which is a library precisely so that nothing can accumulate here.
 
 // The step that places a contained child, and the one that starts it inside MXC's container,
-// leave the console as they found it: on Windows the program each starts shares that console,
-// and a code page set here would change how the program writes its output from how it writes
-// it started as any other child.
+// leave the console as they found it, unless the first is asked to make it UTF-8 for the program:
+// on Windows the program each starts shares that console, and a code page set here would change
+// how the program writes its output from how it writes it started as any other child.
 using var consoleEncoding = args is [ContainExec.CommandName or MxcProcessContainer.CommandName, ..] ? null : ConsoleEncoding.UseUtf8();
 
 var root = new RootCommand(
@@ -67,6 +67,7 @@ root.Subcommands.Add(BuildCommand.Create());
 root.Subcommands.Add(TestCommand.Create());
 root.Subcommands.Add(RunCommand.Create());
 root.Subcommands.Add(CheckMutationsCommand.Create());
+root.Subcommands.Add(ProveAffectedTestsCommand.Create());
 root.Subcommands.Add(StopRunCommand.Create());
 root.Subcommands.Add(QueryCodebaseGraphCommand.Create());
 root.Subcommands.Add(CleanCommand.Create());

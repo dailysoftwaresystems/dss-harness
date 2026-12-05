@@ -260,7 +260,7 @@ public sealed class ToolLoop(
             : run.Conversation is { } named && !OrchestratorLayout.IsSessionId(named.Id) ? (AgentNotStartedBecause.ConfigurationWrong, $"the conversation it was handed is named '{named.Id}', which is no conversation's id: {OrchestratorLayout.SessionIdShape}")
             : run.Credential is null ? (AgentNotStartedBecause.KeyMissing, "the run was given no credential, and every request is signed with a key")
             : run.Credential is { Keys.Count: 0 } credential ? (AgentNotStartedBecause.KeyMissing, AgentEndings.NoKey(credential.Auth))
-            : _tools.Unserved(AgentTools.Offered(ground, run.Commands, run.WebSearch)) is { } unserved ? (AgentNotStartedBecause.ConfigurationWrong, unserved)
+            : _tools.Unserved(AgentTools.Offered(ground, AgentToolOffer.Of(run))) is { } unserved ? (AgentNotStartedBecause.ConfigurationWrong, unserved)
             : null;
 
     /// <summary>

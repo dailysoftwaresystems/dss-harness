@@ -114,8 +114,9 @@ public sealed class AdvisorRunner(
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
 
         // The advisor's own definition and prompt, read as the definition's check reads them - the file the
-        // orchestrator names, which the check holds to be there.
-        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent);
+        // orchestrator names, which the check holds to be there; a remote workflow's from the run's own copy, as an
+        // earlier release may have kept it.
+        var (definition, problems) = AgentDefinitionParser.Parse(files.ReadText(context.Layout, call.Workflow, $"agents/{call.Advisor.Agent}.md", "an agent definition"), call.Advisor.Agent, DefinitionReading.OfRun(call.Workflow));
 
         if (problems.Count > 0 || definition is null)
         {
@@ -170,14 +171,11 @@ public sealed class AdvisorRunner(
             launch.CredentialPlaces(context.Config),
             readsOnly: true);
 
-        // The advice's agent may run commands that only read: where agentPolicy.isolation is required and this machine has
-        // no isolation of them, no advice is obtained, and why is said.
-        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal("the advisor") is { } unisolated)
-        {
-            return Unasked(unisolated);
-        }
+        // The advisor advises on any machine: a launch that starts Claude Code's process starts it inside the mechanism,
+        // or with none where this machine has none, said as it starts; one on an API client starts none, and nothing is
+        // probed. A repository's own definition that gives it run is given the leg tools, which refuse what they cannot
+        // isolate under required.
+        using var isolated = await launch.IsolationAsync(context.Config, ground, context.Layout, directory, order, cancellationToken).ConfigureAwait(false);
 
         // What the run stored of the asking step, rendered as a continuation record renders a step and within the
         // same bounds - the question's own record, read by {question.record}; for the run's own question, which no step

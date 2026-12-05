@@ -4,6 +4,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Json;
+using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Build;
@@ -174,15 +175,17 @@ public static class CompilerFacts
 }
 
 /// <summary>
-/// Asks CMake which compilers it configured a build directory with, through its file API, and reads
-/// the answer back.
+/// Asks CMake which compilers it configured a build directory with, and which files it read to, through
+/// its file API, and reads the answers back.
 /// </summary>
 /// <remarks>
 /// <para>
 /// The compilers CMake resolved, not the ones a toolchain names: resolved by CMake, a name can reach
 /// another compiler than the one it names - how a leg named msvc built with MinGW's gcc on every run.
 /// The query is a file the build directory keeps, so every configure answers it, with the
-/// <c>toolchains-v1</c> object that CMake 3.20 and later write.
+/// <c>toolchains-v1</c> object that CMake 3.20 and later write; and, beside it, the ones for the files it
+/// read and for what it has built, with the <c>cmakeFiles-v1</c> and <c>codemodel-v2</c> objects that 3.14
+/// and later do.
 /// </para>
 /// <para>
 /// That answer holds what the top-level directory holds, so a language only a subdirectory enables -
@@ -223,8 +226,17 @@ public static class CompilerFacts
 /// </remarks>
 public sealed class CMakeToolchainReader(IFileSystem fileSystem)
 {
-    /// <summary>The query, relative to a build directory.</summary>
-    public const string QueryRelativePath = ".cmake/api/v1/query/toolchains-v1";
+    /// <summary>What CMake calls the question of which compilers it resolved, and its answer.</summary>
+    private const string Toolchains = "toolchains-v1";
+
+    /// <summary>What CMake calls the question of which files it read, and its answer.</summary>
+    private const string Files = "cmakeFiles-v1";
+
+    /// <summary>What CMake calls the question of what it has built, and its answer.</summary>
+    private const string Built = "codemodel-v2";
+
+    /// <summary>Where each question is a file of its name, relative to a build directory.</summary>
+    private const string QueryRelativeDirectory = ".cmake/api/v1/query";
 
     /// <summary>Where CMake writes its answers, relative to a build directory.</summary>
     public const string ReplyRelativeDirectory = ".cmake/api/v1/reply";
@@ -238,8 +250,9 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
     private readonly IFileSystem _fileSystem = fileSystem;
 
     /// <summary>
-    /// Asks the next configure of <paramref name="buildDirectory"/> which compilers it resolves, noting
-    /// the answers the directory holds now, so that configure's own is told apart from them.
+    /// Asks the next configure of <paramref name="buildDirectory"/> which compilers it resolves, which
+    /// files it reads and what it has built, noting the answers the directory holds now, so that
+    /// configure's own is told apart from them.
     /// </summary>
     /// <param name="buildDirectory">The build directory, which need not exist yet.</param>
     /// <remarks>
@@ -253,12 +266,15 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
 
-        var query = Relative(buildDirectory, QueryRelativePath);
-
-        if (!_fileSystem.FileExists(query))
+        foreach (var question in new[] { Toolchains, Files, Built })
         {
-            _fileSystem.CreateDirectory(Path.GetDirectoryName(query)!);
-            _fileSystem.WriteAllTextAtomic(query, string.Empty);
+            var query = Path.Combine(Relative(buildDirectory, QueryRelativeDirectory), question);
+
+            if (!_fileSystem.FileExists(query))
+            {
+                _fileSystem.CreateDirectory(Path.GetDirectoryName(query)!);
+                _fileSystem.WriteAllTextAtomic(query, string.Empty);
+            }
         }
 
         return new CompilerQuestion(Answers(buildDirectory).ToHashSet(StringComparer.Ordinal));
@@ -322,7 +338,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
             var version = VersionIn(indexDocument);
 
             if (!indexDocument.RootElement.TryGetProperty("reply", out var reply)
-                || !reply.TryGetProperty("toolchains-v1", out var answer))
+                || !reply.TryGetProperty(Toolchains, out var answer))
             {
                 return CompilerReading.None("CMake's file API index holds no answer about the compilers");
             }
@@ -391,6 +407,254 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
             return CompilerReading.None($"CMake's file API answer could not be read: {ex.Message}");
         }
     }
+
+    /// <summary>
+    /// The files the configure <paramref name="asked"/> asked read, whole: each one it includes or finds a
+    /// package by, what <c>configure_file</c> is given and <c>try_run</c> compiles, and each its files say
+    /// it depends on, wherever it is - but CMake's own, and what it made of the others in the build
+    /// directory. <see langword="null"/> where it
+    /// did not say, as one that failed does not, nor a CMake before 3.14.
+    /// </summary>
+    /// <param name="buildDirectory">The build directory.</param>
+    /// <param name="asked">What <see cref="Ask"/> noted before the configure: only an answer written since is that configure's.</param>
+    /// <remarks>
+    /// Measured with CMake 4.3.2. A file CMake is told nothing of, as one <c>file(READ)</c> or
+    /// <c>file(STRINGS)</c> takes alone, is none of them.
+    /// </remarks>
+    public IReadOnlyList<string>? ConfiguredFrom(string buildDirectory, CompilerQuestion asked)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+        ArgumentNullException.ThrowIfNull(asked);
+
+        try
+        {
+            using var files = Answer(buildDirectory, Files, asked);
+
+            if (files is null
+                || !files.RootElement.TryGetProperty("paths", out var paths)
+                || Text(paths, "source") is not { } source
+                || !files.RootElement.TryGetProperty("inputs", out var inputs))
+            {
+                return null;
+            }
+
+            return [.. inputs.EnumerateArray()
+                .Where(input => !Is(input, "isCMake") && !Is(input, "isGenerated"))
+                .Select(input => Text(input, "path"))
+                .OfType<string>()
+                .Select(path => SpeltPath.WholeOrThrow(path, source))
+                .Distinct(StringComparer.Ordinal)];
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return null;
+        }
+
+        static bool Is(JsonElement input, string member) => input.TryGetProperty(member, out var value) && value.ValueKind == JsonValueKind.True;
+    }
+
+    /// <summary>
+    /// What <paramref name="question"/>'s answer holds, of the last configure that answered, or of the one
+    /// <paramref name="asked"/> asked alone where it is given; <see langword="null"/> where there is none.
+    /// </summary>
+    private JsonDocument? Answer(string buildDirectory, string question, CompilerQuestion? asked = null)
+    {
+        var replies = Relative(buildDirectory, ReplyRelativeDirectory);
+        var index = Answers(buildDirectory)
+            .Where(name => name.StartsWith(IndexPrefix, StringComparison.Ordinal) && asked?.AnsweredBefore.Contains(name) != true)
+            .Max(StringComparer.Ordinal);
+
+        if (index is null)
+        {
+            return null;
+        }
+
+        using var document = JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(replies, index)));
+
+        return document.RootElement.TryGetProperty("reply", out var reply)
+            && reply.TryGetProperty(question, out var answer)
+            && Text(answer, "jsonFile") is { } file
+                ? JsonDepth.ParseDocument(_fileSystem.ReadAllText(Path.Combine(replies, file)))
+                : null;
+    }
+
+    /// <summary>
+    /// Why what <paramref name="project"/>'s last build in <paramref name="buildDirectory"/> made is not its leg's alone, as
+    /// a sentence that follows another, where it is built with CMake: some of it is outside the build directory, through any
+    /// link, or that cannot be read. <see langword="null"/> where all of it is the leg's, and where nothing says, as of a
+    /// CMake before 3.14.
+    /// </summary>
+    /// <param name="project">The leg's project.</param>
+    /// <param name="treeRoot">The tree the leg is built from.</param>
+    /// <param name="buildDirectory">Its build directory.</param>
+    /// <param name="others">What else its build makes, or keeps what it makes in, outside that directory.</param>
+    /// <remarks>
+    /// ctest runs a test's program where CMake has it built, and a build tool asks of one only whether it is newer than
+    /// what it is made from. Measured with CMake 4.3.2 and ninja, of two legs whose programs were one file beside the
+    /// sources: the debug leg's build left the release leg's there, and its tests passed on that.
+    /// </remarks>
+    public string? NotKept(ProjectConfig project, string treeRoot, string buildDirectory, IEnumerable<string> others)
+    {
+        // What says that a project of ExternalProject's has its directories is kept with what says the rest of it.
+        const string HasDirectories = "-mkdir";
+        const string Rule = ".rule";
+
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(treeRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+        ArgumentNullException.ThrowIfNull(others);
+
+        try
+        {
+            var comparison = PathCase.ComparisonOf(PathCase.In(_fileSystem, treeRoot));
+
+            // Each is named from the build directory where it is in it, and otherwise whole. One that is not there was not
+            // built: what a fetched project has built only where it is asked for is in the list too. Where it would be
+            // outside the tree, whether it is there is none of what a build may tell of.
+            var outside = Outside(project, buildDirectory, (source, target) => In(target, "artifacts")
+                    .Select(artifact => Text(artifact, "path"))
+                    .OfType<string>()
+                    .Concat(GeneratedBy(source, target)
+                        .Where(path => path.EndsWith(HasDirectories + Rule, StringComparison.Ordinal))
+                        .Select(path => path[..^Rule.Length])))
+                .Where(path => !SpeltPath.Holds(treeRoot, path, comparison) || _fileSystem.FileExists(path))
+                .Union(others, StringComparer.Ordinal)
+                .ToList();
+
+            return outside.Count == 0
+                ? null
+                : $"its build makes {Names.All(outside)} outside the leg's build directory, where one from clean leaves what "
+                    + "it finds, and any other build can make it again: whatever sets CMAKE_RUNTIME_OUTPUT_DIRECTORY, the "
+                    + "directory of another kind of output, or one of a project of ExternalProject's, is to name one below "
+                    + "CMAKE_BINARY_DIR, with no link on the way that leads out of it";
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return $"what CMake says its build makes could not be read: {ex.Message.TrimEnd('.')}";
+        }
+    }
+
+    /// <summary>
+    /// The sources <paramref name="project"/>'s last build in <paramref name="buildDirectory"/> generated outside it, whole,
+    /// where it is built with CMake: none where nothing says, as of a CMake before 3.14.
+    /// </summary>
+    /// <param name="project">The leg's project.</param>
+    /// <param name="buildDirectory">Its build directory.</param>
+    public IReadOnlyList<string> GeneratedOutside(ProjectConfig project, string buildDirectory)
+    {
+        ArgumentNullException.ThrowIfNull(project);
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+
+        try
+        {
+            return Outside(project, buildDirectory, GeneratedBy);
+        }
+        catch (Exception ex) when (ex is JsonException or InvalidOperationException or KeyNotFoundException or ArgumentException or IOException or UnauthorizedAccessException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>Each source of <paramref name="target"/> that is generated, whole.</summary>
+    private static IEnumerable<string> GeneratedBy(string source, JsonElement target)
+        => In(target, "sources")
+            .Where(one => one.TryGetProperty("isGenerated", out var generated) && generated.ValueKind == JsonValueKind.True)
+            .Select(one => Text(one, "path"))
+            .OfType<string>()
+            .Select(path => SpeltPath.WholeOrThrow(path, source));
+
+    /// <summary>
+    /// Every directory the compilers of the CMake build in <paramref name="buildDirectory"/> look in without being told to,
+    /// as CMake found when it identified each.
+    /// </summary>
+    /// <param name="buildDirectory">A directory CMake configured.</param>
+    /// <exception cref="IOException">A record of one could not be read.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read one.</exception>
+    internal IReadOnlyList<string> LooksIn(string buildDirectory)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(buildDirectory);
+
+        var records = Path.Combine(buildDirectory, "CMakeFiles");
+
+        return _fileSystem.DirectoryExists(records)
+            ? [.. _fileSystem.EnumerateDirectories(records)
+                .SelectMany(version => _fileSystem.EnumerateFiles(version, recursive: false))
+                .Where(file => file.EndsWith("Compiler.cmake", StringComparison.Ordinal))
+                .SelectMany(file => Implicit.Matches(_fileSystem.ReadAllText(file)))
+                .SelectMany(match => match.Groups["directories"].Value.Split(';', StringSplitOptions.RemoveEmptyEntries))
+                .Distinct(StringComparer.Ordinal)]
+            : [];
+    }
+
+    /// <summary>The directories a compiler looks in by itself, as CMake keeps them in its record of it.</summary>
+    private static readonly Regex Implicit = LinearRegex.Compile(@"set\(CMAKE_\w+_IMPLICIT_INCLUDE_DIRECTORIES ""(?<directories>[^""]*)""\)");
+
+    /// <summary>
+    /// What <paramref name="of"/> says of each target of the build, given where the sources are named from, that is outside
+    /// the build directory, through any link, and that a build of <paramref name="project"/> makes: each once, in order. What ninja
+    /// builds it says itself, in its manifest, as a target nobody asks for is listed with the rest; with another build
+    /// tool, each counts.
+    /// </summary>
+    private List<string> Outside(ProjectConfig project, string buildDirectory, Func<string, JsonElement, IEnumerable<string>> of)
+    {
+        using var model = Answer(buildDirectory, Built);
+
+        if (model is null || !model.RootElement.TryGetProperty("configurations", out var configurations))
+        {
+            return [];
+        }
+
+        var source = (model.RootElement.TryGetProperty("paths", out var places) ? Text(places, "source") : null) ?? buildDirectory;
+        var paths = PathCase.In(_fileSystem, buildDirectory);
+        var comparison = PathCase.ComparisonOf(paths);
+        var real = new RealPaths(_fileSystem);
+        var own = real.Of(buildDirectory);
+        var outside = new SortedSet<string>(StringComparer.Ordinal);
+
+        foreach (var file in configurations.EnumerateArray()
+            .SelectMany(configuration => configuration.GetProperty("targets").EnumerateArray())
+            .Select(target => Text(target, "jsonFile"))
+            .OfType<string>()
+            .Distinct(StringComparer.Ordinal))
+        {
+            using var target = JsonDepth.ParseDocument(
+                _fileSystem.ReadAllText(Path.Combine(Relative(buildDirectory, ReplyRelativeDirectory), file)));
+
+            outside.UnionWith(of(source, target.RootElement)
+                .Select(path => SpeltPath.WholeOrThrow(path, buildDirectory))
+                .Where(path => !SpeltPath.Holds(own, real.Of(path), comparison)));
+        }
+
+        if (outside.Count > 0 && _fileSystem.FileExists(Path.Combine(buildDirectory, NinjaDependencyCheck.ManifestFileName)))
+        {
+            var manifest = NinjaManifest.Read(_fileSystem, buildDirectory);
+            var built = manifest.Closure(project.Targets is { Count: > 0 } targets ? targets : [AllTarget], ordered: true);
+
+            // What it does not all say leaves each one counted.
+            if (manifest.PassedOver.Count == 0 && built.Count > 0)
+            {
+                var made = built
+                    .Where(line => line.Rule != NinjaManifest.PhonyRule)
+                    .SelectMany(line => line.Outputs)
+                    .Select(output => SpeltPath.Whole(output, buildDirectory))
+                    .OfType<string>()
+                    .ToHashSet(paths);
+
+                outside.RemoveWhere(path => !made.Contains(path));
+            }
+        }
+
+        return [.. outside];
+    }
+
+    /// <summary>The target CMake's build builds where none is asked for.</summary>
+    private const string AllTarget = "all";
+
+    /// <summary>What the list <paramref name="member"/> of <paramref name="element"/> holds; nothing where there is none.</summary>
+    private static IEnumerable<JsonElement> In(JsonElement element, string member)
+        => element.ValueKind == JsonValueKind.Object && element.TryGetProperty(member, out var list) && list.ValueKind == JsonValueKind.Array
+            ? list.EnumerateArray()
+            : [];
 
     /// <summary>
     /// The C and C++ compilers the next configure of <paramref name="buildDirectory"/> builds with, as
@@ -589,7 +853,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
     /// whole path here is handed over as its record names it.
     /// </summary>
     private static string AsThisMachineSpells(string program)
-        => Path.IsPathFullyQualified(program) ? Path.GetFullPath(program) : program;
+        => Path.IsPathFullyQualified(program) ? SpeltPath.ByName(program) : program;
 
     /// <summary>
     /// What <paramref name="buildDirectory"/> was last configured with, where <paramref name="project"/>
@@ -771,7 +1035,7 @@ public sealed class CMakeToolchainReader(IFileSystem fileSystem)
 
         if (Path.GetDirectoryName(program) is { Length: > 0 })
         {
-            return string.Equals(Path.GetFullPath(program), Path.GetFullPath(recorded), StringComparison.Ordinal);
+            return string.Equals(SpeltPath.ByName(program), SpeltPath.ByName(recorded), StringComparison.Ordinal);
         }
 
         var file = Path.GetFileName(recorded);

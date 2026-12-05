@@ -19,9 +19,11 @@ What the change means for this item: {piece.changed}
 - The paths you may write, and the only ones: {input.item.ownedPaths}
 - The paths you must not touch: {input.item.forbiddenPaths}
 - What must hold once it is taken back, checked statement by statement before you report: {input.item.done}
-- The tests that show the rest still stands, one unit to an entry: {input.item.tests}; the engine runs only those when
-  you report, with the units your answer's tests add
-- Where the item names no test, why none can show it: {input.item.noTests}; the engine then runs none
+- The tests that show the rest still stands, one unit to an entry: {input.item.tests}, with the units your answer's
+  tests add
+- Where the item names no test, why none can show it: {input.item.noTests}
+- How the engine tests this item when you report, its affectedFrom being `{input.affectedFrom}` - what the undo takes
+  back is still its change: {text.affected}
 - How the engine runs the tests, leg by leg: {input.orient.tests}
 
 The plan this item was part of, as it now is: {input.planSummary}
@@ -56,14 +58,15 @@ when you report. Taking an item back is a change like any other: built, tested, 
 
 1. For each path the item wrote: where the item created the file, remove it; where it changed a file that was
    there, put back what the item changed and nothing else. A later change by other work in the same file stays.
-   Read what the item changed in the commits the account names (`git show <commit> -- <path>`).
+   Read what the item changed in the commits the account names with `git_history`: its `show` of the commit, with
+   the path in `paths`.
 2. Put back what the item deleted or replaced, where the plan as it now is still needs it.
 3. Remove the tests that exist only for what you removed. Do not remove a test to make a red result go away. Where
    the tests above name one you remove, list that as what you cannot do.
 4. Look for what came to depend on the item since: a caller, a registration, a document, a configuration entry.
    Put right each one inside your paths; list each outside them as what you cannot do, with the path.
-5. Build and run the tests as the engine runs them: the rest has to stand without the item. Where you cannot, say
-   why in what you ran.
+5. Build with `build_leg` and run the tests with `measure`, as the engine runs them: the rest has to stand without
+   the item. Where you cannot, say why in what you ran.
 6. Do not delete a registry row the item filed; name it in your summary.
 
 Where something of the item cannot be taken back without breaking work that was built on it, do not force it:

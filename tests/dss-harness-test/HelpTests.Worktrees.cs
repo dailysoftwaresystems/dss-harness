@@ -62,6 +62,14 @@ public sealed partial class HelpTests
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
         }
+
+        Assert.Contains(
+            "is named a change never looked into, and so is each below it. So is one whose repository is of another work tree, as that of a "
+            + "copy of a submodule's directory is: git tells the other's changes there, and none of the copy's. No git is run in one "
+            + "never looked into, nor handed a file of it: whatever writes the tree can put a pipe in the place of any, which git would "
+            + "wait on for ever.",
+            Prose.Words(result.StandardOutput),
+            StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -98,8 +106,9 @@ public sealed partial class HelpTests
     }
 
     /// <summary>
-    /// The worktrees topic says a Ninja build leaves its dead outputs out of the path budget's warning, and names
-    /// the ninja command that removes them, removing nothing itself.
+    /// The worktrees topic says a Ninja build leaves its dead outputs out of the path budget's warning - which a
+    /// build of this tool leaves only where they were dead as it began, as a configure run outside this tool
+    /// leaves them - and names the ninja command that removes them, removing nothing itself.
     /// </summary>
     [Fact]
     public async Task WorktreesTopic_SaysDeadOutputsAreLeftOutOfTheWarning_AndWhatRemovesThem()
@@ -108,7 +117,9 @@ public sealed partial class HelpTests
         var text = Prose.Words(result.StandardOutput);
 
         Assert.Contains("A Ninja build leaves out of that warning the outputs ninja says no target of it produces any more", text, StringComparison.Ordinal);
-        Assert.Contains("naming 'ninja -t cleandead', which removes them. The harness removes nothing.", text, StringComparison.Ordinal);
+        Assert.Contains("What a phase of a build of this tool leaves no rule making starts the build from clean", text, StringComparison.Ordinal);
+        Assert.Contains("these are ones dead as the build began, which a configure run outside this tool leaves", text, StringComparison.Ordinal);
+        Assert.Contains("naming 'ninja -t cleandead', which removes them; of them the harness removes nothing.", text, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -173,7 +184,10 @@ public sealed partial class HelpTests
             + "and list-worktree --json says \"kind\": \"repository\" of it and \"kind\": \"worktree\" of a linked one. The commit it "
             + "stands on is kept alive here under refs/harness/worktree-base/<address>, written before it is made, and the commit a move of "
             + "its base goes to under refs/harness/worktree-moving/<address> until the move ends; one removed by hand refuses every verb on "
-            + "the agent, naming the git update-ref that writes it again. An agent an earlier version made keeps its linked worktree, its "
+            + "the agent, naming the git update-ref that writes it again. Inside this checkout it is made, and taken back where its "
+            + "making fails, through the directories held from this checkout's root, never by their names: a link on the way to it, "
+            + "which would lead it into this checkout's git directory or out of it, refuses the making "
+            + $"({HarnessExit.Refused}), naming the link, nothing made. An agent an earlier version made keeps its linked worktree, its "
             + "record naming no tree, and is still read, folded, rebased and deleted as before, its isolated work writing its "
             + "own git directory alone - so git add and fetch fail inside it there, said at each launch over it - until "
             + "delete-agent and a new agent give it a repository of its own. "

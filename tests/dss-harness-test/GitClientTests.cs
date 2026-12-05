@@ -7,6 +7,7 @@ using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using Microsoft.Win32.SafeHandles;
 
 namespace DssHarness.Tests;
 
@@ -1252,31 +1253,143 @@ public sealed class GitClientTests
     }
 
     /// <summary>
-    /// A lock another git left on the index, and what a staging of this tool's own left when it was
-    /// stopped part way, stop nothing: a sync dropped while it staged left the lock behind, and every
-    /// sync after it that changed a file failed until somebody removed it by hand.
+    /// What a sync of this tool's own left when it was stopped part way stops nothing: its staging, the lock git took on
+    /// that, and - stopped between renaming its staging to the index's lock and the lock over the index - that lock, proved
+    /// its own by the record it wrote first, are let go by the next sync, which puts its index in place; a sync dropped
+    /// while it staged left them behind, and every sync after it that changed a file failed until somebody removed them by
+    /// hand.
     /// </summary>
     [Fact]
-    public async Task IndexExactlyAsync_IsNotStoppedByWhatAStoppedGitLeftBehind()
+    public async Task IndexExactlyAsync_IsNotStoppedByWhatAStoppedSyncOfItsOwnLeftBehind()
     {
         using var temp = new TempDirectory();
         var harness = new HarnessFactory();
         var cancellationToken = TestContext.Current.CancellationToken;
+        var index = await StoppedBetweenItsRenamesAsync(harness, temp, cancellationToken);
 
-        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
-        Assert.True(created.Succeeded, created.FailureMessage);
-        temp.WriteFile("a.c", "a\n");
-
-        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
-        await File.WriteAllTextAsync(index + ".lock", string.Empty, cancellationToken);
+        Assert.True(File.Exists(index + ".lock"));
         await File.WriteAllTextAsync(index + ".harness-sync", "not an index", cancellationToken);
         await File.WriteAllTextAsync(index + ".harness-sync.lock", string.Empty, cancellationToken);
 
         await harness.GitClient.IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken);
 
         Assert.Equal(["a.c"], (await harness.GitClient.ListIndexAsync(temp.Path, cancellationToken)).Select(entry => entry.Path));
-        Assert.False(File.Exists(index + ".harness-sync"));
-        Assert.False(File.Exists(index + ".harness-sync.lock"));
+        Assert.Equal(
+            [Path.GetFileName(index)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName));
+    }
+
+    /// <summary>
+    /// A lock on the index that is not provably one a sync of this tool's own left - another git's, which may still be
+    /// writing the index - is never written past, by git's own protocol: the staging is refused, naming the lock and how to
+    /// remove it, the index and the lock as they were and nothing of the staging's left. A lock is this tool's own only
+    /// where it is the very file its record names holding the very bytes: one rewritten in place, or another file holding
+    /// those bytes - git makes its lock a new file - is another git's.
+    /// </summary>
+    /// <param name="inPlace">Whether the lock the stopped sync left is rewritten in place, or another file put in its place holding its bytes.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task IndexExactlyAsync_ALockNotProvablyItsOwn_IsRefusedNamingIt_TheIndexAndTheLockAsTheyWere(bool inPlace)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var index = await StoppedBetweenItsRenamesAsync(harness, temp, cancellationToken);
+        var locked = index + ".lock";
+        var left = await File.ReadAllBytesAsync(locked, cancellationToken);
+        var held = inPlace ? "held"u8.ToArray() : left;
+
+        if (inPlace)
+        {
+            await File.WriteAllBytesAsync(locked, held, cancellationToken);
+        }
+        else
+        {
+            await File.WriteAllBytesAsync(locked + ".new", held, cancellationToken);
+            File.Move(locked + ".new", locked, overwrite: true);
+        }
+
+        var before = await File.ReadAllBytesAsync(index, cancellationToken);
+
+        var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(
+            $"The index built for '{temp.Path}' could not replace '{index}': '{locked}' is there - a git that may still run there holds the "
+            + $"index's lock - and git's own protocol writes nothing past it. Once no git runs in '{temp.Path}', remove '{locked}' and run again.",
+            refused.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index, cancellationToken));
+        Assert.Equal(held, await File.ReadAllBytesAsync(locked, cancellationToken));
+        Assert.Equal(
+            [Path.GetFileName(index), Path.GetFileName(locked)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A repository at <paramref name="temp"/> holding <c>a.c</c>, its index staged once to hold nothing, whose next staging
+    /// of <c>a.c</c> stopped where it stood between renaming its staging to the index's lock and the lock over the index -
+    /// as a dropped connection stops a sync - leaving that lock and the record of it; the index's path.
+    /// </summary>
+    private static async Task<string> StoppedBetweenItsRenamesAsync(HarnessFactory harness, TempDirectory temp, CancellationToken cancellationToken)
+    {
+        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
+        Assert.True(created.Succeeded, created.FailureMessage);
+        temp.WriteFile("a.c", "a\n");
+        await harness.GitClient.IndexExactlyAsync(temp.Path, [], cancellationToken);
+
+        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
+        await Assert.ThrowsAsync<StoppedException>(() => FailingAtTheLock(harness, index, () => new StoppedException()).IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        return index;
+    }
+
+    /// <summary>
+    /// A rename of the index's lock over the index the system refuses fails the staging, saying why, and lets go the lock it
+    /// took and the record of it: no git meets a lock nothing holds, and the index is as it was.
+    /// </summary>
+    [Fact]
+    public async Task IndexExactlyAsync_ARenameOverTheIndexRefused_LetsGoTheLockItTook()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var created = await harness.GitClient.RunAsync(temp.Path, ["init", "--quiet", "."], cancellationToken: cancellationToken);
+        Assert.True(created.Succeeded, created.FailureMessage);
+        temp.WriteFile("a.c", "a\n");
+        await harness.GitClient.IndexExactlyAsync(temp.Path, [], cancellationToken);
+        var index = await harness.GitClient.GetIndexFileAsync(temp.Path, cancellationToken);
+        var before = await File.ReadAllBytesAsync(index, cancellationToken);
+
+        var failed = await Assert.ThrowsAsync<HarnessException>(
+            () => FailingAtTheLock(harness, index, () => new IOException("the system refused the rename")).IndexExactlyAsync(temp.Path, ["a.c"], cancellationToken));
+
+        Assert.Equal($"The index built for '{temp.Path}' could not replace '{index}': the system refused the rename", failed.Message);
+        Assert.Equal(before, await File.ReadAllBytesAsync(index, cancellationToken));
+        Assert.Equal(
+            [Path.GetFileName(index)],
+            Directory.EnumerateFiles(Path.GetDirectoryName(index)!, Path.GetFileName(index) + "*").Select(Path.GetFileName));
+    }
+
+    /// <summary>A git client whose rename of the lock on <paramref name="index"/> over it meets what <paramref name="failure"/> makes, before it renames.</summary>
+    private static GitClient FailingAtTheLock(HarnessFactory harness, string index, Func<Exception> failure)
+        => new(harness.ProcessRunner, harness.Output, localVariables: harness.LocalVariables, fileSystem: new HeldThrough(harness.FileSystem, new FailingRename(Path.GetFileName(index) + ".lock", failure)));
+
+    /// <summary>What a sync meets where a test stops it where it stands, as a dropped connection would: nothing of the sync catches it.</summary>
+    private sealed class StoppedException() : Exception("the sync stopped here");
+
+    /// <summary>This system's way of acting on held directories, the rename of <paramref name="at"/> meeting what <paramref name="failure"/> makes, before it renames.</summary>
+    private sealed class FailingRename(string at, Func<Exception> failure) : PassThroughNative
+    {
+        public override void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
+        {
+            if (string.Equals(fromName, at, StringComparison.Ordinal))
+            {
+                throw failure();
+            }
+
+            base.Rename(fromParent, fromName, toParent, toName, replace, from, to);
+        }
     }
 
     /// <summary>
@@ -2032,6 +2145,345 @@ public sealed class GitClientTests
     }
 
     /// <summary>
+    /// Files checked out together are each as the work tree would hold it - the attributes read for each path, and a name
+    /// git could take for an option or a pattern checked out as any other - in two git processes however many they are,
+    /// with nothing of the repository's written and the directory they were handed over in gone. One whose blob is not
+    /// there is said not to have been written, in git's own words, and costs no other its file.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_AreEachAsTheWorkTreeWouldHoldThem_InTwoProcesses_AndOneThatCannotBeCostsNoOtherItsOwn()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        var index = Path.Combine(temp.Path, ".git", "index");
+        var objects = ObjectFiles(temp.Path);
+        var indexed = File.ReadAllBytes(index);
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        string? handed = null;
+        string[] paths = ["-a[1].txt", "a.txt", "deep/as it is.bin", .. Enumerable.Range(0, 50).Select(at => FormattableString.Invariant($"many/{at}.txt"))];
+
+        var read = await git.CheckedOutTogetherAsync(
+            temp.Path,
+            [.. paths.Select(path => (path, blob))],
+            (written, unwritten) =>
+            {
+                handed = written;
+                Assert.Empty(unwritten);
+                return Task.FromResult(paths.Select(path => Text(File.ReadAllBytes(Path.Combine(written, path)))).ToList());
+            },
+            cancellationToken);
+
+        Assert.Equal(paths.Select(path => path.EndsWith(".bin", StringComparison.Ordinal) ? "one\ntwo\n" : "one\r\ntwo\r\n"), read);
+        Assert.Equal(2, processes.Started.Count);
+        Assert.False(Directory.Exists(handed), "The directory of a question's own was left behind.");
+
+        var missing = new string('1', blob.Length);
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [("a.txt", blob), ("b.txt", missing), ("c.txt", blob)], cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "c.txt: one\r\ntwo\r\n"], held);
+        Assert.StartsWith("b.txt: git wrote no 'b.txt': ", Assert.Single(why), StringComparison.Ordinal);
+        Assert.Contains(missing, why[0], StringComparison.Ordinal);
+        Assert.Equal(objects, ObjectFiles(temp.Path));
+        Assert.Equal(indexed, File.ReadAllBytes(index));
+    }
+
+    /// <summary>
+    /// Nothing of the repository's is written where it splits its indexes either, which would keep a shared one of the
+    /// question's own beside its index; and a file git ends well without writing, as an older git does, is said by name not
+    /// to have been written, and costs no other its own.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_LeaveNoSharedIndex_AndOneGitDidNotWriteIsSaid()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        (string, string)[] files = [("a.txt", blob), ("deep/b.txt", blob)];
+        _ = await harness.RunGitAsync(temp.Path, ["config", "core.splitIndex", "true"], cancellationToken);
+
+        var written = await harness.GitClient.CheckedOutTogetherAsync(
+            temp.Path,
+            files,
+            (directory, _) => Task.FromResult(Directory.EnumerateFiles(directory, "*", SearchOption.AllDirectories).Count()),
+            cancellationToken);
+        var notWriting = new GitClient(new NotWriting(harness.ProcessRunner, "b.txt"), harness.Output, localVariables: harness.LocalVariables);
+        var (held, why) = await CheckedOutTogetherAsync(notWriting, temp.Path, files, cancellationToken);
+
+        Assert.Equal(2, written);
+        Assert.Empty(Directory.EnumerateFiles(Path.Combine(temp.Path, ".git"), "sharedindex.*"));
+        Assert.Equal(["a.txt: one\r\ntwo\r\n"], held);
+        Assert.Equal(["deep/b.txt: git wrote no 'deep/b.txt'"], why);
+    }
+
+    /// <summary>
+    /// A file a filter git requires fails on - or that has none to check it out, or that is not there to run - is said not to
+    /// have been checked out, and why, and every other is checked out as the work tree would hold it: through the same
+    /// filter, whatever its name, its command and the file's name hold; through one that is not required, where that fails
+    /// too; and through none. However many the files, and however many fail, git is started the same few times.
+    /// </summary>
+    [Theory]
+    [InlineData(1)]
+    [InlineData(40)]
+    public async Task FilesCheckedOutTogetherThatARequiredFilterFailsOn_AreEachSaid_AndEveryOtherIsCheckedOutThroughIt(int failing)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(
+            temp.Combine(".gitattributes"),
+            "*.upper filter=a.b=c's\n*.loose filter=loose\n*.none filter=none\n*.gone filter=gone\n*.same filter=same\n");
+
+        // Run for each file: in capitals, but for one named bad. It ends in a comment, and its name holds what a setting's
+        // name and a shell read as their own.
+        await SetFilterAsync("a.b=c's", "smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals");
+        await SetFilterAsync("a.b=c's", "required", "yes");
+        await SetFilterAsync("loose", "smudge", "exit 1");
+        await SetFilterAsync("none", "required", "true");
+        await SetFilterAsync("gone", "smudge", "dss-harness-no-such-filter");
+        await SetFilterAsync("gone", "required", "true");
+        await SetFilterAsync("same", "smudge", "cat");
+        await SetFilterAsync("same", "required", "true");
+
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        string[] bad = [.. Enumerable.Range(0, failing).Select(at => FormattableString.Invariant($"deep/{at} bad.upper"))];
+        string[] good = [.. Enumerable.Range(0, 40).Select(at => FormattableString.Invariant($"it's {at} 100% café.upper"))];
+
+        // The first fails, where git stops; the rest are after it.
+        string[] paths = [.. bad, "a.txt", "a.loose", "a.none", "a.gone", "a.same", .. good];
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [.. paths.Select(path => (path, blob))], cancellationToken);
+
+        Assert.Equal(
+            ["a.txt: one\r\ntwo\r\n", "a.loose: one\ntwo\n", "a.same: one\ntwo\n", .. good.Select(path => $"{path}: ONE\nTWO\n")],
+            held);
+        Assert.Equal(
+            [.. bad.Select(path => $"{path}: its filter 'a.b=c's' failed on it"), "a.none: its filter 'none' failed on it", "a.gone: its filter 'gone' failed on it"],
+            why);
+        Assert.Equal(
+            ["update-index", "checkout-index", "check-attr", "config", "config", "checkout-index"],
+            processes.Started.Select(started => CountingProcesses.Named(started)["git ".Length..]));
+
+        Task SetFilterAsync(string name, string setting, string value) => harness.RunGitAsync(temp.Path, ["config", $"filter.{name}.{setting}", value], cancellationToken);
+    }
+
+    /// <summary>
+    /// The name of the log a filter writes each file it ended well on is written into the filter's command with a percent
+    /// sign and a quote as themselves: under a directory whose name holds the one sequence git expands, or a quote - which
+    /// a shell reads as its own - each file a required filter fails on is still said, and every other is checked out
+    /// through it. The scratch is gone once the question is answered.
+    /// </summary>
+    /// <param name="held">What the directory's name holds.</param>
+    [Theory]
+    [InlineData("100%f here")]
+    [InlineData("it's here")]
+    public async Task FilesCheckedOutTogetherThatARequiredFilterFailsOn_AreToldApart_UnderAScratchNamedWithWhatGitAndAShellReadAsTheirOwn(string held)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=cap\n");
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals"], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.required", "yes"], cancellationToken);
+        var under = Directory.CreateDirectory(temp.Combine(held)).FullName;
+        var git = new GitClient(harness.ProcessRunner, harness.Output, fileSystem: new ScratchUnder(harness.FileSystem, under), localVariables: harness.LocalVariables);
+        (string, string)[] files = [("deep/0 bad.upper", blob), ("a.txt", blob), ("a.upper", blob)];
+
+        var (handed, why) = await CheckedOutTogetherAsync(git, temp.Path, files, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.upper: ONE\nTWO\n"], handed);
+        Assert.Equal(["deep/0 bad.upper: its filter 'cap' failed on it"], why);
+        Assert.Empty(Directory.EnumerateDirectories(under));
+    }
+
+    /// <summary>
+    /// Where the run that requires no filter ends badly, git may have stopped part way through a file it wrote: what it
+    /// wrote is written again, alone and whole, and each file that ended well is handed over as the work tree would hold
+    /// it, the others said.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogetherThatARunEndingBadlyCutPartWay_AreWrittenAgainWhole()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=cap\n");
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z # in capitals"], cancellationToken);
+        await harness.RunGitAsync(temp.Path, ["config", "filter.cap.required", "yes"], cancellationToken);
+        var cutting = new CutPartWay(harness.ProcessRunner, checkout: 2, "a.txt");
+        var git = new GitClient(cutting, harness.Output, localVariables: harness.LocalVariables);
+        (string, string)[] files = [("deep/0 bad.upper", blob), ("a.txt", blob), ("a.upper", blob)];
+
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, files, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.upper: ONE\nTWO\n"], held);
+        Assert.Equal(["deep/0 bad.upper: its filter 'cap' failed on it"], why);
+        Assert.Equal(3, cutting.CheckOuts);
+    }
+
+    /// <summary>
+    /// Where a filter git requires serves every file by one process, as a large file store's does, each file it fails on is
+    /// told by what git writes without it: it is said, as is one the filter leaves as git stores it, which looks the same,
+    /// and every other is checked out through the filter. Where none fails, none is told apart, and each is checked out.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogetherThatOneProcessOfAFilterServes_AreToldApart_WhereItFailsOnOne()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.WriteAllText(temp.Combine("numbers"), "1\n");
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.served filter=served\n");
+        var numbers = (await harness.RunGitAsync(temp.Path, ["hash-object", "-w", "numbers"], cancellationToken)).StandardOutput.Trim();
+        var program = TestHost.AssemblyProgram.Replace('\\', '/');
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.served.process", $"{TestHost.ChildModeVariable}=git-filter '{program}' bad"], cancellationToken);
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.served.required", "true"], cancellationToken);
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables);
+        (string, string)[] good = [("a.txt", blob), ("a.served", blob), ("numbers.served", numbers), ("z.served", blob)];
+
+        var (held, why) = await CheckedOutTogetherAsync(git, temp.Path, good, cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.served: ONE\nTWO\n", "numbers.served: 1\n", "z.served: ONE\nTWO\n"], held);
+        Assert.Empty(why);
+        Assert.Equal(2, processes.Started.Count);
+
+        (held, why) = await CheckedOutTogetherAsync(git, temp.Path, [("bad.served", blob), .. good], cancellationToken);
+
+        Assert.Equal(["a.txt: one\r\ntwo\r\n", "a.served: ONE\nTWO\n", "z.served: ONE\nTWO\n"], held);
+        Assert.Equal(
+            [
+                "bad.served: its filter 'served' failed on it, or left it as git stores it, and the two cannot be told apart",
+                "numbers.served: its filter 'served' failed on it, or left it as git stores it, and the two cannot be told apart",
+            ],
+            why);
+        Assert.Equal(
+            ["update-index", "checkout-index", "check-attr", "config", "config", "checkout-index", "checkout-index"],
+            processes.Started.Skip(2).Select(started => CountingProcesses.Named(started)["git ".Length..]));
+    }
+
+    /// <summary>
+    /// A file whose blob is not there and one a filter git requires fails on are each said, with its own reason, and every
+    /// other is handed over, through that filter too: what git wrote beside the one it could not is written again without it.
+    /// </summary>
+    [Fact]
+    public async Task FilesCheckedOutTogether_OneMissingAndOneItsFilterFailsOn_AreBothSaid_AndEveryOtherIsHandedOver()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        var blob = await CommitCheckedOutWithCrlfAsync(harness, temp.Path, cancellationToken);
+        File.AppendAllText(temp.Combine(".gitattributes"), "*.upper filter=upper\n");
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.upper.smudge", "case %f in *bad*) exit 1 ;; esac; tr a-z A-Z"], cancellationToken);
+        _ = await harness.RunGitAsync(temp.Path, ["config", "filter.upper.required", "true"], cancellationToken);
+
+        var (held, why) = await CheckedOutTogetherAsync(
+            harness.GitClient,
+            temp.Path,
+            [("a.upper", blob), ("missing.upper", new string('1', blob.Length)), ("bad.upper", blob), ("z.upper", blob), ("z.txt", blob)],
+            cancellationToken);
+
+        Assert.Equal(["a.upper: ONE\nTWO\n", "z.upper: ONE\nTWO\n", "z.txt: one\r\ntwo\r\n"], held);
+        Assert.Equal(2, why.Count);
+        Assert.StartsWith("missing.upper: git wrote no 'missing.upper': ", why[0], StringComparison.Ordinal);
+        Assert.Equal("bad.upper: its filter 'upper' failed on it", why[1]);
+    }
+
+    /// <summary>
+    /// What <paramref name="git"/> checks out of <paramref name="files"/> together, in their order: each it handed over with
+    /// what it holds, and each it did not with why.
+    /// </summary>
+    private static Task<(IReadOnlyList<string> Held, IReadOnlyList<string> Why)> CheckedOutTogetherAsync(
+        IGitClient git,
+        string repository,
+        IReadOnlyList<(string Path, string Blob)> files,
+        CancellationToken cancellationToken)
+        => git.CheckedOutTogetherAsync<(IReadOnlyList<string>, IReadOnlyList<string>)>(
+            repository,
+            files,
+            (written, unwritten) => Task.FromResult<(IReadOnlyList<string>, IReadOnlyList<string>)>((
+                [.. files.Where(file => !unwritten.ContainsKey(file.Path)).Select(file => $"{file.Path}: {Text(File.ReadAllBytes(Path.Combine(written, file.Path)))}")],
+                [.. files.Where(file => unwritten.ContainsKey(file.Path)).Select(file => $"{file.Path}: {unwritten[file.Path]}")])),
+            cancellationToken);
+
+    /// <summary>Runs every program through <paramref name="inner"/>, and leaves what it wrote of each file named <paramref name="name"/> unwritten.</summary>
+    private sealed class NotWriting(IProcessRunner inner, string name) : IProcessRunner
+    {
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            const string Prefix = "--prefix=";
+            var ended = await inner.RunAsync(request, cancellationToken);
+
+            if (request.Arguments.FirstOrDefault(argument => argument.StartsWith(Prefix, StringComparison.Ordinal)) is { } prefix)
+            {
+                foreach (var file in Directory.EnumerateFiles(prefix[Prefix.Length..], name, SearchOption.AllDirectories).ToList())
+                {
+                    File.Delete(file);
+                }
+            }
+
+            return ended;
+        }
+
+        public string? FindExecutable(string command) => inner.FindExecutable(command);
+    }
+
+    /// <summary>A file system whose temporary directory is <paramref name="under"/>, a directory of the test's own.</summary>
+    private sealed class ScratchUnder(DssHarness.Core.FileSystem.IFileSystem inner, string under) : PassThroughFileSystem(inner)
+    {
+        public override string TemporaryDirectory => under;
+    }
+
+    /// <summary>
+    /// Runs every program through <paramref name="inner"/>. The <paramref name="checkout"/>th checkout of files, once it
+    /// has run, is answered as one that ended badly, with the file <paramref name="cut"/> left as a write cut part way
+    /// would leave it.
+    /// </summary>
+    private sealed class CutPartWay(IProcessRunner inner, int checkout, string cut) : IProcessRunner
+    {
+        private int _checkouts;
+
+        /// <summary>How many checkouts of files were started.</summary>
+        public int CheckOuts => _checkouts;
+
+        public async Task<ProcessResult> RunAsync(ProcessRequest request, CancellationToken cancellationToken = default)
+        {
+            var ended = await inner.RunAsync(request, cancellationToken);
+
+            if (!request.Arguments.Contains("checkout-index", StringComparer.Ordinal))
+            {
+                return ended;
+            }
+
+            _checkouts++;
+
+            if (_checkouts != checkout)
+            {
+                return ended;
+            }
+
+            const string Prefix = "--prefix=";
+            var written = Path.Combine(request.Arguments.First(argument => argument.StartsWith(Prefix, StringComparison.Ordinal))[Prefix.Length..], cut);
+
+            using (var file = new FileStream(written, FileMode.Open, FileAccess.Write, FileShare.None))
+            {
+                file.SetLength(1);
+            }
+
+            return ended with { ExitCode = 1, StandardError = "the disk is full" };
+        }
+
+        public string? FindExecutable(string command) => inner.FindExecutable(command);
+    }
+
+    /// <summary>
     /// A linked worktree keeps its objects in the repository it belongs to, not under itself: read from inside one, the
     /// repository's objects are still found beside the directory of the question's own, and still not written.
     /// </summary>
@@ -2695,6 +3147,46 @@ public sealed class GitClientTests
     }
 
     /// <summary>
+    /// Whether the work tree holds an attribute file as one is the file system's to say, in one look that follows no link:
+    /// git is asked what a file's attributes are where that says it is a link, a directory or not there, and where it
+    /// cannot say, and not where it says it is a file.
+    /// </summary>
+    [Theory]
+    [InlineData(PathKind.File, false)]
+    [InlineData(PathKind.Link, true)]
+    [InlineData(PathKind.Directory, true)]
+    [InlineData(PathKind.None, true)]
+    [InlineData(null, true)]
+    public async Task WhetherAnAttributeFileIsThere_IsTheFileSystemsToSay(PathKind? kind, bool asks)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var cancellationToken = TestContext.Current.CancellationToken;
+        await harness.InitializeGitRepositoryAsync(temp.Path, cancellationToken);
+        temp.WriteFile("sub/.gitattributes", "*.txt text eol=lf\n");
+        temp.WriteFile("sub/a.txt", "one\n");
+        await harness.CommitAllAsync(temp.Path, "text, said so in the directory", cancellationToken);
+        temp.WriteFile("sub/a.txt", "one\r\ntwo\r\n");
+        var attributes = temp.Combine("sub", ".gitattributes");
+        var processes = new CountingProcesses(harness.ProcessRunner);
+        var files = new SaysOf(harness.FileSystem, attributes, () => kind ?? throw new UnauthorizedAccessException("the disk would not say."));
+        var git = new GitClient(processes, harness.Output, localVariables: harness.LocalVariables, fileSystem: files);
+
+        var ids = await git.ListStagedIdsAsync(temp.Path, ["sub/a.txt"], cancellationToken);
+
+        await harness.RunGitAsync(temp.Path, ["add", "sub/a.txt"], cancellationToken);
+        Assert.Equal((await harness.RunGitAsync(temp.Path, ["rev-parse", ":sub/a.txt"], cancellationToken)).StandardOutput.Trim(), Assert.Single(ids));
+        Assert.Equal(asks, processes.Started.Any(request => CountingProcesses.Named(request) == "git check-attr"));
+    }
+
+    /// <summary>The real file system, save for what it says is at one path.</summary>
+    private sealed class SaysOf(IFileSystem inner, string path, Func<PathKind> kind) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string asked)
+            => string.Equals(Path.GetFullPath(asked), Path.GetFullPath(path), StringComparison.OrdinalIgnoreCase) ? kind() : base.KindOf(asked);
+    }
+
+    /// <summary>
     /// A repository that leaves files unexamined - <c>core.ignoreStat</c>, which marks each entry git writes as unchanged -
     /// still has each file read as it stands: the blob named for an edited file is its edit's, never the entry's, and a
     /// file's versions read as git would store them are each its own. (Staged into an index of the question's own, each
@@ -3238,6 +3730,46 @@ public sealed class GitClientProtocolTests
             Assert.Single(requests).Arguments);
     }
 
+    /// <summary>
+    /// What is asked of a repository's git directory alone, and what a repository in the tree holds, is asked so that git
+    /// fetches nothing, by any transport that it is given no name of beforehand; the second of the tree's own git, over that repository's work tree and index. Nothing else is.
+    /// </summary>
+    [Fact]
+    public async Task WhatIsAskedOfAnotherRepository_FetchesNothing_AndReadsNoneOfItsConfiguration()
+    {
+        var token = TestContext.Current.CancellationToken;
+        var nested = new NestedRepository("/tree/inner", "/tree/.git/modules/inner");
+        var (git, requests) = Scripted(Exited(0, "3\n"), Exited(0, "a1\n"), Exited(0));
+
+        await git.CountRepositoryCommitsAsync("/repo/.git", ["HEAD"], token);
+        await git.HasStashAsync("/repo/.git", token);
+        Assert.Equal(["--git-dir=/repo/.git", "--work-tree=/repo/.git", "rev-parse", "--verify", "--quiet", "refs/stash"], requests[1].Arguments);
+
+        await git.ListIndexAsync("/tree", token, nested);
+        await git.ListTreeFilesAsync("/tree", cancellationToken: token, nested: nested);
+        await git.ListIgnoredFilesAsync("/tree", token, nested);
+
+        Assert.True(requests.Count >= 5, $"{requests.Count} were asked");
+        Assert.All(requests, request => Assert.Equal("1", request.Environment["GIT_NO_LAZY_FETCH"]));
+        Assert.All(requests, request => Assert.Matches("^[0-9a-f]{32}$", request.Environment["GIT_ALLOW_PROTOCOL"]));
+        Assert.Distinct(requests.Select(request => request.Environment["GIT_ALLOW_PROTOCOL"]));
+        Assert.All(
+            requests.Skip(2),
+            request => Assert.Equal((nested.WorkTree, nested.Index), (request.Environment["GIT_WORK_TREE"], request.Environment["GIT_INDEX_FILE"])));
+
+        requests.Clear();
+        await git.ListIndexAsync("/tree", token);
+        await git.ListTreeFilesAsync("/tree", cancellationToken: token);
+        await git.ListIgnoredFilesAsync("/tree", token);
+
+        Assert.NotEmpty(requests);
+        Assert.All(
+            requests,
+            request => Assert.Equal(
+                (null, null, null, null),
+                (request.Environment.GetValueOrDefault("GIT_ALLOW_PROTOCOL"), request.Environment.GetValueOrDefault("GIT_NO_LAZY_FETCH"), request.Environment.GetValueOrDefault("GIT_WORK_TREE"), request.Environment.GetValueOrDefault("GIT_INDEX_FILE"))));
+    }
+
     /// <summary>Whether a clone is shallow is git's answer, and no answer where git fails or echoes a question it does not know.</summary>
     [Fact]
     public async Task IsShallowAsync_IsGitsAnswer_OrNoneWhereGitGivesNone()
@@ -3282,7 +3814,9 @@ public sealed class GitClientProtocolTests
     /// Every git of the tool's own runs with no file-system monitor and no object replaced, and every one but a question
     /// with no hook - each set in git's own variables, once the inherited ones are gone - while one that runs the hooks on
     /// purpose keeps them; in the root of a tree whose git directories were pinned, git is given them, and in any other
-    /// directory none.
+    /// directory none. Asked with a verb of worktrees that writes their records, which runs where it is asked in a tree
+    /// whose git directories the isolation seals, and outside every pinned tree - every other verb over a pinned tree runs
+    /// over its mirror on Linux and macOS (GitMirrorTests holds what meets a pinned tree's mirror).
     /// </summary>
     [Fact]
     public async Task EveryGitOfTheTools_RunsNoMonitor_NoHookButOnPurpose_AndInAPinnedTree_ItsPinnedDirectories()
@@ -3296,11 +3830,11 @@ public sealed class GitClientProtocolTests
         pins.Pin("/r/.worktrees/a1", "/r/.git/worktrees/a1", "/r/.git");
         var git = new GitClient(runner, Substitute.For<IHarnessOutput>(), localVariables: GitLocalVariables.Fixed(LocalNames), platform: new SaidPlatform(PlatformId.Linux), pins: pins);
 
-        await git.RunAsync("/r/.worktrees/a1", ["add", "a.txt"], cancellationToken: cancellationToken);
-        await git.RunAsync("/r/.worktrees/a1/src", ["rev-parse", "HEAD"], cancellationToken: cancellationToken);
+        await git.RunAsync("/r/.worktrees/a1", ["worktree", "prune"], cancellationToken: cancellationToken);
+        await git.RunAsync("/r/src", ["rev-parse", "HEAD"], cancellationToken: cancellationToken);
         await git.RunWithHooksAsync("/r", ["commit", "-m", "x"], TimeSpan.FromMinutes(1), isolation: null, values: null, cancellationToken);
 
-        Assert.Equal(["add", "a.txt"], requests[0].Arguments);
+        Assert.Equal(["worktree", "prune"], requests[0].Arguments);
         Assert.Equal(
             ("'core.fsmonitor=false' 'submodule.recurse=false' 'core.hooksPath=/dev/null'", "/r/.git/worktrees/a1", "/r/.git", Path.GetFullPath("/r/.worktrees/a1")),
             (requests[0].Environment!["GIT_CONFIG_PARAMETERS"], requests[0].Environment!["GIT_DIR"], requests[0].Environment!["GIT_COMMON_DIR"], requests[0].Environment!["GIT_WORK_TREE"]));
@@ -3308,6 +3842,32 @@ public sealed class GitClientProtocolTests
         Assert.Equal(("'core.fsmonitor=false'", (string?)null), (requests[2].Environment!["GIT_CONFIG_PARAMETERS"], requests[2].Environment!["GIT_DIR"]));
         Assert.All(requests, request => Assert.Equal("1", request.Environment!["GIT_NO_REPLACE_OBJECTS"]));
         Assert.Equal(@"'core.fsmonitor=false' 'submodule.recurse=false' 'core.hooksPath=\\.\NUL' 'core.longpaths=true'", GitOwnSettingsOn(PlatformId.Windows));
+    }
+
+    /// <summary>
+    /// The person's ways of reading every pathspec - literal, a glob, none a glob, any letter case - which git calls no
+    /// repository's, reach no git of the tool's, one that runs the hooks among them: a pathspec of the tool's would else name
+    /// other entries than it says.
+    /// </summary>
+    [Fact]
+    public void ThePersonsWaysOfReadingEveryPathspec_ReachNoGitOfTheTools()
+    {
+        foreach (var hooksRun in new[] { false, true })
+        {
+            var environment = new Dictionary<string, string?>(StringComparer.Ordinal)
+            {
+                ["GIT_LITERAL_PATHSPECS"] = "1",
+                ["GIT_GLOB_PATHSPECS"] = "1",
+                ["GIT_NOGLOB_PATHSPECS"] = "1",
+                ["GIT_ICASE_PATHSPECS"] = "1",
+            };
+
+            GitOwnSettings.Apply(environment, PlatformId.Linux, ["add", "-A"], hooksRun, "/r", pins: null);
+
+            Assert.Equal(
+                new (string, string?)[] { ("GIT_GLOB_PATHSPECS", null), ("GIT_ICASE_PATHSPECS", null), ("GIT_LITERAL_PATHSPECS", null), ("GIT_NOGLOB_PATHSPECS", null) },
+                environment.Where(pair => pair.Key.EndsWith("_PATHSPECS", StringComparison.Ordinal)).Select(pair => (pair.Key, pair.Value)).OrderBy(pair => pair.Key, StringComparer.Ordinal).ToArray());
+        }
     }
 
     /// <summary>
@@ -3346,12 +3906,18 @@ public sealed class GitClientProtocolTests
         Assert.Equal(
             ["--no-optional-locks", "status", "--ignore-submodules=dirty", "--porcelain=v2", "-z"],
             GitOwnSettings.Arguments(["--no-optional-locks", "status", "--porcelain=v2", "-z"]));
-        Assert.Equal(["-c", "a=b", "diff", "--ignore-submodules=dirty", "--name-only", "HEAD", "--"], GitOwnSettings.Arguments(["-c", "a=b", "diff", "--name-only", "HEAD", "--"]));
+        Assert.Equal(
+            ["-c", "a=b", "diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--name-only", "HEAD", "--"],
+            GitOwnSettings.Arguments(["-c", "a=b", "diff", "--name-only", "HEAD", "--"]));
         Assert.Equal(["diff-files", "--ignore-submodules=dirty"], GitOwnSettings.Arguments(["diff-files"]));
         Assert.Equal(["diff-index", "--ignore-submodules=dirty", "HEAD"], GitOwnSettings.Arguments(["diff-index", "HEAD"]));
         Assert.Equal(["status", "--ignore-submodules=all"], GitOwnSettings.Arguments(["status", "--ignore-submodules=all"]));
-        Assert.Equal(["diff", "--name-only", "--ignore-submodules=dirty"], GitOwnSettings.Arguments(["diff", "--name-only", "--ignore-submodules=dirty"]));
-        Assert.Equal(["diff", "--ignore-submodules=dirty", "--", "--ignore-submodules=none"], GitOwnSettings.Arguments(["diff", "--", "--ignore-submodules=none"]));
+        Assert.Equal(
+            ["diff", "--no-ext-diff", "--no-textconv", "--name-only", "--ignore-submodules=dirty"],
+            GitOwnSettings.Arguments(["diff", "--name-only", "--ignore-submodules=dirty"]));
+        Assert.Equal(
+            ["diff", "--ignore-submodules=dirty", "--no-ext-diff", "--no-textconv", "--", "--ignore-submodules=none"],
+            GitOwnSettings.Arguments(["diff", "--", "--ignore-submodules=none"]));
         Assert.Equal(["add", "--", "status"], GitOwnSettings.Arguments(["add", "--", "status"]));
         Assert.Equal(["rev-parse", "HEAD"], GitOwnSettings.Arguments(["rev-parse", "HEAD"]));
 

@@ -30,9 +30,9 @@ public sealed record AgentToolCallRequest(string Id, string Name, string Input);
 /// <param name="Id">The call's id.</param>
 /// <param name="Ok">Whether it did what it was asked; false for a refusal and a failure, whose text says why.</param>
 /// <param name="Text">What the model is given: the answer, masked - whole where it is one page, else its first page, whose header says how <c>read_result</c> gives the rest.</param>
-/// <param name="File">The file the whole answer is kept in: a command's log, and any other answer longer than a page; null where there is none.</param>
+/// <param name="File">The file the whole answer is kept in: an answer written a line at a time, and any other answer longer than a page; null where there is none.</param>
 /// <param name="Ran">
-/// Whether its tool ran, however it ended - a command that exited non-zero among them - or did nothing: false for a
+/// Whether its tool ran, however it ended - a leg tool whose build or tests failed among them - or did nothing: false for a
 /// refusal, recorded as every denial is, and for an input that did not read.
 /// </param>
 public sealed record AgentToolCallResult(string Id, bool Ok, string Text, string? File, bool Ran);
@@ -93,7 +93,7 @@ public sealed class AgentToolTally
     /// <summary>The files read and written, each once, in ordinal order.</summary>
     public IReadOnlyList<string> Files => [.. _files.Keys.Order(StringComparer.Ordinal)];
 
-    /// <summary>What a command's end could not reach or end - its container, a process of its tree a stop could not end - one entry each.</summary>
+    /// <summary>What the end of a child a call started could not reach or end - its container, a process of its tree a stop could not end - one entry each.</summary>
     public IReadOnlyList<string> Uncontained => [.. _uncontained];
 
     /// <summary>Counts a call.</summary>
@@ -118,8 +118,8 @@ public sealed class AgentToolTally
     /// <summary>Counts a request of the web asked, allowed or refused.</summary>
     internal void Asked() => Interlocked.Increment(ref _webRequests);
 
-    /// <summary>Keeps what a command's end could not reach or end.</summary>
-    /// <param name="what">The command, and what was left.</param>
+    /// <summary>Keeps what the end of a child a call started could not reach or end.</summary>
+    /// <param name="what">The child, and what was left.</param>
     internal void LeftRunning(string what) => _uncontained.Enqueue(what);
 }
 
@@ -127,7 +127,7 @@ public sealed class AgentToolTally
 /// The harness's own tools, run for one agent's run on an API client, and for a Claude Code launch the tools it takes from
 /// the engine's tool server (part 03, "The tool runtime"): each call decided before it runs - its tool among those the step
 /// is given, its input held to the tool's schema, each path held to the agent's roots (<see cref="ConfinedPaths"/>) and
-/// asked of the policy, a command and an address asked of it too - then run, its answer masked, one longer than a page
+/// asked of the policy, an address asked of it too - then run, its answer masked, one longer than a page
 /// kept whole beside the stream and given as its first page, and recorded: each denial and each request of the web by
 /// <see cref="AgentCallRecords"/>, each call's end a <see cref="ToolCallFinished"/> (<see cref="RunAsync"/>) - or, for a
 /// client whose own stream tells it, that stream's (<see cref="ServeAsync"/>). The client's loop emits the call's start, as
@@ -197,43 +197,10 @@ public sealed partial class AgentToolRuntime : IDisposable
         _records = records ?? new AgentCallRecords(host.FileSystem, run, host.Clock, events);
         _ownsRecords = records is null;
         _results = KeptResults.Of(host.FileSystem, run.StepDirectory);
-        var tools = AgentTools.Offered(ground, run.Commands, run.WebSearch).Where(tool => only?.Contains(tool.Name) != false).ToList();
-
-        // The run's graph tool, where it is given one: offered among the harness's own, with the operations the run's
-        // step is given - a side-task's every one its client serves (Claude Code's none but the reads), with no narrowing
-        // of its reads. It is no barrier by its name: of its operations an edit, which writes, stands alone and holds a
-        // side-task's lock (Locks), and a wholeFile, which changes what the reads beside it are answered, stands alone (Alone).
-        if (run.Graph is { } graph)
-        {
-            // Where the graph was built, the reads that answer from it say how: a range headed by its declarations, a
-            // search's hits under theirs, a narrowed whole read answered with the file's outline.
-            if (graph.Tool is not null)
-            {
-                tools = [.. AgentTools.InAGraphStep(tools, graph.Narrow)];
-            }
-
-            var operations = graph.Operations ?? CodebaseGraphTool.Operations(write: true, narrow: false);
-            tools.Add(new AgentToolDefinition(
-                AgentGraphSupport.ToolName,
-                AgentCapability.Read,
-                Barrier: false,
-                CodebaseGraphTool.Description(operations),
-                CodebaseGraphTool.Schema(operations)));
-        }
-
-        // The run's measure tool, where it is given one: offered among the harness's own to a ground that runs commands,
-        // for what it measures it builds and tests - by the one rule the Claude Code client serves it by too, so the two
-        // never disagree. It stands alone in its turn and holds a side-task's lock (Barrier): a measurement is a build and
-        // a test run, never a read beside others.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground))
-        {
-            tools.Add(new AgentToolDefinition(
-                AgentMeasureSupport.ToolName,
-                AgentCapability.Run,
-                Barrier: true,
-                AgentMeasureSupport.Told,
-                AgentMeasureSupport.Asked));
-        }
+        // The step's tools, chosen by the one owner every client's are (AgentTools.Offered): the runtime's own by the
+        // step's capabilities, and the run's graph and leg tools where the run gives them - a graph's edit and
+        // wholeFile stand alone in their turn by their operation (Locks, Alone), each leg tool by its row (Barrier).
+        var tools = AgentTools.Offered(ground, AgentToolOffer.Of(run)).Where(tool => only?.Contains(tool.Name) != false).ToList();
 
         Tools = tools;
         _tools = tools.ToDictionary(tool => tool.Name, StringComparer.Ordinal);
@@ -291,9 +258,9 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// </summary>
     /// <remarks>
     /// A turn <paramref name="cut"/> cuts - the run pausing, the step past its time - still answers every call, so the
-    /// conversation it is appended to stays whole: a call in flight is cancelled, a command with all it started, and
-    /// answered <see cref="Interrupted"/>; a call not begun is never run, and answered <see cref="NotRun"/>. The hard stop
-    /// answers nothing: it ends the turn where it stands.
+    /// conversation it is appended to stays whole: a call in flight is cancelled, a child it started with all that started,
+    /// and answered <see cref="Interrupted"/>; a call not begun is never run, and answered <see cref="NotRun"/>. The hard
+    /// stop answers nothing: it ends the turn where it stands.
     /// </remarks>
     /// <param name="calls">The turn's calls, in the order the model made them.</param>
     /// <param name="cancellationToken">The hard stop.</param>
@@ -386,10 +353,11 @@ public sealed partial class AgentToolRuntime : IDisposable
         Tally.Called();
         Answer answer;
 
-        // A side-task's write or command - a file tool that writes, run_command, the graph's edit - holds the main tree's
-        // lock for its duration: the engine's folds and commits wait it out, as it waits out theirs, and its chat says
-        // when it waited - the engine's step records say the same of theirs. A read, the graph's among them, takes none. A
-        // lock that cannot be taken refuses the call in its own words, recorded as every denial is, and the run goes on.
+        // A side-task's write - a file tool that writes, the graph's edit - holds the main tree's
+        // lock for its duration (Locks): the engine's folds and commits wait it out, as it waits out theirs, and its chat
+        // says when it waited - the engine's step records say the same of theirs. A read, the graph's among them, takes
+        // none, and a leg tool's legs take it themselves. A lock that cannot be taken refuses the call in its own words,
+        // recorded as every denial is, and the run goes on.
         MachineWideHold? tree = null;
 
         if (_run.Ground is { SideTask: true } && Locks(call))
@@ -427,22 +395,25 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>
     /// Whether <paramref name="call"/> stands alone in its turn - after every call before it and before every call after: a
-    /// call of a tool that writes or runs (<see cref="Locks"/>), and of the graph tool its <c>wholeFile</c> as well, which
-    /// changes what the narrowed reads beside it would be answered. A call of a tool not given, or whose input does not
-    /// read, runs nothing, and reads with the rest.
+    /// call of a tool that writes or runs, a leg tool among them, and of the graph tool its <c>edit</c>, the one operation
+    /// of it that writes, and its <c>wholeFile</c>, which changes what the narrowed reads beside it would be answered. A
+    /// call of a tool not given, or whose input does not read, runs nothing, and reads with the rest.
     /// </summary>
     /// <param name="call">The call.</param>
     internal bool Alone(AgentToolCallRequest call)
-        => Locks(call) || (call.Name == AgentGraphSupport.ToolName && _tools.ContainsKey(call.Name) && GraphOpOf(call.Input) == GraphOp.WholeFile);
+        => _tools.TryGetValue(call.Name, out var tool)
+            && (tool.Barrier || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) is GraphOp.Edit or GraphOp.WholeFile));
 
     /// <summary>
-    /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration: a call of a tool that
-    /// writes or runs, and of the graph tool its <c>edit</c> alone, the one operation of it that writes.
+    /// Whether <paramref name="call"/>, for a side-task, holds the main tree's lock for its duration as it is served: a call
+    /// that stands alone (<see cref="Alone"/>) and writes - but a leg tool's, whose legs hold it themselves, each that works
+    /// in the main tree once its machine admits it (<see cref="LegTreeHold"/>): held here, a call waiting for its legs'
+    /// slots would hold the engine's folds back for as long as it waited.
     /// </summary>
     /// <param name="call">The call.</param>
     internal bool Locks(AgentToolCallRequest call)
         => _tools.TryGetValue(call.Name, out var tool)
-            && (tool.Barrier || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) == GraphOp.Edit));
+            && ((tool.Barrier && !AgentLegCalls.IsOne(tool.Name)) || (tool.Name == AgentGraphSupport.ToolName && GraphOpOf(call.Input) == GraphOp.Edit));
 
     /// <summary>The operation a <c>graph</c> call's input asks; null for one that does not read, which runs no operation.</summary>
     /// <param name="input">The call's input, as JSON.</param>
@@ -523,12 +494,17 @@ public sealed partial class AgentToolRuntime : IDisposable
     /// <summary>The call's answer: refused where its tool is not given or its input does not read, else its tool's.</summary>
     private async Task<Answer> AnswerAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
+        // A tool an earlier release gave - a conversation it began may call one, its stored tools declaring it - is refused
+        // saying why it is gone and which of the step's own tools does its work now (AgentTools.RetiredTools).
         if (!_tools.TryGetValue(call.Name, out var tool))
         {
+            var given = Tools.Select(given => given.Name).ToList();
+
             return Answer.Refused(call.Name, new AgentPolicyAnswer.Denied(
                 ToolsRule,
                 AgentPolicySource.Builtin,
-                $"'{call.Name}' is no tool this step is given: it is given {string.Join(", ", Tools.Select(given => given.Name))}"));
+                AgentTools.Retired(call.Name)?.Refusal(given)
+                    ?? $"'{call.Name}' is no tool this step is given: {AgentTools.GivenSaid(given)}"));
         }
 
         JsonObject input;
@@ -543,11 +519,10 @@ public sealed partial class AgentToolRuntime : IDisposable
             return Answer.NotRun($"{call.Name}'s input does not read as JSON ({ex.Message.TrimEnd('.')}); {Usage(tool)}");
         }
 
-        // A member a tool no longer takes is refused in its own words, saying what takes its place, before the schema
-        // would refuse it as one it never knew.
-        if (Retired(tool.Name, input) is { } retired)
+        // An input a tool refuses in its own words, saying why, before the schema would refuse it as one it never knew.
+        if (OwnRefusal(tool.Name, input) is { } refused)
         {
-            return Answer.NotRun($"{retired}; {Usage(tool)}");
+            return Answer.NotRun($"{refused}; {Usage(tool)}");
         }
 
         if (JsonSchemaSubset.Problems(_schemas[tool.Name], input) is [_, ..] problems)
@@ -561,6 +536,8 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.FindFiles => await FindAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.SearchFiles => await SearchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.ReadResult => await ReadResultAsync(input, cancellationToken).ConfigureAwait(false),
+            AgentTools.GitHistory => await GitHistoryAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentTools.HarnessRead => await HarnessReadAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.CreateFile => await Create(input).ConfigureAwait(false),
             AgentTools.ReplaceInFile => await ReplaceAsync(input, cancellationToken).ConfigureAwait(false),
             AgentTools.InsertInFile => await InsertAsync(input, cancellationToken).ConfigureAwait(false),
@@ -568,11 +545,12 @@ public sealed partial class AgentToolRuntime : IDisposable
             AgentTools.DeleteFile => await DeleteFile(input, cancellationToken).ConfigureAwait(false),
             AgentTools.DeleteDirectory => await DeleteDirectory(input, cancellationToken).ConfigureAwait(false),
             AgentTools.MovePath => await MovePath(input, cancellationToken).ConfigureAwait(false),
-            AgentTools.RunCommand => await RunCommandAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.WebFetch => await FetchAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             AgentTools.WebSearch => await WebSearchAsync(input, cancellationToken).ConfigureAwait(false),
             AgentGraphSupport.ToolName => await GraphAsync(input, cancellationToken).ConfigureAwait(false),
             AgentMeasureSupport.ToolName => await MeasureAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.BuildToolName => await BuildLegAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
+            AgentLegCalls.RunRunnerToolName => await RunRunnerAsync(call.Id, input, cancellationToken).ConfigureAwait(false),
             _ => throw new InvalidOperationException($"the runtime offers '{tool.Name}' and runs no such tool"),
         };
     }
@@ -647,9 +625,14 @@ public sealed partial class AgentToolRuntime : IDisposable
     {
         string Text(JsonNode? node) => node is JsonValue value && value.TryGetValue<string>(out var text) ? text : string.Empty;
 
+        if (SecretIn(input) is { } secret)
+        {
+            return secret;
+        }
+
         var records = AgentMeasureSupport.RecordsOf(_run.StepDirectory, callId);
-        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records);
-        var answer = await _run.Measure!.Measure(asked, cancellationToken).ConfigureAwait(false);
+        var asked = new AgentMeasureCall(callId, Text(input["leg"]), Text(input["variant"]), Text(input["filter"]), Text(input["cell"]), records) { Reads = Readable, HoldTree = LegTreeHold };
+        var answer = await _run.Legs!.Measure!(asked, cancellationToken).ConfigureAwait(false);
         var said = AgentMeasureSupport.Said(asked, answer).ToJsonString(AgentEnvelope.Written);
 
         _host.FileSystem.CreateDirectory(records);
@@ -674,11 +657,17 @@ public sealed partial class AgentToolRuntime : IDisposable
     }
 
     /// <summary>
-    /// Why <paramref name="input"/> is refused for a member <paramref name="tool"/> no longer takes, naming what takes its
-    /// place; null where it names none: <c>search_files</c>' <c>max_results</c>, for every hit is given, a page at a time.
+    /// Why <paramref name="input"/> is refused in <paramref name="tool"/>'s own words, before its schema reads it; null where
+    /// it is not: <c>search_files</c>' <c>max_results</c>, a member it no longer takes, for every hit is given, a page at a
+    /// time; <c>harness_read</c>'s verb of the tool's that is not served, or an option of the verb's that is not given, each
+    /// with why (<see cref="HarnessReadVerbs.Refusal"/>).
     /// </summary>
-    private static string? Retired(string tool, JsonObject input)
-        => tool == AgentTools.SearchFiles && input.ContainsKey("max_results") ? MaxResultsRetired : null;
+    private static string? OwnRefusal(string tool, JsonObject input) => tool switch
+    {
+        AgentTools.SearchFiles when input.ContainsKey("max_results") => MaxResultsRetired,
+        AgentTools.HarnessRead => HarnessReadVerbs.Refusal(input),
+        _ => null,
+    };
 
     /// <summary>How a tool is called, said in a refused call's answer: each member it takes, the required ones marked.</summary>
     private static string Usage(AgentToolDefinition tool)
@@ -687,8 +676,14 @@ public sealed partial class AgentToolRuntime : IDisposable
         var required = schema["required"]!.AsArray().Select(name => name!.GetValue<string>()).ToHashSet(StringComparer.Ordinal);
 
         return $"{tool.Name} takes " + string.Join(", ", schema["properties"]!.AsObject().Select(member =>
-            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({member.Value!["type"]!.GetValue<string>()})"));
+            $"{member.Key}{(required.Contains(member.Key) ? string.Empty : "?")} ({TypeSaid(member.Value!)})"));
     }
+
+    /// <summary>A member's type as a refused call's answer says it: its type, or each its <c>anyOf</c> allows, joined by or.</summary>
+    private static string TypeSaid(JsonNode member)
+        => member["type"] is { } type
+            ? type.GetValue<string>()
+            : string.Join(" or ", member["anyOf"]!.AsArray().Select(each => TypeSaid(each!)));
 
     /// <summary>
     /// Whether a tool's fault is told the model as its answer: a file system's, a process's, a bound's and git's - never a
@@ -705,9 +700,9 @@ public sealed partial class AgentToolRuntime : IDisposable
     private Decided ReadPlace(string path) => Decide(_paths.Read(path), full => _policy.Read(full));
 
     /// <summary>
-    /// A directory a search reaches, decided: held to the roots, then asked of the policy as a read of it - never as a
-    /// search (<see cref="AgentPolicy.Search"/>), which refuses one that holds a place no action reaches: these tools
-    /// decide each file beneath it as its own read (<c>MayRead</c>), so such a place is left out and counted, never read,
+    /// A directory a search reaches, decided: held to the roots, then asked of the policy as a read of it, never refused
+    /// for a place no action reaches that it holds: these tools decide each file beneath it as its own read
+    /// (<c>MayRead</c>), so such a place is left out and counted, never read,
     /// and the main checkout, which holds the tool's own credential slots and which an agent that only reads reads beside
     /// its own tree, is searched for the rest.
     /// </summary>
@@ -808,8 +803,8 @@ public sealed partial class AgentToolRuntime : IDisposable
 
     /// <summary>
     /// What a call answered, before it is recorded, and whether its tool ran: every answer but a refusal and one its tool
-    /// gave before doing any of its work (<see cref="NotRun"/>) is one of a tool that ran, however it ended - a command
-    /// that exited non-zero among them.
+    /// gave before doing any of its work (<see cref="NotRun"/>) is one of a tool that ran, however it ended - a leg tool
+    /// whose build or tests failed among them.
     /// </summary>
     private sealed record Answer(bool Ok, string Text, string? File, (string Subject, AgentPolicyAnswer.Denied Denied)? Denial, bool Ran = true)
     {
@@ -829,7 +824,7 @@ public sealed partial class AgentToolRuntime : IDisposable
         /// <summary>A call refused by <paramref name="denied"/>, of <paramref name="subject"/>: recorded as every denial is, its tool never run.</summary>
         public static Answer Refused(string subject, AgentPolicyAnswer.Denied denied) => new(false, denied.Reason, null, (subject, denied), Ran: false);
 
-        /// <summary>An answer whose whole is kept in <paramref name="file"/> already, given as its first page: a command's log, an answer written a line at a time.</summary>
+        /// <summary>An answer whose whole is kept in <paramref name="file"/> already, given as its first page: an answer written a line at a time.</summary>
         public static Answer Kept(bool ok, string text, string file) => new(ok, text, file, null);
 
         /// <summary>A page of something paged already - a file viewed, a result read - given as it is, never paged again.</summary>
@@ -848,12 +843,12 @@ public sealed partial class AgentToolRuntime : IDisposable
 /// <param name="fileSystem">Reads and writes the agent's files.</param>
 /// <param name="platform">The platform, whose paths and names compare its way.</param>
 /// <param name="git">Lists a work tree's files, and says which of a step's worktree's files it does not track.</param>
-/// <param name="phases">Runs a command an agent runs as a phase, contained.</param>
-/// <param name="sessions">Where a contained command's session is recorded while it runs.</param>
+/// <param name="phases">Runs the verb <c>harness_read</c> starts as a phase, contained.</param>
+/// <param name="sessions">Where a contained child's session is recorded while it runs.</param>
 /// <param name="fetch">The harness's own fetch.</param>
 /// <param name="identity">The tool's own identity, whose version the engine's tool server names itself by.</param>
 /// <param name="clock">Times each call.</param>
-/// <param name="environment">The tool's own environment, which a command would otherwise inherit; <see cref="AgentChildEnvironment.Own"/> where none is given.</param>
+/// <param name="environment">The tool's own environment, which a child would otherwise inherit; <see cref="AgentChildEnvironment.Own"/> where none is given.</param>
 /// <param name="search">The harness's own web search; none for a host whose runs search no source.</param>
 public sealed class AgentToolHost(
     IFileSystem fileSystem,
@@ -879,10 +874,10 @@ public sealed class AgentToolHost(
     /// <summary>Lists and searches a directory's files.</summary>
     internal AgentFiles Files { get; } = new(git ?? throw new ArgumentNullException(nameof(git)), fileSystem);
 
-    /// <summary>Runs a command as a phase.</summary>
+    /// <summary>Runs a child as a phase.</summary>
     internal PhaseRunner Phases { get; } = phases ?? throw new ArgumentNullException(nameof(phases));
 
-    /// <summary>Where a contained command's session is recorded.</summary>
+    /// <summary>Where a contained child's session is recorded.</summary>
     internal ChildSessions Sessions { get; } = sessions ?? throw new ArgumentNullException(nameof(sessions));
 
     /// <summary>The harness's own fetch.</summary>
@@ -894,14 +889,20 @@ public sealed class AgentToolHost(
     /// <summary>Times each call.</summary>
     internal TimeProvider Clock { get; } = clock ?? throw new ArgumentNullException(nameof(clock));
 
-    /// <summary>The tool's own environment, read as each command starts.</summary>
+    /// <summary>The tool's own environment, read as each child starts.</summary>
     internal Func<IReadOnlyDictionary<string, string>> Environment { get; } = environment ?? AgentChildEnvironment.Own;
 
     /// <summary>The harness's own web search; none for a host whose runs search no source.</summary>
     internal Web.Search.HarnessWebSearch? Search { get; } = search;
 
     /// <summary>
-    /// Takes the main tree's lock for a side-task's write or command (<see cref="MainTreeWriteLock.HoldAsync"/>): a test's
+    /// The program that is this tool, and what it is given before its own command line, which <c>harness_read</c> starts a
+    /// verb with (<see cref="DetachedProcessLauncher.Self"/>): a test's seam alone, for a test process is no such program.
+    /// </summary>
+    internal Func<(string Program, IReadOnlyList<string> Prefix)> Self { get; init; } = DetachedProcessLauncher.Self;
+
+    /// <summary>
+    /// Takes the main tree's lock for a side-task's write or run (<see cref="MainTreeWriteLock.HoldAsync"/>): a test's
     /// seam alone, for a lock that cannot be opened is no fault a test can make of the machine's own.
     /// </summary>
     internal Func<string, CancellationToken, Task<MachineWideHold?>> TreeLock { get; init; } = MainTreeWriteLock.HoldAsync;

@@ -38,9 +38,26 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
         { "compilerOptions": { "checkJs": true } }
         """;
 
+    private const string Apps = """
+        {
+          "extends": ["../tsconfig", "@acme/base"],
+          "files": ["../web/jsconfig.json"],
+          "include": ["../shared/*/src", "${configDir}/../lib"],
+          "exclude": ["../lib/no"]
+        }
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
+        new("apps/tsconfig.json", Apps)
+        {
+            Edges =
+            [
+                new("file:apps/tsconfig.json", "file:tsconfig.json", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact),
+                new("tsconfig:apps/tsconfig.json", "file:web/jsconfig.json", CodeEdgeKinds.Includes, 3, CodeConfidences.Exact),
+            ],
+        },
         new("tsconfig.json", Root)
         {
             Nodes = [new("tsconfig:tsconfig.json", CodeNodeKinds.Project, (1, 18))],
@@ -50,7 +67,11 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
                 new("tsconfig:tsconfig.json", "tsconfig:web/jsconfig.json", CodeEdgeKinds.ProjectReference, 15, CodeConfidences.Unique),
             ],
         },
-        new("packages/shapes/tsconfig.json", Shapes) { Nodes = [new("tsconfig:packages/shapes/tsconfig.json", CodeNodeKinds.Project, (1, 4))] },
+        new("packages/shapes/tsconfig.json", Shapes)
+        {
+            Nodes = [new("tsconfig:packages/shapes/tsconfig.json", CodeNodeKinds.Project, (1, 4))],
+            Edges = [new("file:packages/shapes/tsconfig.json", "file:tsconfig.json", CodeEdgeKinds.Imports, 2, CodeConfidences.Exact)],
+        },
         new("web/jsconfig.json", Web) { Nodes = [new("tsconfig:web/jsconfig.json", CodeNodeKinds.Project, (1, 1))] },
     ];
 
@@ -113,6 +134,28 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
         }
     }
 
+    /// <summary>A mapping of a blank address or to a blank place is no root, and neither is one declared again.</summary>
+    [Fact]
+    public void ABlankMapping_IsNoRoot_AndOneDeclaredAgain_IsOne()
+    {
+        var extract = Read("tsconfig.json", """{ "compilerOptions": { "paths": { " *": ["a/*"], "@a/*": ["./ /*", "a/*", "./a/*"], " ": ["a.ts"], "@b/*": ["b/*", "a/../b/*"] } } }""");
+
+        Assert.Equal([("@a/", "a"), ("@b/", "b")], extract.AddressRoots.Select(root => (root.Prefix, root.Directory)));
+        Assert.Null(extract.Problem("tsconfig", 1));
+    }
+
+    /// <summary>A place that is longer than any path from the directory the mappings are from is no root.</summary>
+    [Fact]
+    public void APlaceLongerThanAnyPath_IsNoRoot()
+    {
+        var longest = new string('a', ProjectFiles.LongestPath - 4);
+
+        Assert.Equal(
+            [("@x/", $"{longest}/b")],
+            Read("tsconfig.json", $$"""{ "compilerOptions": { "baseUrl": "{{longest}}", "paths": { "@x/*": ["b/*"], "@y/*": ["bb/*"] } } }""").AddressRoots
+                .Select(root => (root.Prefix, root.Directory)));
+    }
+
     /// <summary>
     /// A file that is no JSON object - one that does not parse, an array, nothing - is a project named by its path, nothing
     /// in it read, the line it stops at marked dynamic.
@@ -129,7 +172,9 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
             Assert.Empty(extract.AddressRoots);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject), (mark.Line, mark.Kind));
+            Assert.Equal((line, JsonOutline.NotAnObject, true), (mark.Line, mark.Kind, mark.Unread));
+            Assert.Empty(extract.Imports);
+            Assert.Null(extract.Items);
             CodeGraphContract.Signed(new TsconfigExtractor(), extract, "tsconfig.json");
         }
     }
@@ -219,6 +264,75 @@ public sealed class TsconfigExtractorTests : CodeGraphExtractorContractTests<Tsc
         Assert.Equal(
             [("file:tools/run.ts", "file:src/util.ts", 1)],
             linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
+    }
+
+    /// <summary>
+    /// A project imports each configuration it extends - by its path, its extension the file's where it writes none, or
+    /// by its package's name, as the file it names there or the package's own - and each it references that is named
+    /// otherwise, one that is a project's an edge to that project alone.
+    /// </summary>
+    [Fact]
+    public void AProject_ImportsWhatItExtends_AndWhatItReferencesThatIsNoProject()
+    {
+        Assert.Equal(["1: ../base.json"], ProjectExtracts.Imports(Read("app/tsconfig.json", """{ "extends": "../base.json" }""").Imports));
+        Assert.Equal(
+            [
+                "3: ../base | ../base.json",
+                "4: address @acme/config/strict.json",
+                "5: address base | base.json | base/tsconfig.json",
+                "7: other.json",
+            ],
+            ProjectExtracts.Imports(Read("app/tsconfig.json", """
+                {
+                  "extends": [
+                    "../base",
+                    "@acme/config/strict.json",
+                    "base"
+                  ],
+                  "references": [{ "path": "./other.json" }, { "path": "./lib" }, { "path": "web/jsconfig.json" }, { "path": "../x/tsconfig.json" }]
+                }
+                """).Imports.OrderBy(import => import.Line)));
+    }
+
+    /// <summary>
+    /// A project takes in what its files and its include name outside its directory, the directory of the configuration
+    /// written as a variable or not, less what its exclude does there - of what it includes, not of its files - and
+    /// nothing it holds there already: a name its include or its exclude ends with, the file and everything in the
+    /// directory of that name, and one of its files, the file alone.
+    /// </summary>
+    [Fact]
+    public void WhatAProjectHoldsOutsideItsDirectory_IsWhatItTakesIn()
+    {
+        Assert.Equal(
+            ["2: ../types/a.d.ts", "3: ../shared, ../shared/**, ../lib/**/*, ../kit/*/src, ../kit/*/src/**, ../kit/*, ../more/src, ../more/src/** - ../lib/test, ../lib/test/**"],
+            ProjectExtracts.Items(Read("app/tsconfig.json", """
+                {
+                  "files": ["main.ts", "../types/a.d.ts"],
+                  "include": ["src/**/*", "../shared", "../lib/**/*", "../kit/*/src", "../kit/*", "${configDir}/../more/src", "${configDir}/own", "../app/in"],
+                  "exclude": ["node_modules", "../lib/test"]
+                }
+                """).Items));
+        Assert.Null(Read("app/tsconfig.json", """{ "include": ["src"], "exclude": ["../lib"] }""").Items);
+    }
+
+    /// <summary>
+    /// Linked, a project imports the configuration it extends where the tree holds it: the first of those its path is
+    /// tried as, and the one a package of the tree holds.
+    /// </summary>
+    [Fact]
+    public void Linked_AProjectImportsTheConfigurationItExtends()
+    {
+        var linked = NpmExtractorTests.Link(
+            ("app/tsconfig.json", "{ \"extends\": [\n\"../base\",\n\"@acme/config/strict\",\n\"@acme/config\",\n\"@outside/config\"] }"),
+            ("base.json", "{}"),
+            ("config/package.json", """{ "name": "@acme/config" }"""),
+            ("config/strict.json", "{}"),
+            ("config/tsconfig.json", "{}"));
+
+        Assert.Equal(
+            [("file:app/tsconfig.json", "file:base.json", 2), ("file:app/tsconfig.json", "file:config/strict.json", 3), ("file:app/tsconfig.json", "file:config/tsconfig.json", 4)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
+        Assert.DoesNotContain(CodeGraphLimit.OutsideImport, linked.Signs.Values.SelectMany(signs => signs));
     }
 
     private static FileExtract Read(string path, string text) => new TsconfigExtractor().Extract(new CodeFileInput(path, text));

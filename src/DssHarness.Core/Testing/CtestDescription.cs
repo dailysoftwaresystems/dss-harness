@@ -71,7 +71,9 @@ internal sealed record CtestAsked
 /// Asks ctest, as the leg's tests start it, what it registers for a red control's binary: the command the
 /// <c>test</c> command of the same settings makes, with no filter and no label and the exclusions a leg working in a copy
 /// is given, <see cref="CtestEntries.ShowOnly"/> appended, started where that command starts, and waited for to its end
-/// (<see cref="ProgramWait"/>): a ctest that lists forty thousand tests is read whole. It owns no rule of the match:
+/// (<see cref="ProgramWait"/>): a ctest that lists forty thousand tests is read whole. It runs inside the isolation the
+/// tests do, as listing them runs what the build's own test files say (<see cref="PhaseIsolation.RunAsync"/>). It owns no
+/// rule of the match:
 /// <see cref="CtestEntries"/> reads the answer.
 /// </summary>
 /// <param name="processes">Starts ctest.</param>
@@ -118,7 +120,8 @@ internal sealed class CtestDescription(IProcessRunner processes, IFileSystem fil
 
             var answer = await ProgramWait
                 .ToItsEndAsync(
-                    token => _processes.RunAsync(
+                    token => PhaseIsolation.RunAsync(
+                        _processes,
                         new ProcessRequest
                         {
                             FileName = command.Program,

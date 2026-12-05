@@ -559,7 +559,19 @@ public sealed record AnchorBatch(IReadOnlyList<AnchorRowOutcome> Rows, IReadOnly
     /// Every one has its problem; a batch whose only problems are these is refused for want of them and for nothing else.
     /// </summary>
     public IReadOnlyList<string> UnnamedNew { get; init; } = [];
+
+    /// <summary>
+    /// Each registry its rows change, in the order of their paths, as its file held it under the registries' lock and as the
+    /// rows planned, checked or written leave it. A row refused changes none; none is named where <see cref="Failure"/> says why.
+    /// </summary>
+    public IReadOnlyList<AnchorRegistryChange> Registries { get; init; } = [];
 }
+
+/// <summary>A registry the rows of a batch change.</summary>
+/// <param name="Registry">The registry.</param>
+/// <param name="Before">The SHA-256 of its file's bytes before they do.</param>
+/// <param name="After">The text they leave it holding, as it is written (<see cref="WholeFiles.WriteAllTextAtomic"/>).</param>
+public sealed record AnchorRegistryChange(AnchorRegistry Registry, string Before, string After);
 
 /// <summary>Which anchors to list.</summary>
 public sealed record AnchorListFilter

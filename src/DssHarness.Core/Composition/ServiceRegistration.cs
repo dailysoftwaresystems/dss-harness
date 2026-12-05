@@ -141,9 +141,9 @@ public static class ServiceRegistration
         // A wait a rename makes on a file another program holds is told to the running operation's teller, looked up as
         // each wait tells: the output itself reads the file system (its home shorthand), so the file system never asks
         // for the output.
-        services.AddSingleton<IFileSystem>(provider => new PhysicalFileSystem(
+        services.AddSingleton<IFileSystem>(provider => new Agents.Isolation.IsolatedFiles(new PhysicalFileSystem(
             provider.GetRequiredService<IFilePermissions>(),
-            static told => Waits.Told(told)));
+            static told => Waits.Told(told))));
         services.AddSingleton<IProcessContext, ProcessContext>();
         services.AddSingleton<IProcessRunner, ProcessRunner>();
 
@@ -152,9 +152,22 @@ public static class ServiceRegistration
         services.AddSingleton<GitLocalVariables>();
 
         // The git directories of each tree an isolated agent works over, as git named them before its launch: every later
-        // git of this tool's own in that tree is given them.
-        services.AddSingleton<GitDirectoryPins>();
-        services.AddSingleton<IGitClient, GitClient>();
+        // git of this tool's own in that tree is given them; and what every process's launches seal and let their work write,
+        // which says whether a pinned git directory is the work's - kept, with every place's lock, by the account's home as
+        // the system keeps it, so every process of the account meets the same records and locks whatever its environment.
+        services.AddSingleton(provider => new GitDirectoryPins(new GitWorkRecords(
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IProcessIdentity>(),
+            GitWorkRecords.FileIn(provider.GetRequiredService<IHostPlatform>()))));
+
+        // The mirrors of the pinned trees, one set for the process, whichever client asks over them.
+        services.AddSingleton(provider => new GitMirrors(provider.GetRequiredService<IFileSystem>()));
+
+        // Every git of the tool's runs the filters the configuration names where a repository's attributes name them, but
+        // in a process an agent's tool started - which carries the agent's mark (AgentChildEnvironment.AgentMarker), as
+        // every child of an agent's does - whose gits run none (GitOwnSettings.NoFilters): the attributes are a file of the
+        // tree, which the agent writes, and choose what runs.
+        services.AddSingleton<IGitClient>(provider => GitClientOf(provider, filtersRun: Environment.GetEnvironmentVariable(AgentChildEnvironment.AgentMarker) is null));
         services.AddSingleton<IRepositoryLocator, RepositoryLocator>();
         services.AddSingleton<IConfigStore, JsonConfigStore>();
         services.AddSingleton<IGitIgnoreManager, GitIgnoreManager>();
@@ -165,8 +178,10 @@ public static class ServiceRegistration
         services.AddSingleton<SyncedCopyToolCheck>();
 
         // How a command this machine's host agent runs for another machine tells that machine something while it runs:
-        // notes on its standard error, read by the machine that asked and relayed by nobody.
+        // notes on its standard error, read by the machine that asked and relayed by nobody; and asks it something, which
+        // that machine answers on the standard input it holds open.
         services.AddSingleton<HostNotes>();
+        services.AddSingleton<HostAsks>();
         services.AddSingleton<IHarnessContextLoader, HarnessContextLoader>();
         services.AddSingleton<IWorktreeService, WorktreeService>();
         services.AddSingleton<IAnchorRegistryLocator, AnchorRegistryLocator>();
@@ -209,7 +224,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<IToolIdentityProvider>(),
             provider.GetRequiredService<FlowRunReached>(),
             provider.GetService<OutputCapture>(),
-            provider.GetRequiredService<TimeProvider>()));
+            provider.GetRequiredService<TimeProvider>(),
+            provider.GetRequiredService<GitDirectoryPins>()));
         services.AddSingleton<IEndWrites>(provider => provider.GetRequiredService<FlowOutputLogs>());
 
         if (options.OutputLogs is not null)
@@ -219,6 +235,7 @@ public static class ServiceRegistration
 
         services.AddSingleton<PlanValidator>();
         services.AddSingleton<CreateAgentRunner>();
+        services.AddSingleton<FlowLegTools>();
         services.AddSingleton<ReasonStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, OrientRunner>();
         services.AddSingleton<IFlowStepTypeRunner, GraphifyCodebaseRunner>();
@@ -229,6 +246,7 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, TestStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, RunStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, SweepStepRunner>();
+        services.AddSingleton<IFlowStepTypeRunner, ShardFormStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorBalanceStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, AnchorCitationsStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, ClassClosureStepRunner>();
@@ -236,6 +254,11 @@ public static class ServiceRegistration
         services.AddSingleton<IFlowStepTypeRunner, CiReadStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, CiWaitStepRunner>();
         services.AddSingleton<FoldLedger>();
+        services.AddSingleton<ItemChanges>();
+        services.AddSingleton<IItemAffected, ItemAffected>();
+        services.AddSingleton<OwnTakeOut>();
+        services.AddSingleton<RerunTree>();
+        services.AddSingleton<RedProof>();
         services.AddSingleton<FlowGraphSyncs>();
         services.AddSingleton<IFlowStepTypeRunner, FoldStepRunner>();
         services.AddSingleton<IFlowStepTypeRunner, DeleteAgentStepRunner>();
@@ -281,7 +304,7 @@ public static class ServiceRegistration
             provider.GetRequiredService<Agents.Http.ApiConnection>()));
         services.AddSingleton<IAgentRunner, AgentRunner>();
 
-        // The operating system's isolation of agents' commands: this machine's mechanism, proved once per process by its
+        // The operating system's isolation of the agents' work: this machine's mechanism, proved once per process by its
         // probe, and the owner that builds each launch's profiles from its ground and decides by agentPolicy.isolation.
         services.AddSingleton<IIsolationPlatform>(provider => new IsolationPlatform(
             provider.GetRequiredService<IHostPlatform>(),
@@ -332,6 +355,8 @@ public static class ServiceRegistration
             provider.GetRequiredService<AgentAncestry>(),
             provider.GetRequiredService<Agents.Isolation.IAgentIsolation>(),
             provider.GetRequiredService<Codebase.ICodebaseGraphService>(),
+            provider.GetRequiredService<FlowLegTools>(),
+            provider.GetRequiredService<ChildSessions>(),
             provider.GetRequiredService<TimeProvider>()));
 
         // The harness's own tools, built for the API clients to give their agents and served to Claude Code's through the
@@ -362,10 +387,13 @@ public static class ServiceRegistration
         });
         services.AddSingleton<Web.Search.HarnessWebSearch>();
         services.AddSingleton<Web.Search.WebSearchKeys>();
+        // The agent's tools ask git through a client that runs no filter the configuration names (GitOwnSettings.NoFilters):
+        // the attributes that choose one are a file of the tree, which the agent writes, and its tools' gits run outside
+        // every isolation.
         services.AddSingleton(provider => new Agents.Runtime.AgentToolHost(
             provider.GetRequiredService<IFileSystem>(),
             provider.GetRequiredService<IHostPlatform>(),
-            provider.GetRequiredService<IGitClient>(),
+            GitClientOf(provider, filtersRun: false),
             provider.GetRequiredService<PhaseRunner>(),
             provider.GetRequiredService<ChildSessions>(),
             provider.GetRequiredService<Web.HarnessFetch>(),
@@ -452,6 +480,7 @@ public static class ServiceRegistration
         services.AddSingleton<ITestLegs, TestLegs>();
         services.AddSingleton<IRunnerLegs, RunnerLegs>();
         services.AddSingleton<IMutationLegs, MutationLegs>();
+        services.AddSingleton<IAffectedProofLegs, AffectedProofLegs>();
         services.AddSingleton<IShowLegs, ShowLegs>();
 
         // Leg machinery. Shared by build, test, run and check-mutations, so the isolation rules cannot hold for one
@@ -480,7 +509,10 @@ public static class ServiceRegistration
             provider.GetRequiredService<IProcessIdentity>(),
             () => MachineDispatchQueue.PathFor(provider.GetRequiredService<IHostPlatform>(), provider.GetRequiredService<IHarnessOutput>()),
             () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.HeavyLegs,
-            provider.GetRequiredService<IHostPlatform>().PathComparer()));
+            provider.GetRequiredService<IHostPlatform>().PathComparer(),
+            machineProcesses: () => provider.GetRequiredService<MachineSettingsFile>().Read().Admission?.Processes));
+        services.AddSingleton<TreeAdmission>();
+        services.AddSingleton(provider => CommandSlots.Of(provider.GetRequiredService<LegAdmission>(), provider.GetRequiredService<TreeAdmission>(), provider.GetRequiredService<IFileSystem>()));
         services.AddSingleton<IShowQueue, ShowQueue>();
         services.AddSingleton(provider => new TreeHolders(
             provider.GetRequiredService<RunLock>(),
@@ -503,6 +535,7 @@ public static class ServiceRegistration
         services.AddSingleton<DeveloperEnvironmentProvider>();
         services.AddSingleton<NinjaDependencyCheck>();
         services.AddSingleton<NinjaDeadOutputCheck>();
+        services.AddSingleton<CMakeGlobCheck>();
         services.AddSingleton<IBuildService, BuildService>();
 
         // Sync. The local transport is registered as the interface because it is also what a host
@@ -540,6 +573,10 @@ public static class ServiceRegistration
         services.AddSingleton<MutationService>();
         services.AddSingleton<ArmListingReader>();
 
+        // The proof of affected tests: each arm of the registry made in each leg's own copy, asked of as a work item's
+        // changes are, and run selected and whole, through the same leg machinery.
+        services.AddSingleton<AffectedProof>();
+
         // Guards that became commands.
         services.AddSingleton<IRootLitterService, RootLitterService>();
         services.AddSingleton(provider => new SetUpHolds(
@@ -562,4 +599,21 @@ public static class ServiceRegistration
 
         return services;
     }
+
+    /// <summary>
+    /// A git client over what <paramref name="provider"/> registers - its process runner, its output, its pins and the
+    /// process's one set of mirrors among them - that runs the filters the configuration names where
+    /// <paramref name="filtersRun"/> says so.
+    /// </summary>
+    private static GitClient GitClientOf(IServiceProvider provider, bool filtersRun)
+        => new(
+            provider.GetRequiredService<IProcessRunner>(),
+            provider.GetRequiredService<IHarnessOutput>(),
+            provider.GetRequiredService<IFilePermissions>(),
+            provider.GetRequiredService<GitLocalVariables>(),
+            provider.GetRequiredService<IFileSystem>(),
+            provider.GetRequiredService<IHostPlatform>(),
+            provider.GetRequiredService<GitDirectoryPins>(),
+            provider.GetRequiredService<GitMirrors>(),
+            filtersRun);
 }

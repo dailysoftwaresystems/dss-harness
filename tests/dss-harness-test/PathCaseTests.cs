@@ -34,6 +34,42 @@ public sealed class PathCaseTests
     }
 
     /// <summary>
+    /// A check that lets something through compares names as the file system of its place says, asked of the nearest
+    /// directory of it that exists - in any case where that directory is found by its path in another case, exactly where
+    /// it is not - and exactly where nothing there can say: no directory along the place exists to be asked, whether its
+    /// root is asked by its path in another case - a drive's letter changed - or has no letter to change, as a share's
+    /// may not.
+    /// </summary>
+    [Fact]
+    public void ACheckThatPermits_ComparesAsItsPlacesFileSystemSays_ExactlyWhereNothingCanSay()
+    {
+        var work = Path.GetFullPath(Path.Combine(Path.GetTempPath(), "work"));
+        var place = Path.Combine(work, "to", "be", "made");
+
+        var folding = Substitute.For<IFileSystem>();
+        folding.DirectoryExists(work).Returns(true);
+        folding.DirectoryExists(PathCase.OtherCase(work)!).Returns(true);
+
+        var exact = Substitute.For<IFileSystem>();
+        exact.DirectoryExists(work).Returns(true);
+
+        var nothing = Substitute.For<IFileSystem>();
+
+        Assert.Equal(StringComparison.OrdinalIgnoreCase, PathCase.Permitting(folding, place));
+        Assert.Equal(StringComparison.Ordinal, PathCase.Permitting(exact, place));
+        Assert.Equal(StringComparison.Ordinal, PathCase.Permitting(nothing, place));
+        Assert.Equal(StringComparison.Ordinal, PathCase.Permitting(nothing, OperatingSystem.IsWindows() ? @"\\1\2\3" : "/1/2/3"));
+    }
+
+    /// <summary>The start of one path compares with another's as two whole ones do.</summary>
+    [Fact]
+    public void TheStartsOfPathsCompare_AsWholeOnesDo()
+    {
+        Assert.Equal(StringComparison.OrdinalIgnoreCase, PathCase.ComparisonOf(StringComparer.OrdinalIgnoreCase));
+        Assert.Equal(StringComparison.Ordinal, PathCase.ComparisonOf(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// The directory itself is asked, by a name it holds: one made case-sensitive under folders that are not - found under
     /// its own path in another case, never under a name of its own in another case - compares exactly, as does one that
     /// holds a name in both cases; one that finds a name of its own in another case ignores case, whatever the folders

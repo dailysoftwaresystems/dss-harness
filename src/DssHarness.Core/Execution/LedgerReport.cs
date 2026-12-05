@@ -65,7 +65,7 @@ public sealed record LedgerLine(
     /// <c>build (2/2)</c> is kept as <c>build (2-2)</c>; <see langword="null"/> where the leg holds no failing phase, or no
     /// log of it.
     /// </summary>
-    public string? TailLog => TailPhase is { } phase ? Logs.FirstOrDefault(log => log.Phase == PhaseLogs.NameFor(phase))?.File : null;
+    public string? TailLog => TailPhase is { } phase ? LogOf(phase) : null;
 
     /// <summary>
     /// The whole log of the phase the leg did not pass, as it is on this machine - the one place that says where: a leg
@@ -74,6 +74,27 @@ public sealed record LedgerLine(
     /// phase, or a host's whose log could not be brought back.
     /// </summary>
     public string? FailingLog => HostRunId is null ? TailLog : LogBroughtBack;
+
+    /// <summary>
+    /// The whole log of each phase the leg did not pass, with that phase, each as it is on this machine: the one that stands
+    /// for the leg first (<see cref="FailingLog"/>), then each other shard's of its tests that did not pass, in order, and
+    /// their whole command's where they were held to it and it did not pass. None that is not here.
+    /// </summary>
+    public IReadOnlyList<PhaseLogFile> FailingLogs
+        =>
+        [
+            .. new[] { (Phase: TailPhase, Log: FailingLog) }
+                .Concat((Shards?.Ran ?? [])
+                    .Select(shard => (shard.Phase, shard.LogBroughtBack))
+                    .Append((Shards?.Whole?.Phase, Shards?.Whole?.LogBroughtBack))
+                    .Where(ran => ran.Phase != TailPhase)
+                    .Select(ran => (ran.Phase, Log: HostRunId is not null ? ran.LogBroughtBack : ran.Phase is { } phase ? LogOf(phase) : null)))
+                .Where(failing => failing is { Phase: not null, Log: not null })
+                .Select(failing => new PhaseLogFile(failing.Phase!, failing.Log!)),
+        ];
+
+    /// <summary>The log of <paramref name="phase"/> among the leg's records, as the machine that ran it spells it.</summary>
+    private string? LogOf(string phase) => Logs.FirstOrDefault(log => log.Phase == PhaseLogs.NameFor(phase))?.File;
 
     /// <summary>Each phase the leg ran, with its own time, as <see cref="LegEntry.Phases"/> says.</summary>
     public IReadOnlyList<PhaseRecord> Phases { get; init; } = [];
@@ -123,11 +144,26 @@ public sealed record LedgerLine(
     /// <summary>The units the leg's build failed to build, as <see cref="LegEntry.FailedUnits"/> says.</summary>
     public Build.FailedUnits? FailedUnits { get; init; }
 
+    /// <summary>The shards the leg's tests were split into, as <see cref="LegEntry.Shards"/> says.</summary>
+    public Testing.Shards.LegShards? Shards { get; init; }
+
+    /// <summary>What a work item's changes chose of the leg's tests, as <see cref="LegEntry.Affected"/> says.</summary>
+    public Testing.Affected.AffectedLeg? Affected { get; init; }
+
+    /// <summary>Every test the leg's run reported red, as <see cref="LegEntry.Red"/> says.</summary>
+    public Testing.LegRed? Red { get; init; }
+
+    /// <summary>Of a run again of the leg's red tests, how each came out, as <see cref="LegEntry.Again"/> says.</summary>
+    public IReadOnlyList<Testing.Affected.LegAgainTest>? Again { get; init; }
+
     /// <summary>What the leg's failing phase digested to, as <see cref="LegEntry.Digest"/> says: the typed errors, whole.</summary>
     public ResultDigest? Digest { get; init; }
 
     /// <summary>Each mutation arm the leg was asked about, as <see cref="LegEntry.Arms"/> says.</summary>
     public IReadOnlyList<ArmEntry> Arms { get; init; } = [];
+
+    /// <summary>Each arm the proof of affected tests proved on the leg, as <see cref="LegEntry.Proofs"/> says.</summary>
+    public IReadOnlyList<Mutations.ProofEntry> Proofs { get; init; } = [];
 
     /// <summary>The tree the leg worked in, as <see cref="LegEntry.Tree"/> says.</summary>
     public WorkedTree? Tree { get; init; }
@@ -443,8 +479,13 @@ public sealed class LedgerReport
                     KeptOutputs = entry.KeptOutputs,
                     KeptOnFailure = entry.KeptOnFailure,
                     FailedUnits = entry.FailedUnits,
+                    Shards = entry.Shards,
+                    Affected = entry.Affected,
+                    Red = entry.Red,
+                    Again = entry.Again,
                     Digest = entry.Digest,
                     Arms = entry.Arms,
+                    Proofs = entry.Proofs,
                     Tree = entry.Tree,
                     PendingSweep = entry.PendingSweep,
                     Controls = entry.Controls,
@@ -523,7 +564,7 @@ public sealed class LedgerReport
             line.Leg,
             Verdicts.Display(line.Verdict),
             FormatDuration(line.Duration),
-            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried),
+            Marked(line.Detail, line.Tree, line.TimingNotes, line.Compilers, line.DeveloperEnvironment, line.SetUps, line.Admission, line.TestCountNote, line.FailedUnits, line.Retried, line.Shards, line.Affected),
             leg,
             verdict,
             duration)));
@@ -532,6 +573,9 @@ public sealed class LedgerReport
         rows.AddRange(RenderTimings());
         rows.AddRange(RenderFirstErrors());
         rows.AddRange(RenderFailedUnits());
+        rows.AddRange(RenderRedTests());
+        rows.AddRange(RenderAgain());
+        rows.AddRange(RenderShards());
         rows.AddRange(RenderTails());
         rows.AddRange(RenderKeptOnFailure());
 
@@ -575,6 +619,76 @@ public sealed class LedgerReport
         }
 
         return rows;
+    }
+
+    /// <summary>
+    /// Each test each red leg's run reported red, as a block below the table: how many under the leg - and why which are red
+    /// is not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may - then each
+    /// test by its name, with the unit of the leg's listing that holds it and the shard that ran it where it has them: every
+    /// one, however many, as the leg's line keeps them (<see cref="LegEntry.Red"/>). Below rather than in the table, as the
+    /// units a build failed are.
+    /// </summary>
+    private IReadOnlyList<string> RenderRedTests()
+    {
+        var rows = new List<string>();
+
+        foreach (var line in Lines.Where(line => line.Red is not null))
+        {
+            rows.Add(string.Empty);
+            rows.Add($"{line.Leg}: {line.Red!.Describe()}");
+            rows.AddRange(line.Red.Tests.Select(test => "  " + test.Describe()));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Of each leg whose red tests were run again, how each came out, as a block below the table: how many under the leg,
+    /// then each test by its name, with the unit that held it where one did, and what it came to - every one, however many
+    /// (<see cref="LegEntry.Again"/>).
+    /// </summary>
+    private IReadOnlyList<string> RenderAgain()
+    {
+        var rows = new List<string>();
+
+        foreach (var line in Lines.Where(line => line.Again is not null))
+        {
+            rows.Add(string.Empty);
+            rows.Add($"{line.Leg}: {ReportText.Counted(line.Again!.Count, "red test")} run again");
+            rows.AddRange(line.Again.Select(test => $"  {test.Name}{(test.Unit is { } unit ? $" (unit '{unit}')" : string.Empty)}: {test.Came}"));
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// Each leg's shards, as a block below the table: how many of how many units under the leg, then each shard with its
+    /// verdict, its time, what it was dealt and why it did not pass, with its whole log where it is on this machine, and
+    /// the whole command so where they were held to it. Its leg's own line says what decided the leg.
+    /// </summary>
+    private IReadOnlyList<string> RenderShards()
+    {
+        var rows = new List<string>();
+
+        foreach (var line in Lines)
+        {
+            if (line.Shards is { } shards)
+            {
+                rows.Add(string.Empty);
+                rows.Add($"{line.Leg}: {shards.Describe()}");
+                rows.AddRange(shards.Ran.Select(shard => $"  {shard.Describe()}{Log(line, shard.Phase)}"));
+
+                if (shards.Whole is { } whole)
+                {
+                    rows.Add($"  {whole.Describe()}{Log(line, whole.Phase)}");
+                }
+            }
+        }
+
+        return rows;
+
+        static string Log(LedgerLine line, string? phase)
+            => line.FailingLogs.FirstOrDefault(log => log.Phase == phase) is { } log ? $", the whole in '{log.File}'" : string.Empty;
     }
 
     /// <summary>
@@ -979,6 +1093,73 @@ public sealed class LedgerReport
                 // its first failures got, so a unit it never reached is never read as one that built.
                 FailedUnits = line.FailedUnits?.Document(show),
 
+                // Only where the leg's tests were split: how many shards were asked for, the one run alone where one was, how
+                // many units they were dealt and what from, why they ran one at a time where they did, and each that ran -
+                // what it was dealt, its time and verdict, why it did not pass, every unit it did not report whole, every
+                // test it reported and was not dealt, the phase whose log says why, and that log where it was brought back
+                // from the machine that ran the leg. And where they were held to their whole command, what it came to, how
+                // many tests it reported, and each that it or they reported and the other did not.
+                Shards = line.Shards is { } shards
+                    ? new
+                    {
+                        shards.Asked,
+                        shards.Shard,
+                        shards.Units,
+                        shards.Chosen,
+                        shards.Listing,
+                        shards.OneAtATime,
+                        Ran = shards.Ran.Select(shard => new
+                        {
+                            shard.Index,
+                            shard.Count,
+                            shard.Units,
+                            shard.Tests,
+                            shard.Seconds,
+                            shard.Verdict,
+                            Detail = shard.Detail is null ? null : show(shard.Detail),
+                            shard.Unreported,
+                            shard.Undealt,
+                            shard.Phase,
+                            LogBroughtBack = shard.LogBroughtBack is { } kept ? show(kept) : null,
+                        }),
+                        Whole = shards.Whole is { } whole
+                            ? new
+                            {
+                                whole.Tests,
+                                whole.Seconds,
+                                whole.Verdict,
+                                Detail = whole.Detail is null ? null : show(whole.Detail),
+                                whole.Missed,
+                                whole.Added,
+                                whole.Phase,
+                                LogBroughtBack = whole.LogBroughtBack is { } here ? show(here) : null,
+                            }
+                            : null,
+                    }
+                    : null,
+
+                // Only where the leg was given a work item's ask: what its changes chose of its tests - each unit, why and by
+                // which changes, the doubts, each name its runner lists nothing for - or that it ran whole and why, its texts
+                // shown as every other's are.
+                Affected = line.Affected?.Through(show),
+
+                // Only where the leg's tests failed and that is its verdict: every test its run reported red, by its name,
+                // however many, each with the listed unit that holds it and the shard that ran it, and why which are red is
+                // not known, or not all of it, where it is not, and why its run may have failed beyond them, where it may -
+                // shown as every other text is - and that it was told, which a line without says it was not (LedgerDocumentRed).
+                Red = line.Red is { } red
+                    ? new
+                    {
+                        red.Tests,
+                        Unknown = red.Unknown is { } unknown ? show(unknown) : null,
+                        Beyond = red.Beyond is { } beyond ? new { beyond.Part, Why = show(beyond.Why) } : null,
+                        Told = true,
+                    }
+                    : null,
+
+                // Of a run again of its red tests, how each came out, in the order they were asked.
+                line.Again,
+
                 // Where the leg worked: its path alone for a leg in its tree, and for a copy the tree it is a copy of and the
                 // reading it holds, where that is known - this run's, or what a run on what is staged found there.
                 Tree = line.Tree is { } tree
@@ -995,6 +1176,11 @@ public sealed class LedgerReport
                 // Only for a leg a sweep asked about arms: each arm, whatever it reached, an arm not selected among them, with
                 // what its run measured beside what it declares, and where its records are.
                 Arms = line.Arms.Count > 0 ? line.Arms.Select(arm => ArmDocument(arm, show)) : null,
+
+                // Only for a leg prove-affected-tests proved: each arm, what it came to, the units its change selected of
+                // those listed, the tests it reddened, each it missed with what the graph knows of it and what the change
+                // reached, the time of both runs, and where its records are.
+                Proofs = line.Proofs.Count > 0 ? line.Proofs.Select(proof => ProofDocument(proof, show)) : null,
 
                 // Only for a leg check-mutations --pending swept: how many of its arms held a passed, and how many it swept.
                 line.PendingSweep,
@@ -1013,6 +1199,28 @@ public sealed class LedgerReport
             }),
         },
         JsonOptions);
+
+    /// <summary>
+    /// An arm's proof as data: what it came to and why, the units selected of those listed, the tests it reddened, each it
+    /// missed and what the change reached, the time of both runs and where its records are - each text of the harness's
+    /// own told as <paramref name="show"/> tells it.
+    /// </summary>
+    private static object ProofDocument(Mutations.ProofEntry proof, Func<string, string> show)
+        => new
+        {
+            proof.Arm,
+            proof.Verdict,
+            Detail = show(proof.Detail),
+            proof.Listed,
+            proof.Selected,
+            WholeBecause = proof.WholeBecause is { } why ? show(why) : null,
+            proof.Red,
+            Missed = proof.Missed.Select(miss => new { miss.Test, Known = miss.Known is { } known ? show(known) : null }),
+            Reached = proof.Reached.Select(reach => new { reach.Test, Path = reach.Path.Select(show) }),
+            proof.SelectedSeconds,
+            proof.WholeSeconds,
+            Records = proof.Records is { } records ? show(records) : null,
+        };
 
     /// <summary>
     /// A control's line as data: what it came to and why, the cases it reddened, where its records are, and what ctest
@@ -1230,8 +1438,8 @@ public sealed class LedgerReport
             : entry.Detail;
 
     /// <summary>
-    /// <paramref name="detail"/> with what its build said of the units it failed to build, the compilers
-    /// the leg built with, the developer environment it started in, how its machine admitted it, a test
+    /// <paramref name="detail"/> with what its build said of the units it failed to build, the shards its tests were
+    /// split into, the compilers the leg built with, the developer environment it started in, how its machine admitted it, a test
     /// count that stands apart and the timing mark, for a line that shows one leg.
     /// </summary>
     /// <param name="detail">What the leg said.</param>
@@ -1244,6 +1452,8 @@ public sealed class LedgerReport
     /// <param name="testCountNote">Why its test count stands apart from its siblings', if it does.</param>
     /// <param name="failedUnits">The units its build failed to build, where its build's own tool failed it.</param>
     /// <param name="retried">What each start of its command on its host that failed before anything ran said, if any did.</param>
+    /// <param name="shards">The shards its tests were split into, if they were.</param>
+    /// <param name="affected">What a work item's changes chose of its tests, if it was given their ask.</param>
     /// <remarks>
     /// Composed here, from fields that travel beside the detail rather than inside it, so a ledger a
     /// host reported and this machine reports again names each once.
@@ -1258,7 +1468,9 @@ public sealed class LedgerReport
         AdmissionFact? admission,
         string? testCountNote,
         Build.FailedUnits? failedUnits = null,
-        IReadOnlyList<string>? retried = null)
+        IReadOnlyList<string>? retried = null,
+        Testing.Shards.LegShards? shards = null,
+        Testing.Affected.AffectedLeg? affected = null)
     {
         var parts = new List<string>();
 
@@ -1271,6 +1483,18 @@ public sealed class LedgerReport
         if (failedUnits is not null)
         {
             parts.Add(failedUnits.Describe());
+        }
+
+        // What a work item's changes chose of its tests, where it was given their ask: how many units, or that it ran whole.
+        if (affected is not null)
+        {
+            parts.Add(affected.Describe());
+        }
+
+        // What the leg's tests ran as, where they were split: fewer shards than were asked for among it.
+        if (shards is not null)
+        {
+            parts.Add(shards.Describe());
         }
 
         // Which tree a leg on a copy tested, as its machine was told it: a run's legs here and on hosts can be read for

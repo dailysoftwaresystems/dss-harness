@@ -112,8 +112,9 @@ public static class FlowChecks
     /// <summary>
     /// Every red result of <paramref name="checks"/> not seen green since - a later visit or iteration of the same step
     /// of the same work item that ended green, checking the same (<see cref="FlowCheck.Work"/>): a visit of the recovery
-    /// for another issue checks another - a line each: each red leg of a step that runs legs, each red check of a wait for
-    /// CI, the findings of an anchor check, the problems of a plan, and a failure that says no more.
+    /// for another issue checks another - a line each: each red leg of a step that runs legs, followed by each red test a
+    /// test step's proof judged and what it made of it (<see cref="FlowProofTest.Said"/>), each red check of a wait for CI,
+    /// the findings of an anchor check, the problems of a plan, and a failure that says no more.
     /// </summary>
     /// <param name="checks">The checks the text is of.</param>
     public static string Red(IEnumerable<FlowCheck> checks)
@@ -170,11 +171,17 @@ public static class FlowChecks
         {
             // A red leg whose build its own tool failed says what its line said of the units, which its entry names each of,
             // and whose digest holds an error says it - the first, where the tool met it, so a reader starts there and not
-            // at the tail.
-            return red.Select(entry => $"{Named(check)}: {Text(entry, "leg") ?? Text(entry, "name")} {Text(entry, "verdict") ?? Text(entry, "conclusion") ?? "red"}"
-                + (Text(entry, "phase") is { } phase ? $" at {phase}" : string.Empty)
-                + (Text((entry as JsonObject)?["failedUnits"], "said") is { } units ? $" - {units}" : string.Empty)
-                + (Text((entry as JsonObject)?["digest"]?["first"], "said") is { } first ? $" - {first}" : string.Empty));
+            // at the tail. Where its run may have failed beyond the red tests it named, its line says why, for its step's proof
+            // held it red whatever they were proved. Each red test its step proved follows its leg, a line each, as the proof
+            // says it: whose it is.
+            return red.SelectMany(entry => Enumerable.Repeat(
+                    $"{Named(check)}: {Text(entry, "leg") ?? Text(entry, "name")} {Text(entry, "verdict") ?? Text(entry, "conclusion") ?? "red"}"
+                    + (Text(entry, "phase") is { } phase ? $" at {phase}" : string.Empty)
+                    + (Text((entry as JsonObject)?["failedUnits"], "said") is { } units ? $" - {units}" : string.Empty)
+                    + (Text((entry as JsonObject)?["digest"]?["first"], "said") is { } first ? $" - {first}" : string.Empty)
+                    + (Text(entry, "beyond") is { } beyond ? $" - {beyond}" : string.Empty),
+                    1)
+                .Concat(Each(entry, "tests").Select(test => $"{Named(check)}: {Text(entry, "leg")} - {Text(test, "test")}: {Text(test, "said")}")));
         }
 
         var findings = Each(check.Output, "findings").Count();

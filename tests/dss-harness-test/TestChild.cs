@@ -69,6 +69,8 @@ internal static class TestChild
             "sweep-own-leader" => ChildSessionsTests.SweepFromInside(standardOutput, arguments),
             "delete-own-orchestrator" => ChildSessionsTests.DeleteFromInside(standardOutput, arguments),
             "engine-from-inside" => FlowServiceTests.EngineFromInside(standardOutput, arguments),
+            "record-git-work" => GitMirrorTests.RecordGitWork(standardOutput, arguments),
+            HostPlatformTests.AccountHomeChild => HostPlatformTests.AccountHomeFromInside(standardOutput),
             "spawn-zombie-and-sleep" => SpawnZombieAndSleep(standardOutput, arguments),
             "stream" => Stream(standardOutput, standardError, arguments),
             "flood" => Flood(standardOutput, arguments),
@@ -76,6 +78,7 @@ internal static class TestChild
             "flood-both" => Flood(standardOutput, arguments) + Flood(standardError, arguments),
             "print-file" => PrintFile(standardOutput, arguments),
             "print-bytes" => PrintBytes(arguments),
+            "git-filter" => GitFilter(arguments),
             "spawn-grandchild" => SpawnGrandchild(arguments),
             "last-resort" => LastResort(standardOutput, arguments),
             "any-started" => AnyStarted(standardOutput),
@@ -1309,6 +1312,73 @@ internal static class TestChild
         using var output = Console.OpenStandardOutput();
         output.Write(File.ReadAllBytes(arguments[0]));
         return 0;
+    }
+
+    /// <summary>
+    /// Serves git as a filter that checks every file out by one process does, by git's own protocol for one: each in
+    /// capitals, and none whose name holds <c>arguments[0]</c>, which it says it fails on.
+    /// </summary>
+    private static int GitFilter(string[] arguments)
+    {
+        using var input = Console.OpenStandardInput();
+        using var output = Console.OpenStandardOutput();
+
+        // Each says what it is, then what it can do; from then on git asks for one file at a time, until it closes.
+        _ = Read();
+        Say("git-filter-server\n", "version=2\n");
+        _ = Read();
+        Say("capability=smudge\n");
+
+        while (Read() is { } asked)
+        {
+            var contents = Read();
+
+            if (asked.Contains(arguments[0], StringComparison.Ordinal))
+            {
+                Say("status=error\n");
+                continue;
+            }
+
+            Say("status=success\n");
+            Say(contents!.ToUpperInvariant());
+            Say();
+        }
+
+        return 0;
+
+        // What git says up to the empty packet that ends it; null once it has closed.
+        string? Read()
+        {
+            var said = new StringBuilder();
+            var length = new byte[4];
+
+            while (input.ReadAtLeast(length, length.Length, throwOnEndOfStream: false) == length.Length)
+            {
+                var packet = new byte[Math.Max(0, int.Parse(Encoding.ASCII.GetString(length), NumberStyles.HexNumber, CultureInfo.InvariantCulture) - length.Length)];
+
+                if (packet.Length == 0)
+                {
+                    return said.ToString();
+                }
+
+                input.ReadExactly(packet);
+                said.Append(Encoding.Latin1.GetString(packet));
+            }
+
+            return null;
+        }
+
+        // Each in a packet, and the empty one that ends them.
+        void Say(params string[] packets)
+        {
+            foreach (var packet in packets)
+            {
+                output.Write(Encoding.Latin1.GetBytes(FormattableString.Invariant($"{packet.Length + 4:x4}{packet}")));
+            }
+
+            output.Write("0000"u8);
+            output.Flush();
+        }
     }
 
     /// <summary>How many characters <see cref="Flood"/> writes at a time.</summary>

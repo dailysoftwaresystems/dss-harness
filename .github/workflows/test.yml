@@ -268,6 +268,41 @@ jobs:
             sudo apparmor_parser -r "$profile"
           fi
 
+      - name: Test runners
+        # The end-to-end tests of shards really run every runner whose tests the harness splits, and on this one runner a
+        # test that lacks its own fails (see the variable the Test step sets) rather than being skipped green on them all.
+        # The image carries Node.js, npm and PHP, and a PHPUnit too old to be split; Dart comes with Flutter, which
+        # readies itself the first time it runs, here rather than within a test. What is not Ubuntu's own is held to the
+        # checksum its publisher gives. The tests fetch the packages of the projects they run over.
+        if: matrix.os == 'ubuntu-latest'
+        shell: bash
+        env:
+          PHPUNIT: phpunit-13.4.8.phar
+          PHPUNIT_SHA256: 260c6fb64aa6172a42f3b72e382441b8d80ed19d2e976bb7da0bed92c9deaaf0
+          FLUTTER: flutter_linux_3.47.2-stable.tar.xz
+          FLUTTER_SHA256: 447878859d01ca9bfdb99a85f245af07ed8a15fedcd9d189c4749e8e92d1f185
+        run: |
+          set -eo pipefail
+          sudo apt-get update
+          sudo apt-get install --yes libgtest-dev libcatch2-dev
+
+          runners="$RUNNER_TEMP/test-runners"
+          mkdir -p "$runners/bin"
+
+          curl --fail --silent --show-error --location --output "$runners/bin/phpunit.phar" "https://phar.phpunit.de/$PHPUNIT"
+          echo "$PHPUNIT_SHA256  $runners/bin/phpunit.phar" | sha256sum --check
+          chmod +x "$runners/bin/phpunit.phar"
+
+          curl --fail --silent --show-error --location --output "$runners/$FLUTTER" \
+            "https://storage.googleapis.com/flutter_infra_release/releases/stable/linux/$FLUTTER"
+          echo "$FLUTTER_SHA256  $runners/$FLUTTER" | sha256sum --check
+          tar -xf "$runners/$FLUTTER" -C "$runners"
+          rm "$runners/$FLUTTER"
+          "$runners/flutter/bin/flutter" --version
+
+          echo "$runners/bin" >> "$GITHUB_PATH"
+          echo "$runners/flutter/bin" >> "$GITHUB_PATH"
+
       - name: The deal
         # The run's deal, which every shard of it runs by: an earlier attempt's, where this one runs a
         # failed shard again. Kept outside the checkout, which some tests read.
@@ -296,6 +331,8 @@ jobs:
           # A runner is meant to hold cmake, ninja and a compiler: a test that really builds fails here where one is
           # lacking, and is skipped only on a developer's machine that has none.
           DSSHARNESS_TESTS_REQUIRE_BUILD_TOOLS: "1"
+          # And the one runner the Test runners step installs them on is meant to hold the test runners.
+          DSSHARNESS_TESTS_REQUIRE_TEST_RUNNERS: ${{ matrix.os == 'ubuntu-latest' && '1' || '' }}
           RUNS_ON: ${{ matrix.os }}
           SHARD: ${{ matrix.shard }}
           SHARDS: ${{ matrix.shards }}

@@ -181,6 +181,77 @@ public sealed class UnfollowedFilesTests
         await Task.WhenAll(read, opened).WaitAsync(TimeSpan.FromSeconds(10), TestContext.Current.CancellationToken);
     }
 
+    /// <summary>
+    /// The names on the way below a root are the names as they are spelt, a short name among them: none is looked up, as the
+    /// runtime's way of making a path whole has Windows ask for a short name's long one, following each link on the way to it
+    /// - a junction here, which can lead to another machine - so the link is what is met, and refused as one; so is the
+    /// directory a write holds, the tool's or an agent's. Only Windows keeps short names; elsewhere a name is what it is spelt
+    /// (<see cref="AFileReachedThroughALink_IsNeitherReadWrittenNorRemoved_AndWhatTheLinkLeadsToIsUntouched"/>).
+    /// </summary>
+    [Fact]
+    public void AShortNameBelowTheRoot_IsNeverLookedUp()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows gives what is there a short name.");
+
+        using var root = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var shortName = Path.GetFileName(TestLinks.ShortOf(Directory.CreateDirectory(elsewhere.Combine("a-directory-named-long")).FullName) ?? string.Empty);
+
+        Assert.SkipUnless(shortName.Contains('~', StringComparison.Ordinal), "This volume makes no short names.");
+        TestLinks.Junction(root.Combine("lnk"), elsewhere.Path);
+
+        var path = root.Combine("lnk", shortName, "x");
+
+        Assert.Equal(["lnk", shortName, "x"], HeldDirectory.Names(root.Path, path));
+        Assert.Equal(root.Combine("lnk"), UnfollowedFiles.LinkOnTheWay(new HarnessFactory().FileSystem, root.Path, path, itself: false));
+
+        // As a write holds the directory of the file it names, an agent's or the tool's: by its names as spelt, the link refused.
+        var held = new List<string>();
+        var harness = new HarnessFactory();
+
+        Assert.NotNull(new Core.Agents.Runtime.AgentFiles(harness.GitClient, new Holding(held)).Write(root.Path, Path.Combine(path, "a.txt"), stream => stream.Write("a"u8), _ => null));
+        Assert.Throws<LinkOnTheWayException>(() => UnfollowedFiles.Write(new Holding(held), root.Path, Path.Combine(path, "b.txt"), stream => stream.Write("b"u8)));
+        Assert.Equal([path, path], held);
+        Assert.False(File.Exists(elsewhere.Combine("a-directory-named-long", "x", "a.txt")));
+    }
+
+    /// <summary>
+    /// A file is read with no link followed from the tree where it is in it, and from its own root as the system reads it
+    /// where it is not; one from a root its text cannot place - the object manager's own, on Windows - is refused by its
+    /// path, nothing on it walked.
+    /// </summary>
+    [Fact]
+    public void AFileIsReadFromItsTree_OrItsRoot_AndNoneFromARootItsTextCannotPlace()
+    {
+        using var tree = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var files = new HarnessFactory().FileSystem;
+        var inside = Path.Combine(LinkPaths.Resolve(tree.Path), "a.json");
+        var outside = Path.Combine(LinkPaths.Resolve(elsewhere.Path), "a.json");
+
+        File.WriteAllText(inside, "inside");
+        File.WriteAllText(outside, "outside");
+
+        Assert.Equal("inside", ReadFrom(files, Path.GetDirectoryName(inside)!, inside));
+        Assert.Equal("outside", ReadFrom(files, Path.GetDirectoryName(inside)!, outside));
+
+        if (OperatingSystem.IsWindows())
+        {
+            const string Device = @"\\?\GLOBALROOT\Device\HarddiskVolume3\a.json";
+
+            Assert.Equal(
+                $"'{Device}' is from a root its text cannot place, so it is not read",
+                Assert.Throws<IOException>(() => ReadFrom(files, Path.GetDirectoryName(inside)!, Device)).Message);
+        }
+
+        static string ReadFrom(IFileSystem files, string tree, string path)
+        {
+            using var reader = new StreamReader(UnfollowedFiles.OpenReadFrom(files, tree, path, StringComparison.Ordinal));
+
+            return reader.ReadToEnd();
+        }
+    }
+
     /// <summary>Swaps <paramref name="x"/> between the directory and the link, back and forth, until stopped.</summary>
     internal static void Swap(string x, string real, string link, CancellationToken stop)
     {
@@ -211,6 +282,18 @@ public sealed class UnfollowedFilesTests
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
+        }
+    }
+
+    /// <summary>A file system that says which directory each hold was asked for.</summary>
+    /// <param name="held">Where each is put.</param>
+    private sealed class Holding(List<string> held) : PassThroughFileSystem(new HarnessFactory().FileSystem)
+    {
+        public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
+        {
+            held.Add(directory);
+
+            return base.Hold(anchor, directory, make, asked);
         }
     }
 

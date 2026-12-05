@@ -531,7 +531,7 @@ public sealed class FlowRecordsTests
         Assert.Throws<ArgumentOutOfRangeException>(() => FlowEvent.KindOf((FlowChangeKind)99));
     }
 
-    /// <summary>The records nested in a record are checked with it: a pause asked by nobody the engine knows, a redirect to nowhere, and an engine's handoff that says no why are refused.</summary>
+    /// <summary>The records nested in a record are checked with it: a pause asked by nobody the engine knows, a redirect to nowhere or sending back what is no step, and an engine's handoff that says no why are refused.</summary>
     [Fact]
     public void TheRecordsNestedInARecordAreCheckedWithIt()
     {
@@ -540,6 +540,8 @@ public sealed class FlowRecordsTests
 
         Assert.Equal("its pause: 'someone' is not who asks for a pause", (file with { Pause = new FlowPauseRecord("someone", false, DateTimeOffset.UnixEpoch, []) }).Problem());
         Assert.Equal("its redirects: it names no step to go to", (file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"]), new FlowRedirectRecord("one", " ", [])] }).Problem());
+        Assert.Equal("its redirects: ' ', the step it sends back, is not an instance id", (file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"], SentBack: " ")] }).Problem());
+        Assert.Null((file with { Redirects = [new FlowRedirectRecord("one", "two", ["one"], SentBack: "one")] }).Problem());
         Assert.Equal("its handoff: a handoff the engine wrote says why", (step with { Handoff = new FlowHandoffRecord("engine") }).Problem());
         Assert.Null((step with { Handoff = new FlowHandoffRecord("agent") }).Problem());
     }
@@ -547,7 +549,8 @@ public sealed class FlowRecordsTests
     /// <summary>
     /// What a plan update did to an instance is held to its own rules in the instance's record: it was ended for an
     /// update by that update's id, and only an instance of the work-item group carries an update's piece or visits
-    /// another again - for a piece, by that instance's id.
+    /// another again, for a piece, by that instance's id. Only an item's own record says whose work item it carries on:
+    /// an item's, with a piece or with none, and that of the instance it visits again, where it visits one.
     /// </summary>
     [Fact]
     public void WhatAPlanUpdateDidToAnInstance_IsHeldToItsOwnRules()
@@ -561,7 +564,92 @@ public sealed class FlowRecordsTests
         Assert.Equal("it carries a piece of 'x1', which is not an update's id", (group with { PieceOf = "x1" }).Problem());
         Assert.Equal("it carries a piece of a plan update, and only an instance of the work-item group does", (step with { PieceOf = "u1" }).Problem());
         Assert.Equal("it visits 'nowhere!' again, which is not an instance id", (group with { AgainOf = "nowhere!" }).Problem());
+        Assert.Equal("it visits itself again", (group with { AgainOf = group.Instance }).Problem());
         Assert.Equal("it visits an instance again for no piece of a plan update", (group with { PieceOf = null }).Problem());
+
+        var carries = group with { AgainOf = null, CarriesOn = "rounds.items[1]" };
+
+        Assert.Null(carries.Problem());
+        Assert.Null((carries with { CarriesOn = "rounds.items[0]" }).Problem());
+        Assert.Null((carries with { CarriesOn = "rounds.items[0]", PieceOf = null }).Problem());
+        Assert.Null((group with { CarriesOn = "rounds.items[0]" }).Problem());
+        Assert.Equal("it visits 'rounds.items[0]' again, and says it carries on the work item of 'rounds.items[1]'", (group with { CarriesOn = "rounds.items[1]" }).Problem());
+
+        foreach (var other in new[] { step, carries with { Instance = "rounds.items" }, carries with { Instance = "rounds#1" }, carries with { Instance = "rounds.items[1].part" } })
+        {
+            Assert.Equal(
+                "it says whose work item it carries on, and only an item's own record does",
+                (other with { PieceOf = null, CarriesOn = "rounds.items[0]" }).Problem());
+        }
+
+        foreach (var other in new[] { "nowhere!", "rounds.items", "rounds#1", "rounds.items[0].build" })
+        {
+            Assert.Equal($"it carries on the work item of '{other}', which is no item's instance", (carries with { CarriesOn = other }).Problem());
+        }
+    }
+
+    /// <summary>
+    /// Only a group's own visit says whose place it took: an earlier visit's of the same member of the same scope, or
+    /// itself, where it took none.
+    /// </summary>
+    [Fact]
+    public void WhosePlaceAGroupsVisitTook_IsAnEarlierVisitsOfIt_OrItself()
+    {
+        var visit = new FlowStepRecord("rounds#1.items+3", "rounds.items", true, "Running", 1, 3, [], []);
+
+        foreach (var place in new[] { "rounds#1.items", "rounds#1.items+2", "rounds#1.items+3" })
+        {
+            Assert.Null((visit with { InPlaceOf = place }).Problem());
+        }
+
+        foreach (var other in new[] { visit with { Group = false }, visit with { Instance = "rounds#1.items+3[0]" }, visit with { Instance = "rounds#2" } })
+        {
+            Assert.Equal("it says whose place it took, and only a group's visit does", (other with { InPlaceOf = "rounds#1.items" }).Problem());
+        }
+
+        Assert.Equal("it took the place of 'nowhere!', which is not an instance id", (visit with { InPlaceOf = "nowhere!" }).Problem());
+
+        foreach (var other in new[] { "rounds#1.items+4", "rounds#1.other", "rounds#2.items", "items", "rounds#1.items[0]" })
+        {
+            Assert.Equal($"it took the place of '{other}', which is no earlier visit of it", (visit with { InPlaceOf = other }).Problem());
+        }
+    }
+
+    /// <summary>
+    /// Only a visit that failed says a next visit the schedule draws in its place - a group's retried, and an always step's
+    /// whose failure is left to the always phase alike - and the store writes and reads it back as it is; one of any other
+    /// state is refused, saying so, by the store's write and by its read.
+    /// </summary>
+    [Fact]
+    public void ARetriedVisit_IsOneThatFailed_AGroupsOrAStepsAlike()
+    {
+        using var temp = new TempDirectory();
+        var store = new HarnessFactory().OrchestrationStore;
+        var file = Path.Combine(temp.Path, OrchestratorLayout.StepRecordFileName);
+        var always = new FlowStepRecord("report", "report", false, nameof(FlowInstanceState.Failed), 1, 1, [], [], Retried: true);
+        const string Refused = "it says a next visit the schedule draws in its place, and only a visit that failed does";
+
+        foreach (var failed in new[] { always, always with { Instance = "rounds", Step = "rounds", Group = true } })
+        {
+            Assert.Null(failed.Problem());
+            store.WriteStepRecord(file, failed);
+            var read = store.ReadStepRecord(file)!;
+            Assert.Equal((failed.Instance, failed.Group, failed.State, (bool?)true), (read.Instance, read.Group, read.State, read.Retried));
+        }
+
+        foreach (var state in Enum.GetNames<FlowInstanceState>().Where(state => state != nameof(FlowInstanceState.Failed)))
+        {
+            Assert.Equal(Refused, (always with { State = state }).Problem());
+            Assert.Null((always with { State = state, Retried = null }).Problem());
+            Assert.Contains(Refused, Assert.Throws<InvalidOperationException>(() => store.WriteStepRecord(file, always with { State = state })).Message, StringComparison.Ordinal);
+        }
+
+        // A record on the disk that says it of a visit done is refused as it is read, never taken for one retried.
+        store.WriteStepRecord(file, always);
+        var text = File.ReadAllText(file);
+        Assert.Contains("\"Failed\"", text, StringComparison.Ordinal);
+        File.WriteAllText(file, text.Replace("\"Failed\"", "\"Done\"", StringComparison.Ordinal));
+        Assert.Contains(Refused, Assert.Throws<DssHarness.Core.Results.HarnessException>(() => store.ReadStepRecord(file)).Message, StringComparison.Ordinal);
     }
 
     /// <summary>

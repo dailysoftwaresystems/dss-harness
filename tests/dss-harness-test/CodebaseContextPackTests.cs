@@ -698,6 +698,69 @@ public sealed class CodebaseContextPackTests
     }
 
     /// <summary>
+    /// Under change-first from what a step's work item changed itself, which is told from no one commit: the first line
+    /// says so and names no commit, a declaration with no lines told is only said changed, one added where the item took
+    /// it out of another file is said moved from that file, and one taken out is said to have been in its own, none with
+    /// lines; and an item that changed nothing says so.
+    /// </summary>
+    [Fact]
+    public async Task UnderChangeFirst_OfAWorkItemsOwnChanges_NoLineNamesACommit_OrLinesNothingTold()
+    {
+        const string Order = "src/Orders/Order.cs";
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var (total, order) = (queries.Card(Id(queries, "Shop.Orders.Order.Total")), queries.Card(Id(queries, "Shop.Orders.Order")));
+        var task = new ContextPackRequest("Review it.", All) { From = ContextPackFrom.Changes };
+        var changes = new CodebaseGraphChanges(Base: null, ["src/Gone.cs", order.Path], [
+            new CodeChangedNode(total.Id, total.Kind, total.Qualified, total.Path, total.Start, total.End, CodeChanges.Changed, [], order.Id),
+            new CodeChangedNode(order.Id, order.Kind, order.Qualified, order.Path, order.Start, order.End, CodeChanges.Added, [], null),
+            new CodeChangedNode(order.Id, order.Kind, order.Qualified, "src/Was.cs", 0, 0, CodeChanges.Removed, [], null),
+            new CodeChangedNode("csharp:Gone", CodeNodeKinds.Type, "Gone", "src/Gone.cs", 0, 0, CodeChanges.Removed, [], null),
+        ]);
+
+        var pack = CodebaseContextPack.Make(queries, task with { Changes = changes });
+        var none = CodebaseContextPack.Make(queries, task with { Changes = new CodebaseGraphChanges(Base: null, [], []) });
+        var elsewhere = CodebaseContextPack.Make(queries, task with { Changes = changes with { Files = ["src/Other.cs"], Nodes = [] } });
+
+        var lines = pack.Text.Split('\n');
+        Assert.Equal(Order, order.Path);
+        Assert.Contains(", 2 file(s) its work item changed itself; packed from those changes first - 3 declaration(s) added, changed or taken out, their tests, then their impact - then from the task: ", lines[0], StringComparison.Ordinal);
+        Assert.DoesNotContain("its base", lines[0], StringComparison.Ordinal);
+        Assert.Equal("changed:", lines[1]);
+        Assert.EndsWith(" | moved from src/Was.cs", lines[2], StringComparison.Ordinal);
+        Assert.EndsWith(" | changed", lines[3], StringComparison.Ordinal);
+        Assert.Equal("removed type Gone | was in src/Gone.cs", lines[4]);
+        Assert.Contains(", 0 file(s) its work item changed itself; it changed nothing, so packed from the task: ", none.Text.Split('\n')[0], StringComparison.Ordinal);
+        Assert.Contains(", 1 file(s) its work item changed itself; this view holds no declaration it changed in them, so packed from the task: ", elsewhere.Text.Split('\n')[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// Under change-first from a work item's own changes, a doubt of no one file is listed with the files that could not
+    /// be compared, and while one stands no line says the item changed nothing, or no declaration of it.
+    /// </summary>
+    [Fact]
+    public async Task UnderChangeFirst_ADoubtOfNoOneFile_IsListed_AndNothingIsSaidUnchanged()
+    {
+        using var tree = await ShopAsync();
+        var queries = await QueriesAsync(tree);
+        var total = queries.Card(Id(queries, "Shop.Orders.Order.Total"));
+        var task = new ContextPackRequest("Review it.", All) { From = ContextPackFrom.Changes };
+        var doubted = new CodebaseGraphChanges(Base: null, [], []) { Doubts = ["what 'f1' took of agent 'a1' is not known:\r\n its record is gone"] };
+        var both = doubted with { Files = ["src/Other.cs", total.Path], Uncompared = [new CodeUncomparedFile("src/Other.cs", "its blob could not be read")] };
+        var led = both with { Nodes = [new CodeChangedNode(total.Id, total.Kind, total.Qualified, total.Path, total.Start, total.End, CodeChanges.Changed, [], null)] };
+
+        var alone = CodebaseContextPack.Make(queries, task with { Changes = doubted }).Text.Split('\n');
+        var beside = CodebaseContextPack.Make(queries, task with { Changes = both }).Text.Split('\n');
+        var leads = CodebaseContextPack.Make(queries, task with { Changes = led }).Text.Split('\n');
+
+        Assert.Contains($", 0 file(s) its work item changed itself; 1 doubt(s) of what it changed, each listed under '{CodebaseContextPack.NotCompared}', so packed from the task: ", alone[0], StringComparison.Ordinal);
+        Assert.Equal([CodebaseContextPack.NotCompared, "any file (what 'f1' took of agent 'a1' is not known: its record is gone)"], alone[1..3]);
+        Assert.Contains($", 2 file(s) its work item changed itself; 1 changed file(s) could not be compared and 1 doubt(s) of what it changed, each listed under '{CodebaseContextPack.NotCompared}', so packed from the task: ", beside[0], StringComparison.Ordinal);
+        Assert.Equal(["src/Other.cs (its blob could not be read)", "any file (what 'f1' took of agent 'a1' is not known: its record is gone)"], beside[2..4]);
+        Assert.Contains($"each listed under '{CodebaseContextPack.NotCompared}'; packed from those changes first - 1 declaration(s) added, changed or taken out, ", leads[0], StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// Under change-first, the impact of what changed is walked best first from it: their tests - carried whole, so a
     /// test of a direct caller among them - under a section of their own, then every other node the walk reaches, by its
     /// score: what overrides a changed member, what answers one through dispatch and what derives from a changed type,
@@ -941,6 +1004,72 @@ public sealed class CodebaseContextPackTests
 
         using var two = await TreeAsync(("src/A.cs", "public class A\n{\n    public class Inner\n    {\n        public void Go()\n        {\n        }\n    }\n}\n"), ("src/B.cs", "public class B\n{\n    public class Inner\n    {\n        public void Go()\n        {\n        }\n    }\n}\n"));
         Assert.Equal(["A.Inner.Go", "B.Inner.Go"], Assert.IsType<GraphResolve.Candidates>((await QueriesAsync(two)).Resolve("Inner.Go")).Cards.Select(card => card.Qualified));
+    }
+
+    /// <summary>
+    /// The walk goes through a set of candidates as no hop of its own, a place on each side it is come to by and on by that
+    /// side alone: a member reaches what names the set from itself, and another member from what names them both - as it
+    /// would had each reference an edge to each candidate, as sure as a candidate - never from the set; and the walk itself
+    /// - each place settled and each step followed - and the pack's walk, which asks a card of each node it reaches, are
+    /// linear in what names a set and what the set holds together (each step counted, by <see cref="LinearWork.Holds"/>),
+    /// never the two multiplied. A set's card names it by its members' names.
+    /// </summary>
+    [Fact]
+    public void TheWalk_GoesThroughASetOfCandidatesOnEachSideAlone_AsAnEdgeToEachWouldLead_NeverTheirProduct()
+    {
+        const string A = "python:shop.a.A.save";
+        const string B = "python:shop.b.B.save";
+        const string Go = "python:shop.use.go";
+        const string Keep = "python:shop.use.keep";
+
+        var tree = AffectedTree.Of(
+            ("shop/a.py", "class A:\n    def save(self):\n        return 1\n"),
+            ("shop/b.py", "class B:\n    def save(self):\n        return 2\n"),
+            ("shop/use.py", "def go(thing):\n    return thing.save()\n\n\ndef keep(thing):\n    return thing.save()\n"));
+        var queries = tree.Queries;
+        var set = queries.Card(CodeCandidateSet.IdOf(CodeEdgeKinds.Calls, [A, B]));
+        Assert.True(queries.IsCandidates(set.Id));
+        Assert.Equal((CodeNodeKinds.Candidates, "save", "save", string.Empty), (set.Kind, set.Name, set.Qualified, set.Path));
+
+        var reached = CodebaseContextPack.BestFirst(queries, [new GraphWalked(A, 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
+
+        Assert.Equal<(string, string?, int, GraphSide?, string?)>(
+            [(A, null, 0, null, null), (Go, A, 1, GraphSide.In, CodeConfidences.Candidates), (Keep, A, 1, GraphSide.In, CodeConfidences.Candidates), (B, Go, 2, GraphSide.Out, CodeConfidences.Candidates)],
+            [.. reached.Where(one => !queries.IsCandidates(one.Id)).Select(one => (one.Id, one.From, one.Hop, one.By?.Side, one.By?.Confidence))]);
+        Assert.Equal([GraphSide.In, GraphSide.Out], reached.Where(one => queries.IsCandidates(one.Id)).Select(one => one.By!.Side));
+        Assert.DoesNotContain(reached, one => one.From is { } from && queries.IsCandidates(from));
+
+        static CodebaseGraphQueries Made(int many)
+            => AffectedTree.Of(
+                ("shop/calls.py", string.Concat(Enumerable.Range(0, many).Select(at => $"class C{at}:\n    def save(self):\n        return {at}\n\n\n"))),
+                ("shop/use.py", string.Concat(Enumerable.Range(0, many).Select(at => $"def go{at}(thing):\n    return thing.save()\n\n\n")))).Queries;
+
+        static List<GraphWalked> Walked(CodebaseGraphQueries queries) => [.. CodebaseContextPack.Walk([new GraphWalked("python:shop.calls.C0.save", 1, 0, 0)], id => queries.StepsWalked(id, CodebaseContextPack.Walked), impact: false, _ => true, queries.IsCandidates)];
+
+        const int Many = 20;
+        var walked = Walked(Made(Many));
+
+        Assert.Equal((Many, Many), (walked.Count(one => one.Id.StartsWith("python:shop.calls.C", StringComparison.Ordinal)), walked.Count(one => one.Id.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+        LinearWork.Holds(
+            size =>
+            {
+                var made = Made(size);
+                return () => Walked(made);
+            },
+            Many,
+            "as many methods of one name as calls of it");
+        LinearWork.Holds(
+            size =>
+            {
+                var made = Made(size);
+                return () =>
+                {
+                    var reached = CodebaseContextPack.BestFirst(made, [new GraphWalked("python:shop.calls.C0.save", 1, 0, 0)], CodebaseContextPack.Walked, impact: false, _ => true).ToList();
+                    Assert.Equal((size, size), (reached.Count(one => one.Id.StartsWith("python:shop.calls.C", StringComparison.Ordinal)), reached.Count(one => one.Id.StartsWith("python:shop.use.go", StringComparison.Ordinal))));
+                };
+            },
+            Many,
+            "the pack's walk of as many methods of one name as calls of it, a card of each");
     }
 
     [Fact]

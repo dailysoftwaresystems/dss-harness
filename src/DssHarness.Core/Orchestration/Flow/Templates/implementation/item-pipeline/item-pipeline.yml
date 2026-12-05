@@ -1,56 +1,74 @@
 # The item pipeline: one work item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - written once and used by the implementation workflow wherever an item is built,
-# by its rounds and by its recovery alike ('use: ./item-pipeline/item-pipeline.yml').
+# by its rounds and by its recovery alike ('use: ./item-pipeline/item-pipeline.yml'), and by
+# shard-tests/shard-tests.yml, which builds a way to split tests before anything is planned.
 #
 # Every fact its steps read beyond their own they are handed as inputs, filled by each use: the
-# item itself and the run's orientation - and, where a round uses the pipeline, the plan's summary
-# its builder reads, or, where the recovery uses it, the diagnosis its remedy puts right and no
+# item itself, the run's orientation and what its baseline found, where it ran - and, where a round uses the pipeline, the plan's summary
+# its builder reads, or what a way to split tests does, or, where the recovery uses it, the diagnosis its remedy puts right and no
 # plan, for a failure the recovery takes may come before any plan is made. The item is tested on
-# the tests its change affects alone: the units its plan names (tests) and those its builder adds
-# in its answer, kept under the key its use gives it (testsKey) in the run's record of affected
-# tests before they run, which the round's gate reads - and on none where it names none (noTests),
-# its verify skipped, saying why, and its review asked to judge that. The prompt its builder is
+# the tests its change affects, as its use's affectedFrom says: changes, what its own changes
+# affect, found by the engine from the run's codebase graph, with every test a review names for
+# it, kept under the item in the run's record of affected tests, merged and never smaller; named,
+# the units its plan names (tests) and those its builder adds in its answer, with every test a review
+# names for it, kept under the key its use gives it (testsKey) before they run, joined to what that
+# key kept - a redo's and an undo's too; both, the two together. The round's gate reads
+# that record. Where nothing is to run - its changes reach no test and leave none in doubt, or it
+# names none (noTests) - its verify is skipped, saying why, and its review is asked to judge each
+# change that reaches no test. The prompt its builder is
 # asked with and the name a machine step's failure goes to are handed the same way:
-# implementPrompt and failTo, for a round builds an item with prompts/implement.md and gives its
-# failures to the run's recovery, and the recovery builds one with prompts/remedy.md and asks with
+# implementPrompt and failTo, for a round and a way to split tests build an item with
+# prompts/implement.md and give its failures to the run's recovery, and the recovery builds one with prompts/remedy.md and asks with
 # its own failures, each where it fails, as it cannot call itself. redo and undo - the
 # alternatives a plan update runs in the builder's place - are held off by the alternatives input
-# where the recovery uses the pipeline, which no update reaches.
+# everywhere but in a round, for no update reaches the other uses.
 name: item-pipeline
-description: One work item built in an agent of its own, tested, reviewed, folded and checkpointed - the pipeline the implementation workflow's rounds and recovery both use.
+description: One work item built in an agent of its own, tested, reviewed, folded and checkpointed - the pipeline every workflow that builds an item uses.
 inputs:
   - name: item
     kind: value
     required: true
-    description: The work item this use builds - its title, instructions, ownedPaths and its tests or noTests, as the round's check or the recovery's diagnosis holds it.
+    description: The work item this use builds - its title, instructions, ownedPaths and its tests or noTests, as the plan check before it holds it.
   - name: implementPrompt
     kind: file
     required: true
-    description: The prompt file the item's builder is asked with - prompts/implement.md where a round builds the item, prompts/remedy.md where the recovery does.
+    description: The prompt file the item's builder is asked with - prompts/remedy.md where the recovery builds the item, prompts/implement.md everywhere else.
   - name: alternatives
     kind: value
     required: true
-    description: '''true'' where redo and undo are held ready as the alternatives a plan update runs in the builder''s place; ''false'' where they are held off, as the recovery''s use does, which no update reaches.'
+    description: '''true'' where redo and undo are held ready as the alternatives a plan update runs in the builder''s place, as a round''s use has them; ''false'' where they are held off, for no update reaches that use.'
   - name: failTo
     kind: step
     required: true
-    description: What a failure of the pipeline's machine steps does, by its name in the caller - recover in a round, which the run's recovery takes; pause in the recovery, which cannot call itself.
+    description: What a failure of the pipeline's machine steps does, by its name in the caller - pause in the recovery, which cannot call itself; recover everywhere else, which the run's recovery takes.
   - name: orient
     kind: value
     required: true
     description: The run's orientation - hasLegs, anchors, startCommit, hasRemote, tests - which the pipeline's verify, its checks and its pushes read.
+  - name: baselinePassed
+    kind: value
+    required: true
+    description: Whether the baseline passed - the plan's tests that were there already, run before any item was built - which the builder's repair reads; null where the baseline did not run, as before anything is planned.
+  - name: baselineRed
+    kind: value
+    required: true
+    description: The baseline's red legs, which the builder's repair reads beside its own to say where to look for an older cause; null where the baseline did not run.
   - name: planSummary
     kind: value
-    description: The plan's summary of what it set out to do, which the builder reads where a round uses the pipeline, and redo and undo with it; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.
+    description: What the item is part of, which its builder reads, and redo and undo with it - in a round the plan's summary of what it set out to do, and for a way to split tests its own; absent where the recovery uses the pipeline, whose remedy reads the diagnosis instead, for a failure the recovery puts right may come before anything is planned.
   - name: testsKey
     required: true
-    description: The key the item's units are kept under in the run's record of affected tests, which the round's gate reads - the item's name where a round builds it, so a redo of the item replaces its entry and an undo removes it; one of the remedy's own where the recovery builds it, so no remedy's units stand over another's or a planned item's.
+    description: What the item's entry in the run's record of affected tests is called - the item's name where a round builds it, one of its own everywhere else. Under affectedFrom named it is the key the item's units are kept under, so a redo of the item replaces its entry, an undo removes it and no units stand over another item's; otherwise the entry is kept under the item itself, merged and never smaller, and this names it for a reader.
+  - name: affectedFrom
+    kind: value
+    required: true
+    description: 'Where the item''s tests come from, its verify steps'' filterFrom - changes, named or both: changes runs what its own changes affect, named the units its plan and its builder name, alone, and both the two together.'
   - name: diagnose
     kind: value
-    description: The recovery's diagnosis, whose cause and summary the remedy prompt reads; absent where a round uses the pipeline.
+    description: The recovery's diagnosis, whose cause and summary the remedy prompt reads; absent in every other use.
   - name: failed
     kind: value
-    description: The step whose failure the recovery puts right - the recovery's source, handed in as every fact of the caller is - which the remedy prompt names; absent where a round uses the pipeline.
+    description: The step whose failure the recovery puts right - the recovery's source, handed in as every fact of the caller is - which the remedy prompt names; absent in every other use.
 # What the pipeline gives the step that uses it, read when the use ends. An item a person answered
 # skip has no fold and no review: what its fold gives reads nothing for it, and the use ends done
 # without it, as an output that reads nothing is no failure of the use; what its review loop left
@@ -143,6 +161,7 @@ steps:
   - name: verify
     type: test
     in: item-agent
+    filterFrom: '{input.affectedFrom}'
     filter: 'union(input.item.tests, implement.latest.tests)'
     affected: '{input.testsKey}'
     noTests: '{input.item.noTests}'
@@ -317,8 +336,11 @@ steps:
     onFailure: '{input.failTo}'
   # An arm that is not as it should be - violated (1), survived (2) or unattributed (8) - goes back to the builder with
   # the sweep's own words for it, and its change goes the way a rework's does - tested, checked against the classes,
-  # folded and committed - before the sweep runs again on the bytes the fix landed as. Every other failure of the sweep
-  # is the machine's, not the arm's, and goes where the pipeline's machine failures go.
+  # folded and committed, each check with the repair a rework's has: red tests to rearm-mend, the record's problems and a
+  # missing home audit to rearm-close-class and rearm-home-audit, a fold that conflicts with what the main tree moved, or
+  # writes outside the item's paths, to rearm-reconcile, the anchors' balance and citations of what it folded to
+  # rearm-cite, each going back through rearm-verify - before the sweep runs again on the bytes the fix landed as. Every
+  # other failure of the sweep is the machine's, not the arm's, and goes where the pipeline's machine failures go.
   - name: rearm
     on:
       step: item-arms
@@ -341,12 +363,29 @@ steps:
       - name: rearm-verify
         type: test
         in: item-agent
+        filterFrom: '{input.affectedFrom}'
         filter: 'union(input.item.tests, implement.latest.tests)'
         affected: '{input.testsKey}'
         noTests: '{input.item.noTests}'
         dependsOn: [rearm-work]
         when: 'input.orient.hasLegs'
         onFailure: '{input.failTo}'
+      - name: rearm-mend
+        type: reason
+        resume: implement
+        on:
+          step: rearm-verify
+          outcome: failure
+          codes: [20]
+        then: rearm-verify
+        maxVisits: 3
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/mend.md
+        outputs: schemas/implement.schema.json
       - name: rearm-closure
         type: class-closure
         in: item-agent
@@ -354,8 +393,40 @@ steps:
         record: 'implement.latest.closure'
         arms: 'implement.latest.arms'
         base: '{input.orient.startCommit}'
-        dependsOn: [rearm-work, rearm-verify]
+        dependsOn: [rearm-work, rearm-verify, rearm-mend]
         onFailure: '{input.failTo}'
+      - name: rearm-close-class
+        type: reason
+        resume: implement
+        on:
+          step: rearm-closure
+          outcome: failure
+          codes: [1]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/closure-record.md
+        outputs: schemas/implement.schema.json
+      - name: rearm-home-audit
+        type: reason
+        resume: implement
+        on:
+          step: rearm-closure
+          outcome: failure
+          codes: [2]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/home-audit.md
+        outputs: schemas/implement.schema.json
       - name: rearm-fold
         type: fold
         of: item-agent
@@ -367,11 +438,69 @@ steps:
           foldTwoChanges: merge
           foldConflicts: fail
           foldOutside: fail
-        dependsOn: [rearm-verify, rearm-closure]
+        dependsOn: [rearm-verify, rearm-mend, rearm-closure]
         onFailure: '{input.failTo}'
+      - name: rearm-reconcile
+        on:
+          step: rearm-fold
+          outcome: failure
+          codes: [13]
+        when: "rearm-fold.question == 'foldOutside' || rearm-fold.question == 'foldConflicts'"
+        then: rearm-verify
+        maxVisits: 2
+        onFailure: '{input.failTo}'
+        steps:
+          - name: rearm-catch-up
+            type: refresh
+            of: item-agent
+            all: true
+            answers:
+              foldTwoChanges: merge
+              foldConflicts: fail
+            onFailure: continue
+          - name: rearm-settle
+            type: reason
+            resume: implement
+            dependsOn: [rearm-catch-up]
+            retries: 3
+            backoffSeconds: 30
+            onFailure: pause
+            onPreExisting: triage-pre-existing-issue
+            graphFrom: changes
+            prompt: prompts/reconcile.md
+            outputs: schemas/implement.schema.json
+      - name: rearm-check
+        dependsOn: [rearm-fold]
+        when: 'input.orient.anchors'
+        gather: [findings]
+        onFailure: '{input.failTo}'
+        steps:
+          - name: balance
+            type: anchor-balance
+            base: '{input.orient.startCommit}'
+            rows: 'rearm-fold.rows'
+          - name: citations
+            type: anchor-citations
+            paths: 'rearm-fold.written'
+      - name: rearm-cite
+        type: reason
+        resume: implement
+        on:
+          step: rearm-check
+          outcome: failure
+          codes: [1]
+        then: rearm-verify
+        maxVisits: 2
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/anchors.md
+        outputs: schemas/implement.schema.json
       - name: rearm-checkpoint
         type: commit
-        dependsOn: [rearm-fold]
+        dependsOn: [rearm-check]
         onFailure: '{input.failTo}'
         message: |-
           {input.item.title}: arms repaired
@@ -560,6 +689,7 @@ steps:
           - name: reverify
             type: test
             in: item-agent
+            filterFrom: '{input.affectedFrom}'
             filter: 'union(input.item.tests, implement.latest.tests)'
             affected: '{input.testsKey}'
             noTests: '{input.item.noTests}'
@@ -714,6 +844,10 @@ steps:
             dependsOn: [recheckpoint]
             when: 'input.orient.hasRemote'
             onFailure: '{input.failTo}'
+  # The release folds whatever the item's agent holds that no fold took - nothing, where every write went through fold,
+  # refold or rearm-fold as each should - so it is a fold of the item like them: a conflict with what the main tree moved,
+  # or a path outside the item's own, goes to its builder by release-reconcile, and the settled work goes back through
+  # the whole item - its verify, its checks, its fold, its review and its arms - before the release runs again.
   - name: release
     type: delete-agent
     of: item-agent
@@ -723,11 +857,42 @@ steps:
     answers:
       foldNewRows: allow
       foldTwoChanges: merge
+      foldConflicts: fail
+      foldOutside: fail
     # The item is not released until its own arms are as they should be: the sweep runs beside the review, and a rearm
     # it raised is not done until the fix is folded and the sweep has passed on the bytes it landed as.
     dependsOn: [fix, item-arms]
     when: "(item-blocked.answer ?? 'continue') != 'skip'"
     onFailure: '{input.failTo}'
+  - name: release-reconcile
+    on:
+      step: release
+      outcome: failure
+      codes: [13]
+    when: "release.question == 'foldOutside' || release.question == 'foldConflicts'"
+    then: item-blocked
+    maxVisits: 2
+    onFailure: '{input.failTo}'
+    steps:
+      - name: release-catch-up
+        type: refresh
+        of: item-agent
+        all: true
+        answers:
+          foldTwoChanges: merge
+          foldConflicts: fail
+        onFailure: continue
+      - name: release-settle
+        type: reason
+        resume: implement
+        dependsOn: [release-catch-up]
+        retries: 3
+        backoffSeconds: 30
+        onFailure: pause
+        onPreExisting: triage-pre-existing-issue
+        graphFrom: changes
+        prompt: prompts/reconcile.md
+        outputs: schemas/implement.schema.json
   - name: drop
     type: delete-agent
     of: item-agent

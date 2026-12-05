@@ -20,6 +20,13 @@ public sealed record RunnerRunRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Asks the leg's machine to take a unit of the leg's work (<see cref="Runs.LegWork.AdmitUnit"/>): each step whose program
+    /// builds or runs tests holds one of its process slots for its run (<see cref="HeavyCommands.SlotOf"/>). Asks nothing
+    /// where none is given.
+    /// </summary>
+    public Func<Runs.UnitAdmission, CancellationToken, Task<Admission?>> AdmitUnit { get; init; } = (_, _) => Task.FromResult<Admission?>(null);
+
+    /// <summary>
     /// What the host the leg runs on gives it, beneath the runner's values, its secrets, its own
     /// environment and each step's: what the host declares under <c>env</c>, with the developer
     /// environment the leg's toolchain names set up over it.
@@ -39,9 +46,13 @@ public sealed record RunnerRunRequest
     /// </summary>
     public IReadOnlyDictionary<string, string> Inputs { get; init; } = new Dictionary<string, string>(StringComparer.Ordinal);
 
+    /// <summary>Who gave <see cref="Inputs"/>: a person, or an agent's call, whose values are held to more (<see cref="ActionInputs"/>).</summary>
+    public InputsGivenBy InputsGivenBy { get; init; }
+
     /// <summary>
-    /// Whether the command line named this runner, and so reaches it with <c>run --input</c>: false for
-    /// a runner a run check starts, whose refusals then never offer a value that way.
+    /// Whether the run named this runner - the command line, or an agent's <c>run_runner</c> call - and so
+    /// reaches it with the values its giver gives (<see cref="InputsGivenBy"/>): false for a runner a run
+    /// check starts, whose refusals then never offer a value that way.
     /// </summary>
     public bool NamedOnCommandLine { get; init; }
 
@@ -548,6 +559,7 @@ public sealed class RunnerRunService(
     /// <param name="time">Whether <c>--time</c> was given.</param>
     /// <param name="inputs">What <c>--input</c> gave, each handed over as it was read.</param>
     /// <param name="manualSteps">What <c>--manual-step</c> named, each handed over by name.</param>
+    /// <param name="givenBy">Who gave <paramref name="inputs"/>: an agent's call's are handed over saying so (<see cref="CommandLineInputs.AgentOption"/>).</param>
     /// <remarks>
     /// <c>--legs</c> and <c>--json</c> are the dispatch's own; the lock and the staging are this
     /// machine's decisions about its own state. The inputs are not: a leg on another machine running
@@ -559,7 +571,8 @@ public sealed class RunnerRunService(
         string runnerName,
         bool time,
         IReadOnlyDictionary<string, string> inputs,
-        IReadOnlyList<string>? manualSteps)
+        IReadOnlyList<string>? manualSteps,
+        InputsGivenBy givenBy = InputsGivenBy.Person)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(runnerName);
 
@@ -568,6 +581,9 @@ public sealed class RunnerRunService(
             runnerName,
             .. time ? ["--time"] : Array.Empty<string>(),
             .. CommandLineInputs.Arguments(inputs),
+
+            // Who gave them goes with them: the machine the leg runs on holds an agent's values to more, by its own.
+            .. givenBy == InputsGivenBy.Agent ? [CommandLineInputs.AgentOption] : Array.Empty<string>(),
             .. (manualSteps ?? []).SelectMany(step => new[] { StepSelection.Option, step }),
         ];
     }
@@ -740,7 +756,7 @@ public sealed class RunnerRunService(
 
         if (runner.Action is not { Length: > 0 } action)
         {
-            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs);
+            CommandLineInputs.RequireDeclared(request.RunnerName, file: null, request.Inputs, request.InputsGivenBy);
 
             // Refused as 'run' refuses it before anything starts, and here as well, so no leg runs the
             // runner's phases while the command line said to run a step of an action it does not have.
@@ -767,7 +783,7 @@ public sealed class RunnerRunService(
 
         // 'run' refuses these before anything starts; refused here as well, so a value given for
         // an input no step this run runs reads cannot reach a leg as though it had been used.
-        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs);
+        CommandLineInputs.RequireRead(request.RunnerName, chosen, request.Inputs, request.InputsGivenBy);
 
         // The steps this leg's operating system runs, taken before anything else reads the file:
         // the policy vets, the names are demanded and the phases are made from what will run, so
@@ -789,9 +805,9 @@ public sealed class RunnerRunService(
         // for a leg it runs, and again before the leg waits for its slot; for a leg a WSL distribution runs, by the
         // distribution's, asked of it before the leg waits; and on an ssh host by the host's, before the host admits it -
         // and refused here as well, as the last line of defence, by the values of the machine this leg runs on.
-        var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied);
+        var resolved = ActionInputs.Resolve(file, request.Inputs, values.Supplied, request.InputsGivenBy, values.SecretNames);
 
-        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact);
+        ActionInputs.Require(file.Path, request.Layout.RunnerEnvDirectory, resolved.Missing, resolved.Refused, values.Redact, request.InputsGivenBy);
 
         // What each step's lines can have filled in, and so what every check below judges them
         // by: the one set the expansion fills them from.
@@ -800,7 +816,7 @@ public sealed class RunnerRunService(
         var scratch = ScratchFor(request, file.DirectoryName);
 
         // Before the tool policy and before RefuseUnknownNames, for the reasons it gives.
-        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine);
+        ActionInputs.RefuseUnvalued(file, step => SuppliedTo(step).Keys, values, request.Layout.RunnerEnvDirectory, request.NamedOnCommandLine, request.InputsGivenBy);
 
         // Before anything starts, and over the whole file rather than step by step: a file whose
         // last step names an undeclared program is refused with its first step not yet run. Each
@@ -843,7 +859,37 @@ public sealed class RunnerRunService(
         }
 
         Refuse(request, steps, values, ScratchFor(request, steps.ActionDirectory));
+        RefuseMixed(request, steps, values, ScratchFor(request, steps.ActionDirectory));
     }
+
+    /// <summary>
+    /// Refuses a step that runs this tool's own command beside a program that builds or runs tests, over every step, before
+    /// the first one starts: this tool takes its own slots and is never run in one, and the other holds one of its machine's
+    /// process slots for its run (<see cref="HeavyCommands"/>), so the two are run as steps of their own.
+    /// </summary>
+    /// <exception cref="HarnessException">A step runs both.</exception>
+    private void RefuseMixed(RunnerRunRequest request, RunnerSteps steps, ActionValues values, ActionScratch? scratch)
+    {
+        foreach (var phase in steps.Phases)
+        {
+            var (program, arguments, working) = Starting(
+                request,
+                phase,
+                PathsFor(request, scratch, phase.StepName),
+                ActionInputs.Supplied(values, steps.InputsFor(phase.StepName)));
+
+            if (HeavyCommands.Read([program, .. arguments], Place(request, working, EnvironmentFor(request, phase, values))).Mixed is { } mixed)
+            {
+                throw new HarnessException(
+                    HarnessExit.Refused,
+                    $"Step '{values.Redact(phase.Name)}' of runner '{request.RunnerName}' {values.Redact(mixed)}: run each as a step of its own.");
+            }
+        }
+    }
+
+    /// <summary>Where a step starts, read as <see cref="HeavyCommands"/> reads a command: in <paramref name="working"/>, in the leg's tree, with <paramref name="environment"/>.</summary>
+    private CommandPlace Place(RunnerRunRequest request, string working, IReadOnlyDictionary<string, string?> environment)
+        => new(working, request.TreeRoot, _platform.PlatformKey, _fileSystem, name => environment.GetValueOrDefault(name), () => environment);
 
     /// <summary>What <see cref="VetStepsAsync"/> found of a runner's steps on one leg.</summary>
     /// <param name="Declared">The action file as read, every step in it; <see langword="null"/> for a runner of phases.</param>
@@ -1049,6 +1095,7 @@ public sealed class RunnerRunService(
         }
 
         var (program, arguments, working) = Starting(request, phase, paths, ActionInputs.Supplied(values, inputs));
+        var environment = EnvironmentFor(request, phase, values);
 
         var result = await _phaseRunner
             .RunAsync(
@@ -1060,9 +1107,13 @@ public sealed class RunnerRunService(
                     Arguments = arguments,
                     LogFile = new LegRecords(request.RunDirectory, request.Leg).PhaseLog(PhaseLogs.NameFor(phase.Name)),
                     WorkingDirectory = working,
-                    Environment = EnvironmentFor(request, phase, values),
+                    Environment = environment,
                     ProgramDirectories = request.ProgramDirectories,
                     SuccessPattern = phase.SuccessPattern,
+
+                    // A step whose program builds or runs tests holds one of its machine's process slots for its run, as a
+                    // phase of the leg's build does.
+                    ProcessSlot = HeavyCommands.SlotOf([program, .. arguments], Place(request, working, environment), phase.Name, request.AdmitUnit),
 
                     // The step's own bound, else the runner's, else the repository's. A stall bound
                     // rather than a budget: output cadence stays stable even when duration does not.

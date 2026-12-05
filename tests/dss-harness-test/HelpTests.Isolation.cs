@@ -29,259 +29,62 @@ public sealed partial class HelpTests
 {
     /// <summary>
     /// The agent-clients topic says the agents' policy whole: one policy on every client, default allow except the
-    /// root actions and the restrictions, each root action named, the slot and the Claude Code directories refused,
-    /// the command read whole (with what it cannot read said), policy-not-sandbox, and the fail-closed rule.
+    /// places no agent reaches and the restrictions, a Run(...) rule of an earlier release refused or dropped, the slots
+    /// and the Claude Code directories refused, a path read as Windows reaches it, policy-not-sandbox - what a call
+    /// names, never what a program reads by itself - and the fail-closed rule.
     /// </summary>
     [Fact]
     public async Task AgentClientsTopic_SaysTheAgentsPolicy()
     {
         var prose = Prose.Words(HelpText.Of("agent-clients").StandardOutput);
 
-        Assert.Contains("What an agent may do is one policy, the same on every client: everything is allowed except", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "A restriction is one string, Run(git push *), Write(.github/**), Read(secrets/**) or Web(pastebin.com): Run a "
-                + "command prefix, its trailing * any arguments and the bare command too; Write and Read path patterns as "
-                + "gitignore reads them",
+            "What an agent may do is one policy, the same on every client: everything is allowed except the places no agent reaches and the "
+                + "restrictions - which only ever refuse, from every source at once, and never remove one another's.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.DoesNotContain("root action", prose, StringComparison.Ordinal);
+        Assert.Contains(
+            "A restriction is one string, Write(.github/**), Read(secrets/**) or Web(pastebin.com): Write and Read path "
+                + "patterns as gitignore reads them, matched against the path as it stands under each of the agent's roots; Web "
+                + "one domain, the domain and every name under it, or Web(*) the web whole. A Run(...) rule an earlier release "
+                + "read is refused wherever it is written, saying to delete it: no agent runs a command, and the leg tools run "
+                + "only what config.json declares. One that release kept - in a run's frozen definition, or in the remote "
+                + "workflow a run began with or its agents' files, which nobody edits - is dropped instead, never refused, and "
+                + "the session that goes on with the run says each it dropped.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("Declared under agentPolicy.restrictions in config.json", prose, StringComparison.Ordinal);
         Assert.Contains("agentPolicy.webDomains is the allow list beside them", prose, StringComparison.Ordinal);
-        Assert.Contains("curl, wget, Invoke-WebRequest, Invoke-RestMethod, iwr, irm, http, https, gh api - is", prose, StringComparison.Ordinal);
-        Assert.Contains("the root actions (sudo, su, doas, pkexec, run0, gsudo, sudoedit, runas,", prose, StringComparison.Ordinal);
-        Assert.Contains("psexec, PowerShell's -Verb RunAs, wsl -u root, systemd-run, schtasks with /ru, wherever", prose, StringComparison.Ordinal);
-        Assert.Contains("writes outside an agent's writable roots, every read and write of a", prose, StringComparison.Ordinal);
         Assert.Contains(
-            "any command naming one - by ~ or $HOME, as a redirect's file, an option's value after an = or a PowerShell parameter's :, a value glued to "
-                + "a short option (ssh -i./key), the file an @ or a < makes curl, httpie or gh read (-d @x, -F f=@x;type=y), a word of a script, a "
-                + "variable the command string sets read with each value it gives it (p=../..; cat $p/x), a pattern's segment that may match .. (.?, "
-                + ".[.], .*) read as .. too - and any word that names a directory holding one whole (.harness-config, .., ~, /, or a pattern that may "
-                + "match one) to a program that may read what it holds, for a program handed a directory may walk it: but the words of a program that "
-                + "only names, tests or lists the paths it is given (echo, printf, test, ls, du, df, stat, realpath, mkdir, which, a find that runs, "
-                + "deletes and writes nothing, and their kind), a word that moves a command (a cd's, git -C's, tar -C's, make -C's), which reads nothing "
-                + "where it goes, a word that names where a program writes, which the write rules decide, and the agent's working directory and those "
-                + "above it, which reach the slots only through it - every command over the tree names it (.) and every program given no path works "
-                + "over it. A recursive removal or a move of a directory that holds a tree's .git, the tool's state, a slot, a Claude Code directory or a place the user keeps credentials in "
-                + "(rm -rf ., Remove-Item -Recurse, mv, rsync --delete, git clean -dx), the working directory among them, is refused, and so is a find "
-                + "or fd walk that may remove or move one or what one holds - its -delete, a remover its -exec, -execdir or -ok runs, fd's -x and -X - "
-                + "read as the walk reaches it: its depth, prunes, excludes and name, path, regex, kind and emptiness filters read, what a guarded "
-                + "directory holds read as it stands, so find . -name '*.pyc' -delete runs. "
-                + "This tool's own verbs and run-side-task, run by any program the policy reads or from a response file, or by a verb the shell expands "
-                + "(run-side-$T, dssharness $V) - its verb the first word after its name, for it takes no option before one - are refused, and so is a "
-                + "command that sets or takes away DSSHARNESS_UNDER_AGENT, the mark of every program an agent starts - its assignment, empty or not, "
-                + "unset, env -u, export -n and declare and their kind, a name reference to it, cmd's set, csh's setenv, setx, the name read, mapfile, "
-                + "printf -v, getopts, wait -p, vared, a for or a select sets, one an arithmetic assigns (let, ((...))), a PowerShell item cmdlet's env: "
-                + "item, its Environment:: path among them, or a start with no environment (env -i, env -, exec -c) - and one that may: any of those "
-                + "places given a name the shell expands (unset ${v}AGENT, env -u \"$v\", unset $(env | grep ...), zsh's unset -m pattern), a "
-                + "PowerShell item cmdlet given a path it computes, a wildcard that may match it (Env:DSSHARNESS_*, a relative one where the string "
-                + "names env:) or none where the string names env:; and any other word that names it, but a word of data - a program that runs none "
-                + "of its words (grep -rn DSSHARNESS_UNDER_AGENT src, echo \"$DSSHARNESS_UNDER_AGENT\"), a git command that reads only what git "
-                + "tracks (git log -S), a word holding a blank - which takes nothing away - whatever any switch says: an agent",
+            "Refused always, not configurable: writes outside an agent's writable roots, and every read and write of a credential slot or a "
+                + "Claude Code directory of the run's, or of a place the user keeps credentials in (the isolation's list, below), and every search "
+                + "over one.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "agent's words. Nor is git or gh called by a name none of its own commands is - an alias, an extension - on any ground, as the reading "
-                + "of a command below says.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "This is policy, not a sandbox: it decides what a call names, never what a program reads by itself - a program an agent runs opens files "
-                + "as the user it runs as, and one that walks its working directory unnamed (an archive of ., a search given no path) reaches a "
-                + "credential slot's files where that directory holds one, as a side-task's main tree does; what it is never given is a key in its "
-                + "environment, and what no file tool and no command's word the policy reads names is the slot itself, in any root, or a directory "
-                + "that holds one to a program that may read it, but that working directory and those above it. The words it does not read - a path a "
-                + "command computes, the code an interpreter is given, a script file's inside, what a process apart from the agent's tree does - are "
-                + "where a policy of words ends.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            $"On every ground, worktree rules or none, git and gh are called by their own commands: a git command whose first word, a name a setting "
-                + $"of git's may have, is none of git's own ({string.Join(", ", AgentPolicy.GitCommands)}) and no program git-<name> git finds",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            $"nor leave its step's limits - nor do the gh commands that hand its work to another agent or install what the next launch loads ({string.Join(", ", AgentPolicy.GhOutOfStepCommands)}), by gh's own aliases too - nor does any command print a credential, whatever the worktree rules say ({string.Join(", ", AgentPolicy.CredentialPrintingCommands)}; a * any helper's name, and the words after a command met anywhere after it, options before or between them, and a word the shell expands among them, wherever the expansion stands in it, held as one that may be them): a credential leaves its slot only by the key store that holds it, never through an agent's words.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains("every read and write of a credential slot or a Claude Code directory of the run's, or of a place the user keeps credentials in (the isolation's list, below), and every search over one", prose, StringComparison.Ordinal);
-        Assert.Contains(
-            "a refusal's places compare in any case on every system. On Windows each segment of a path is read as the name Windows reaches by it "
-                + "before any refusal compares it - in a command's words, its moves, its writes and its removals and in a file tool's path alike: its "
+            "a refusal's places compare in any case on every system, and a writable root lets a path through as its own volume compares names, "
+                + "exactly where it cannot say. On Windows each segment of a path is read as the name Windows reaches by it "
+                + "before any refusal compares it, in every path a file tool is given - a read's, a write's, a move's and a removal's alike: its "
                 + "trailing dots and spaces dropped (.git., k. .), an NTFS stream's or attribute's suffix dropped (.git::$INDEX_ALLOCATION, k::$DATA), "
                 + "and a short name (GIT~1, harnes~1, in any case) read as its long name where the path is there - the system's own answer, whatever "
-                + "short names the volume gives - and, where it is not, as each guarded name it could shorten as well, for a command may make the "
-                + "place before the word is read (git init sub and then sub/GIT~1/hooks); HEAD~1 and their kind, which shorten no guarded name, are "
-                + "the words they are.",
+                + "short names the volume gives - and, where it is not, as each guarded name it could shorten as well, for the place may be made "
+                + "after the path is read, and the short name then reach it.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             @"On Windows a device prefix (\\?\, \\.\, \??\) is dropped from a path and from what the runtime makes of it - one naming no "
                 + "drive and no share, a volume by its id or a pipe, is a place it cannot tell, and denied - and a shell's "
                 + @"spelling of a drive (/c/x, /cygdrive/c/x, /mnt/c/x) is read both as the drive (C:\x) and as the directory it names on the "
-                + "current drive, an action allowed only where both are; a cd is followed the same way - pushd, PowerShell's Set-Location and "
-                + "Push-Location, the directory env -C or pwsh -WorkingDirectory starts its command in, and the one git -C, tar -C or --directory, "
-                + "make -C, ninja -C and patch -d work in, in every spelling, glued or apart, each word it may go to; a cd to a name under a CDPATH - "
-                + "the one the agent's commands start with or the one the string sets - read in each of its directories too, a cd given no directory "
-                + "going to the HOME the command or the string sets, cd - back to the OLDPWD the string sets or a place a move of the string's left, "
-                + "and one whose place this does not know - cd - with neither, a CDPATH, OLDPWD or HOME the string computes - denied - from every "
-                + "place the command reached before it, a command after && standing only where the one before it held and one after || only where "
-                + "it failed, to every place it reaches, however many, none denied for their number.",
+                + "current drive, an action allowed only where both are.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("No agent starts while this tool itself runs elevated: its step is recorded never started, saying so, before any client is taken.", prose, StringComparison.Ordinal);
-        Assert.Contains("a comment and a here-document's lines never read as commands", prose, StringComparison.Ordinal);
-        Assert.Contains(
-            "wrappers (env, nohup, time, timeout, nice, xargs, command, builtin, exec, eval, busybox) stripped, what "
-                + "xargs reads an expansion among the words it runs, env's options read by GNU env's own table, a long one by any prefix that "
-                + "names it alone (--spl, --u, --chd), one that names none or more than one denied; and it goes into sh -c and every other "
-                + "shell's (fish's -C scripts too, its options read as fish reads them)",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "a variable - so set, or declared by export and its kind, cmd's set, fish's set, csh's setenv, setx or PowerShell's env: items - "
-                + "whose value is a program git or another tool runs (GIT_SSH_COMMAND, GIT_PAGER,",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains("refused as such ('git $VERB' under Run(git push *))", prose, StringComparison.Ordinal);
-        Assert.Contains("a file:// address is read as the path it names", prose, StringComparison.Ordinal);
-        Assert.Contains(
-            "What it cannot read whole it denies, said here, not guessed at: a shell that reads its "
-                + "script from an input it is given (curl ... | sh), from a process substitution or from another open descriptor (/dev/fd/3, <&3), "
-                + "an env -S string holding a backslash, whose escapes are env's own, an alias it gives, a script another program fills in "
-                + "(find -exec sh -c 'echo {}'), PowerShell's code no word spells (a static method, an instance method "
-                + "but a string's, a collection's or a date's, a function's or an alias's text, a class, using, its stop-parsing --%, "
-                + "a script Invoke-Expression is handed by no one string, and a command line Start-Process, WMI, the task scheduler or Add-Type is handed), and a program named by a variable, a substitution, "
-                + "a pattern or a brace, an option of git's, gh's, fish's or Windows PowerShell's own before "
-                + "its command that this does not know, sed running what it reads or a script the shell fills in, at given its job by a file or its "
-                + "input, a configuration file ssh -F names (but none, /dev/null), whose settings may run commands, an env long option that names "
-                + "none of env's or more than one, a script file the string writes and runs whose text no here-document gave - a file the string "
-                + "writes known by the path it reaches from each place its command stands, a device it writes to (/dev/null, and NUL where cmd or "
-                + "PowerShell writes it on Windows) none, a run word - the program, the one a runner such as stdbuf or taskset runs past its own "
-                + "options, or a script file named or given as a shell's input (bash < x.sh) - that file only where it reaches that path or where a "
-                + "target the shell expands may be it, its literal end the word's (make > \"$LOG\"; bash scripts/report.sh runs), and any such file "
-                + "where the shell expands the program or the script file itself, never another word a runner is given (ssh's remote command, an "
-                + "argument) - a tilde whose variable the string set to a value it computes an expansion as a target and as a run word (HOME=$(pwd), "
-                + "then ~/x.sh) - a terminal "
-                + "session's program given what to run "
-                + "or type (tmux, screen, zellij, byobu), and crontab, launchctl or systemctl installing or starting a job, each running what it is "
-                + "given apart from the agent; what it does not see, a policy of words and not a sandbox, is the inside of a script file a command "
-                + "runs, the code an interpreter is given (python -c, perl -e, node -e, awk's system), a build file make, ninja or cmake runs, what an "
-                + "archive or a patch holds, a path a command computes ($(printf ...)), a program another runs from words that do not name it, and "
-                + "what a process apart from the agent's tree does.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "and the command lines trap, watch, script and flock run, the command sed's e command and flag run, ssh's and wsl's command and a "
-                + "WSL distribution's own launcher's (ubuntu run, ubuntu2204.exe -c) - with none, the script its input gives where a pipe, a "
-                + "redirect, a group's input or an argument list's written input gives one, read as a shell's is, and nothing where none is given "
-                + "(the string's first command), ssh -n and -W among them - the commands ssh's -o settings run (ProxyCommand, LocalCommand, "
-                + "KnownHostsCommand, RemoteCommand), a string a program runs as a shell's script (npx's and npm exec's -c and --call, each of "
-                + "concurrently's, hyperfine's and watchexec's commands, nodemon's --exec, entr's with -s, cargo watch's -s), read as sh -c's and as "
-                + "cmd /c's, and the job at and batch take from a here-document or a here-string, a script the string writes to a file before it runs "
-                + "it read as the here-document that wrote it,",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "a pathspec git expands itself is read as git reads it, quoted or not - its wildcards matching a dot-name, :/ and :(top) the "
-                + "repository's root, its icase and glob magic - where git reaches what it does not track (add -f, grep --no-index or --untracked, "
-                + "clean, stash -u or -a, diff --no-index), while a directory a git command that reads only what git tracks (status, diff, log, "
-                + "ls-files, grep and their kind) is given is no read of a slot it holds, a quoted pattern of one the text it spells, and a directory "
-                + "an --exclude or --exclude-dir gives is what a program leaves out, never a read of what it holds.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains("$((...)), ((...)) and $[...] read as arithmetic, their substitutions as commands, ((...)) the command let given its expression", prose, StringComparison.Ordinal);
-        Assert.Contains(
-            "a variable - so set, or declared by export and its kind, cmd's set, fish's set, csh's setenv, setx or PowerShell's env: items - whose "
-                + "value is a program git or another tool runs (GIT_SSH_COMMAND, GIT_PAGER, GIT_EDITOR, EDITOR, PAGER, PROMPT_COMMAND and their kind) "
-                + "read as that program's command line, a prompt (PS0, PS1, PS2, PS4) as the text an interactive shell expands,",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "a cmdlet's quoted ones too, which the cmdlet expands itself; a variable the string sets (p=../..) read in each later word with every "
-                + "value it may hold, however many, one value of it in every word that reads it, $PWD and a leading ~+ as each place the command stands in and each value the string gives PWD, a ~- and the directory stack's ~N, ~+N and ~-N as places it does not know where the shell expands them - a word's start, an assignment's value - and as the text they spell where it does not (git log @~1, cat '~1') - and each, beside ~+, a variable wherever a word the shell expands is read, the string able to give it any word - and a ~ as each HOME "
-                + "the string, the command or a command that runs it sets, while a variable it does not set and a substitution are read as the text "
-                + "they spell, for their value is the agent's environment's or a program's, which no word of the string gives;",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "a command find -exec, fd -x, rg --pre or --hostname-bin, parallel or an option of a git subcommand runs - a pack "
-                + "program a transport runs (--upload-pack, --receive-pack, --exec, clone's -u), difftool's --extcmd, rebase's "
-                + "--exec, grep's --open-files-in-pager, bisect run, submodule foreach, filter-branch's filters and send-email's "
-                + "commands - read as its own",
-            prose,
-            StringComparison.Ordinal);
         Assert.Contains("The worktree rules (agentPolicy.worktreeRules, true where nothing is said)", prose, StringComparison.Ordinal);
         Assert.Contains(
-            $"git's state-writing verbs ({string.Join(", ", AgentPolicy.GitStateVerbs)}) and the forms of its other commands that write the same "
-                + $"({string.Join(", ", AgentPolicy.GitStateForms)}, the option met wherever it stands among the command's words, by any cluster that holds "
-                + "its letter or any start of its name git takes, and a word the shell expands held as one that may be it where its expansion may give it - "
-                + "a word it begins, quoted or not, one after a start the option's own may have (-f$X), or one the shell splits into words of their own where it "
-                + "stands unquoted (--depth=$n), the refusal saying that quoting it lets it through - never a quoted one inside a word that begins otherwise "
-                + $"(--depth=\"$n\", \"refs/heads/$b:refs/remotes/o/$b\"), nor a pattern whose every match begins so (refs/heads/*)) are refused, and so are the gh commands that run them or write gh's own configuration ({string.Join(", ", AgentPolicy.GhStateCommands)}; "
-                + "a command gh names by an alias of its own, pr co for pr checkout among them, read as the command it names, and "
-                + "where gh reads its configuration from - GH_CONFIG_DIR, XDG_CONFIG_HOME, AppData, HOME - set for a command the gh config set it is) - reading git",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            $"and so are the gh commands that merge or start CI ({string.Join(", ", AgentPolicy.NeverCiCommands)}), the gh api endpoints and GraphQL "
-                + "mutations that reach the same, gh alias set, and, where the request writes, the gh api endpoints "
-                + "that push, open a pull request or make a release - for never merges,",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            $"and a gh command named by none of gh's own ({string.Join(", ", AgentPolicy.GhCommands)}) an alias, gh's own co among them, or an extension, "
-                + "as gh extension exec runs one, where gh runs - its command's own program, or past one that runs the words after it "
-                + $"({string.Join(", ", CommandAnalysis.CommandRunners)}), never among another program's words, its data: each runs a command line from a "
-                + "configuration file or an extension no rule reads, one an agent may have written, and is refused; an alias the command gives itself "
-                + "(git -c alias.x=... x) is read as the command it is.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "on Windows, where a program splits its own command line and a Cygwin or MSYS program - told by the runtime beside it, cygwin1.dll or "
-                + "msys-2.0.dll, the program the list starts and one a wrapper among its words starts both asked - expands a pattern or a brace in it, "
-                + "those are read as the expansions they may be for such a program and for one this cannot find, while gh, git, dotnet and every other "
-                + "program take them as the text they are",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "A star, a question mark or a bracket matches a name that begins with a dot only where its shell would: a segment that begins with a dot "
-                + "itself; anywhere in a string any of whose words names dotglob or globdots as bash and zsh read an option's name, in any case, with or "
-                + "without its underscores and its no (shopt -s dotglob, BASHOPTS=dotglob, setopt GLOB_DOTS, unsetopt NO_GLOB_DOTS), or names "
-                + "GLOBIGNORE or BASHOPTS at all; in a command PowerShell or cmd reads, whose wildcards list every name, or one given PowerShell's "
-                + "-Force - so rm -rf * and build/* run, .g* is git's own, and a segment that may match .. (.?, .[.], .*) is read as .. as well, as a "
-                + "shell whose globskipdots is off expands it; a parenthesis after a command's word, which bash refuses and zsh reads as a pattern's "
-                + "group or a glob qualifier (rm -rf (.git|x), *(D)), is denied.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "What a command writes is each file its output redirects name and each a writing program's words name - a copy's destination however an "
-                + "option names it (cp, install and ln's -t and --target-directory, alone, glued or in a cluster, else the last word; Copy-Item's "
-                + "-Destination by any prefix or glued after its :, else its second word), each writer's options that take a value known to it, so cp x "
-                + "dst --suffix y writes dst, and an option it does not know making every word but its first a destination; and the output a program's "
-                + "option or word names: curl -o, wget -O, tar's archive and the directory it extracts into (-C, --one-top-level), unzip -d, sort -o, "
-                + "patch -o and the directory patch -d writes in, xxd's output file, sed's w, "
-                + "robocopy's and xcopy's destination, dotnet -o, a compiler's -o, ssh-keygen -f, Invoke-WebRequest -OutFile, Expand-Archive "
-                + "-DestinationPath, Tee-Object and their kind - and a pattern among them is refused where it may reach git's own files or the state; a "
-                + "command that removes or moves a directory whole - rm -r, Remove-Item -Recurse, rd /s, mv, Move-Item, rsync --delete, "
-                + "git clean -dx - is refused where the directory holds a tree's .git, the state, a credential slot, a Claude Code directory or a place the user keeps credentials in, the "
-                + "working directory among them, and a find or fd walk where it may remove or move one or what one holds.",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "a -c or --config-env of any key but the ones that only shape what git prints, --exec-path, clone's own -c or "
-                + "--config and clone's and init's --template, GIT_CONFIG, the names through which git finds its programs and "
-                + "hooks, and the homes it reads its global configuration from - "
-                + "HOME, XDG_CONFIG_HOME, and the HOMEDRIVE, HOMEPATH and USERPROFILE git on Windows takes one from) is the git config it is",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
-            "Invoke-Expression's one string - by whatever name it is called, the call operator's string or a module's name before it among "
-                + "them - read as a script of its own",
-            prose,
-            StringComparison.Ordinal);
-        Assert.Contains(
             "git's own files - a .git, file or directory, at any depth beneath a root and in any case, a nested repository's and a "
-                + "submodule's too (Write(**/.git/**)), beneath each tree the agent touches, the main checkout a worktree was made from among "
-                + "them - are not written by a tool or a command, whatever protectedPaths says",
+                + $"submodule's too ({AgentPolicy.GitsOwnRule}), beneath each tree the agent touches, the main checkout a worktree was made from "
+                + "among them - are not written by any tool of an agent's, whatever protectedPaths says",
             prose,
             StringComparison.Ordinal);
         Assert.Contains("an agent does not edit its own policy or what the next launch loads", prose, StringComparison.Ordinal);
@@ -296,7 +99,13 @@ public sealed partial class HelpTests
                 + @"form Claude Code matches (//c/x for C:\x), a Write rule as the Edit rule Claude Code holds its file tools' writes to",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains("This is policy, not a sandbox", prose, StringComparison.Ordinal);
+        Assert.Contains(
+            "This is policy, not a sandbox: it decides what a call names - a file tool's path, a search's place, a page's address - never what a "
+                + "program reads by itself: the builds, tests and runners the leg tools run are the repository's own code, which opens files as the "
+                + "user it runs as, held beneath this by the operating system's isolation alone (below); what no file tool reads or writes is the "
+                + "slot itself, in any root.",
+            prose,
+            StringComparison.Ordinal);
         Assert.Contains("Where this tool cannot decide a call it denies it, never allows", prose, StringComparison.Ordinal);
 
         // Beneath the policy, the operating system's isolation: the mechanism, the read-only machine and what is written,
@@ -313,11 +122,12 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Beneath the policy, the operating system isolates every command an agent runs, so a command spelt past a reader of "
-                + "words still reads no credential slot, and writes none of git's code-running files, none of its pointers to another "
-                + "repository and none of the tool's state; what it leaves that git outside would go on with as it lies - an "
-                + "operation's state, a replacement - fails what ran once it has, and the rest it writes is the work itself, whose "
-                + "limits are said below.",
+            "Beneath the policy, the operating system isolates what runs the agents' work - a leg's build, tests and runs, a "
+                + "commit's and a push's hooks, each said below - and a claude-code launch's own process, so the repository's code, "
+                + "whatever an agent wrote into it, still reads no credential slot, and writes none of git's code-running files, none "
+                + "of its pointers to another repository and none of the tool's state; what it leaves that git outside would go on "
+                + "with as it lies - an operation's state, a replacement - fails what ran once it has, and the rest it writes is the "
+                + "work itself, whose limits are said below. No agent runs a command.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -337,12 +147,10 @@ public sealed partial class HelpTests
                 + "prune, git gc where there are linked worktrees. The refs written are those of a repository whose git "
                 + "directory the work writes whole - the main checkout's over a side-task, a leg in place and a run's commit "
                 + "and push hooks, an agent's own in its repository - every branch, "
-                + "tag, stash and remote-tracking ref, and their reflogs - which a command spelt past the words policy can move; "
+                + "tag, stash and remote-tracking ref, and their reflogs - which the work run there can move; "
                 + "a run's push sends the commit its commit step recorded, never what the branch names later. Written too are a "
-                + "temporary directory of the launch's own - in the run's temp under .orchestrators/<run>/temp/, one directory a "
-                + "launch, held for the run's life and taken away with the run's directory, where the launch belongs to a run; "
-                + "under the isolation's own, taken away when the launch ends, for a side-task's - named by TMPDIR - on Linux the "
-                + "system's /tmp inside, so nothing another process "
+                + "temporary directory of the execution's own - under the isolation's own, taken away when it ends, named by "
+                + "TMPDIR - on Linux the system's /tmp inside, so nothing another process "
                 + "keeps there is reached, on Windows MXC's own; and the declared tool caches,",
             prose,
             StringComparison.Ordinal);
@@ -372,11 +180,25 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "A claude-code launch's own process runs every git it starts with a bare repository used only where it is named "
+                + "(safe.bareRepository=explicit, through GIT_CONFIG_COUNT, counted after the user's own pairs, which it keeps, so "
+                + "it stands over theirs; git reads GIT_CONFIG_PARAMETERS - a git -c above the launch, inherited - after it, so a "
+                + "setting there stands over this one; a count git would refuse leaves the launch with no isolation) - a cheap default, not a guard, as a process that "
+                + "runs git chooses where it reads the setting through its own environment. Hidden - an",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "Hidden - an empty place under bubblewrap, refused by macOS's sandbox, denied by MXC's container - are every credential "
                 + "slot of the main checkout and every Claude Code directory - ~/.claude, the tool's own and the one the slot names for "
                 + "the claude-code client's logins, one list for a launch and for the tool's executions alike - with ~/.claude.json "
-                + "beside each, the shell snapshots Claude Code sources read again, and on Windows a claude-code launch's own read, "
-                + "below. Hidden too, from every isolated command and every execution of the agents' work alike,",
+                + "beside each, each tree's place for its "
+                + $"mirror, {DssHarness.Core.Git.GitMirrors.PlaceName} in its git directory, made first where it is not there - which "
+                + "holds the mirror of the tree, of its git directories and of every repository of its own below it - and the "
+                + $"directory {DssHarness.Core.Git.GitWorkRecords.LocksName} in the account's isolation directory, below the account's home as the "
+                + "system keeps it, that holds the lock every git of the tool's over a mirror holds, whatever tree the launch works "
+                + "over and whichever process launched it, which a process that could open it could hold for ever - and on Windows "
+                + "a claude-code launch's own read, below. Hidden too, from every execution of the agents' work and a claude-code "
+                + "launch's own process alike,",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -393,14 +215,15 @@ public sealed partial class HelpTests
                 + "holds no path that is not there, leaving the ground with no isolation - and its "
                 + "worktrees/; each linked worktree's config.worktree, commondir and gitdir; every linked worktree's .git file, the "
                 + "agent's own and every other git lists; and every git directory's modules/ whole - the common one's and each linked "
-                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Written by nobody "
-                + "too are every configuration file git says it reads there (git "
+                + "worktree's - which holds the submodules' own git directories, so a submodule's git fails inside. Written by "
+                + "nobody too are every "
+                + "configuration file git says it reads there (git "
                 + "config --show-origin), every file one includes whether its condition holds now or not - an onbranch: a later "
                 + "checkout makes true among them -",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Hidden too, from every isolated command and every execution of the agents' work alike, are the places the user keeps "
+            "Hidden too, from every execution of the agents' work and a claude-code launch's own process alike, are the places the user keeps "
                 + "credentials in: ssh's keys (~/.ssh but its known_hosts and config), AWS's credentials and sign-in caches (~/.aws, "
                 + "$AWS_SHARED_CREDENTIALS_FILE, $AWS_CONFIG_FILE), Azure's sign-in tokens (~/.azure, $AZURE_CONFIG_DIR), gh's login "
                 + "($XDG_CONFIG_HOME/gh, $GH_CONFIG_DIR, %APPDATA%/GitHub CLI on Windows), Kubernetes' cluster credentials (~/.kube, "
@@ -413,14 +236,22 @@ public sealed partial class HelpTests
                 + "tokens (~/.pypirc), Cargo's registry tokens (~/.cargo/credentials.toml, ~/.cargo/credentials, "
                 + "$CARGO_HOME/credentials.toml, $CARGO_HOME/credentials), Maven's master password (~/.m2/settings-security.xml), "
                 + "Gradle's properties with their publishing and signing credentials (~/.gradle/gradle.properties, "
-                + "$GRADLE_USER_HOME/gradle.properties) - $NAME where this tool's own environment names one, $XDG_CONFIG_HOME "
+                + "$GRADLE_USER_HOME/gradle.properties) - $NAME where this tool's own environment names one (on Windows a value by a "
+                + "device's prefix the place on a drive or a share it names, and one on a device that is no drive and no share, "
+                + "or one Windows reads as another place wherever it is read whole - a last name ending in a dot or a space, a "
+                + "directory's read as every program reading it reads it, before the separator that program adds (C:\\x\\gh.. one, "
+                + "C:\\x\\gh. C:\\x\\gh), or a name after \\\\?\\ that Windows reads otherwise without it - refusing every launch "
+                + "and execution that would hide "
+                + "it, naming the variable), $XDG_CONFIG_HOME "
                 + "~/.config where it names none, %APPDATA% AppData\\Roaming in the home where it names none. ssh's known_hosts and "
                 + "config are read again, for ssh reads them itself to reach a host - but under MXC's container, which grants nothing "
                 + "beneath a denial, where ssh's directory is hidden whole. agentPolicy.hiddenPlaces adds more and takes none away: "
-                + "each a whole path or one under ~/, a directory where it ends with a separator, else a file. The words policy "
-                + "refuses a file tool's read and write in one, a search over one, and a command that names one - ssh's own files "
-                + "among them, which inside only the program that needs them reads - or a directory that holds one and may read it, "
-                + "as it refuses a slot. Left out, for builds read them: ~/.nuget/NuGet/NuGet.Config and "
+                + "each a whole path or one under ~/, a directory where it ends with a separator, else a file, one Windows reads as "
+                + "another place refused as the configuration loads (~/.../, the home to every reader handed it whole): config.json is "
+                + "one file read on every system, so an entry any system it may run on reads as another place is refused, /srv/x / "
+                + "among them. The policy refuses a "
+                + "file tool's read and write in one, ssh's own files among them, and a search over one, as it refuses a slot. Left "
+                + "out, for builds read them: ~/.nuget/NuGet/NuGet.Config and "
                 + "%APPDATA%/NuGet/NuGet.Config, for every restore reads its package sources there and refuses one it cannot read; "
                 + "~/.m2/settings.xml, for every Maven build reads its mirrors and repositories there and refuses one it cannot read - "
                 + "a password either holds is better given as a value. A build that reads a hidden place fails inside - a private "
@@ -436,8 +267,9 @@ public sealed partial class HelpTests
         Assert.Contains(
             "No directory above a guarded place whose own directory is written, and no writable root itself, is renamed or removed - "
                 + "a place moved away would take its rule with it and leave its name free to be made again, and a root put back as a "
-                + "link would lead the next launch's rules elsewhere. A launch has no isolation - which the mode below turns into a "
-                + "refusal or a notice - where its places cannot be held: git cannot say where a tree keeps its files (git 2.31 or "
+                + "link would lead the next launch's rules elsewhere. A launch or an execution has no isolation - which a launch says "
+                + "as it starts and the mode below turns into an execution's refusal or notice - where its places cannot be held: "
+                + "git cannot say where a tree keeps its files (git 2.31 or "
                 + "newer answers) or list its repository's replacements, a main checkout's .git holds a "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolation.CommonDirectoryFile} leading anywhere but to itself - to another "
                 + "repository's own files - or holds one at all, or none and the mechanism holds no path that is not there, in a "
@@ -467,6 +299,134 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
+            "any repository's. On Windows, where no open of the tool's waits on what is no regular file, a git of the tool's "
+                + "meets such a tree as it stands - no verb classed or refused by what it opens, but a git that runs hooks, judged "
+                + "as below, and below the tree's root given the repository it was judged to be in, never left to find one itself - "
+                + "but where it would read what the work wrote or write through what it made: in a repository of its "
+                + "own, whose configuration is the work's, it runs over a mirror of its git directories, made and classed as "
+                + "below, the tree itself its work tree but for a command that writes the tree, which runs over the mirror's work "
+                + "tree too, what it wrote carried back through held directories; in a tree whose git directories the isolation "
+                + "seals and whose work tree the work writes - an agent's linked worktree an earlier version made, a submodule's in "
+                + "it - a command that writes the tree or what its command line names, or reads a file of the tree its command line "
+                + "names, runs over its mirror the same way, the person's configuration kept whole, one of a verb the tool has not "
+                + "classed refused, and a question reads the tree itself with the sealed git directories as they stand; at a .git "
+                + "the tool neither made nor pinned it is refused; and an init "
+                + "runs in the mirror, made anew for it, and is carried into the tree, refused where a repository stands where it "
+                + "would make one. On Linux and macOS no git of the tool's opens a name of "
+                + "such a tree or of its git "
+                + "directories, which the work could have written: each runs over a mirror made in the tree's git directory, which "
+                + "the isolation seals - the tree's files and its git directories' as hard links of their regular files, each linked "
+                + "first beside the mirror and told regular there before it is renamed in, the tree's links as links that lead no "
+                + "further than the mirror, no pipe, socket or device "
+                + "and no link in a git directory - synced before every git, so a pipe the work put where git reads, at a HEAD, a "
+                + "ref, the packed refs or the index among them, holds nothing; a file git may write in place there - a reflog, "
+                + "FETCH_HEAD, ORIG_HEAD, every one but the objects, the large-file store's and those git writes only through its "
+                + "lock and a rename - is held as a copy, never the git directory's own, made again only once either side moved, "
+                + "and what git writes in it is carried back by git's lock protocol as every other write is, weighed against how "
+                + "the file stood and what it held when copied, no reflog carried where its own ref was not. A question - a "
+                + "status, a listing, a diff, a log - "
+                + "is asked with a copy of the tree's index; a reading of the git directory alone - rev-parse, for-each-ref, "
+                + "cat-file -p, ls-files -s and the like - over the mirror of the git directories alone; in a submodule's or a "
+                + "linked worktree's directory over that one's own mirror. A git directory is sealed only where every launch that "
+                + "runs seals it, of every process of the tool's on the machine: each records, before its work starts, the git "
+                + "directories it seals and the places its work writes - every place, for work run without the isolation - in "
+                + "one file of the isolation's own directory, changed and read under the machine's lock, a record read no more "
+                + "once its process has ended; one no running launch seals, or a file that cannot be read, is the work's, and a "
+                + "launch whose record cannot be kept starts no work. Each records the trees it pins too, so a git of every "
+                + "other process of the tool's - one that launches nothing, the user's own in another terminal among them - meets "
+                + "a tree a running launch works over as the launching process's gits do, over its mirror, never as it stands. "
+                + "No git of the tool's starts in, or names, a place a running launch's work writes that no pinned tree covers - a "
+                + "repository there is the work's own, as a script it wrote is, its configuration and hooks run only by its own "
+                + "commands inside the isolation - and one that would is refused, said, before every other rule. "
+                + "Where the isolation seals the git directory, its "
+                + "configuration is the user's own, kept whole - the very file, or, where it includes another or includes one on a "
+                + "condition on the git directory (gitdir:, gitdir/i:), one the tool makes with each such condition weighed as git "
+                + "weighs it against the git directory itself, an include it lets in kept with no condition and one it keeps out "
+                + "left out, and each include naming the tool's copy of its file, made the same way, at every depth git follows - "
+                + "one deeper than git follows (ten) left naming the file, so git over the mirror refuses the configuration as git "
+                + "does, and one met through a configuration the tool made refusing it, as git counts the depth where it stands; "
+                + "one of a file in a place the work writes left out and said, as it is the work's; one the tool cannot read as git "
+                + "does - none git reads, or no UTF-8 and naming a file to include - left out and said, never handed to git as it "
+                + "stands, as what it includes the tool could not weigh, though one no UTF-8 that names no file to include is kept "
+                + "as it stands; a ~ in a condition the home's "
+                + "real path, as git weighs it, nothing weighed and said where the tool cannot tell that - and its alternates "
+                + "kept where what they name is a "
+                + "pinned repository's objects or a place the work cannot write, judged along the whole chain git follows - each "
+                + "store's own alternates read in turn, every store once, as deep as it goes, a line git quoted read back as git "
+                + "reads it - a pinned repository's objects a running launch's work may write, or whose chain reaches such, named "
+                + "through a mirror of them the tool keeps beside the tree's, held from the nearest place to them the work cannot "
+                + "replace so a link the work put on the way is refused, said, each file linked by its handle and a pipe left out "
+                + "and said, never the real directory - wherever git meets the tree over its mirror. On "
+                + "Windows, where git reads a sealed configuration as it stands, every file each configuration git reads for the "
+                + "tree names to include - the tree's own, each submodule's at any depth, each linked worktree's - is sealed from "
+                + "the work by the launch, whether its condition holds or not, read by the tool itself as git reads it, and one "
+                + "among them the tool cannot so read keeps the launch from any isolation, named. Whether the work writes a place is "
+                + "one answer, every running launch's of every process's, a place reached through a link weighed as where it "
+                + "leads. In a repository whose git directory the work "
+                + "writes - an orchestrator's agent's, a main checkout a side-task works over, one the work made below the tree - "
+                + "the mirror's git directory holds a configuration made by the tool of the keys that run nothing and name no "
+                + "place and of its remotes as data, each address one git reaches by a transport it counts safe (http, https, ssh, "
+                + "git), an include of a configuration the isolation seals - the person's own - carried whole as one is kept "
+                + "whole, its conditions on the remotes weighed against every address the repository's configuration sets, a "
+                + "conditional include and each filter's or driver's key said - every git of the tool's there, a fetch, a "
+                + "push and a reading of the configuration among them, its answers naming the tree and its git directories - so "
+                + "nothing the work configured there is read as it stands or run, a program only the user's own, and in a "
+                + "submodule's or a linked worktree's of such a repository not at all; a write of a configuration the tool made is "
+                + "refused; and where a .git the tool neither made nor pinned stands between, not at all. A command of the tool's "
+                + "that writes such a tree or its git directory - a commit, a fetch, a branch - runs over the mirror too, and what "
+                + "it wrote is carried back through held directories - journaled before the first write, so a crash's half is "
+                + "finished at the next start - the work tree's an entry at a time, the git directory's by git's own lock protocol "
+                + "(each file through its .lock, so a git of the work's and the tool's way back exclude each other; an object "
+                + "linked in once), an entry the work changed meanwhile, a lock held, or what the mirror leaves out, left as it is "
+                + "and said; nothing it stages is an entry left out, and a stash, which names none, is refused; no housekeeping "
+                + "starts over a mirror. A file or a repository at a path a git's command line names - a tag's message, the packs "
+                + "a pack-objects writes - is met in the mirror's tree, synced first and carried back, and one that leads out of "
+                + "the tree - a file's name from where it is asked, a repository's path from the tree's top, where git reads one - "
+                + "or names whole a place the work writes, is refused. Which words name a "
+                + "repository is git's own grammar: a refspec, a pattern, a remote subcommand's word and the remote's name get-url "
+                + "or set-url reads name none. Which repositories a command reaches is git's own answer, asked of git where the "
+                + "command runs: its configuration listed whole - every level, each include it follows, the command line's own "
+                + "settings - and its remotes, each address as git reaches it, its insteadOf and pushInsteadOf rewrites made. A "
+                + "word reaches the addresses of the remote or the group git has by it - any configured name, team/up too, or a "
+                + "legacy file's - and the path it spells only where git has none; no word, the remote git defaults to - the "
+                + "branch's, else the one remote it has where it has one alone, else origin, each a git may pick weighed; --all, "
+                + "every remote its skip settings leave, and --multiple, --all and their --no- forms read as git reads them, the "
+                + "last winning - three questions of git at most, however many remotes. A path it reaches is placed as git places "
+                + "it: a file:// URL's %-escapes decoded and its host passed over - on Windows a share on a host, which the tool "
+                + "cannot place - a leading ~ read as git's home, and each place git's opening of a repository tries (<p>/.git, "
+                + "<p>, <p>.git/.git, <p>.git), where a .git file at one leads among them. One it reaches in "
+                + "a place the work writes, or at one the tool cannot place - a user's home by name among them - is refused, said, as is a command whose repositories git cannot say - an include it "
+                + "cannot read - so a fetch origin, a remote get-url origin or an ls-remote origin meets the git directories alone "
+                + "where origin's address is not the tree's, however often it is asked. Each tree's mirror is held "
+                + "by one lock, within a process as across processes, the same "
+                + "whatever pin leads there - a repository of its own met below a launch's tree held under that tree's place's lock "
+                + "and its own beside it: alone by a command that writes it, from its sync to its sync back, and by a git that "
+                + "reads it beside the others that read, from its sync to its end - met again where another wrote the mirror in "
+                + "between otherwise than by a sync, then held alone through its git, so twice at most - so nothing syncs into what "
+                + "a git reads and no process clears a mirror under another's git; a wait for another's hold is said. A command of "
+                + "worktrees that writes their records runs where it is asked with the sealed "
+                + "git directories, and is refused where the work writes them. An init runs in the mirror, never in the tree, "
+                + "which the work could write, with no git directory given, and the repository it makes is carried into the tree "
+                + "as a writer's work is, its git directory's files by git's own lock protocol; it is refused, naming the place, "
+                + "where the repository would be made anywhere but below the tree's root - the root itself, a place outside the "
+                + "tree, a git directory made elsewhere - from a template of files, or where a link stands on the way to it from the "
+                + "tree's root, walked by handles held from the root as the system has it, never by its names, which git would follow "
+                + "into a git directory or out of the tree. A question there answers no entry the mirror leaves "
+                + "out as gone - git leaves each unexamined, as the tree's index holds it - and says what is left out, by name. A "
+                + "git of the tool's whose verb it has not classed by what it opens is refused over such a tree, said, and no hook "
+                + "runs over a mirror: the one git of the tool's that runs the repository's hooks, a run's commit and push, runs "
+                + "over the tree itself, inside the isolation, and only as a commit or a push in the root of a tree a launch pinned, "
+                + "on every system - refused, said, anywhere else it meets one. Nor does a git of the tool's name where it works by "
+                + "its own options (--git-dir, --work-tree, "
+                + "-C), which outrank the mirror: one that starts in such a tree, or names it or one of its git directories, is "
+                + "refused, said, but where it names a submodule's repository the isolation seals alone - inside the modules "
+                + "directory of a git directory the launch pinned - which the deletion of a worktree asks for work found nowhere "
+                + "else; a blob is unpacked through a repository of the question's own, whose objects are the repository's, read "
+                + "over the mirror of its git directories. Under "
+                + "bubblewrap",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "the user's runtime directory whole - their service manager, message bus and agents' sockets - and the container "
                 + "engines' sockets are hidden; where the kernel has Landlock's scope (Linux 6.12 or newer) the contained step enters "
                 + "it first, so no abstract Unix socket outside is reached and no process outside signalled, and where it has not, the "
@@ -479,14 +439,14 @@ public sealed partial class HelpTests
                 + "LaunchServices free to start a program outside it - and allows what a build, a test and a shell do as the user: its "
                 + "own processes, the system's settings by the names a build asks - never another process's arguments or environment "
                 + "- a terminal, the network, the services that resolve names and trust certificates, every file read and no Unix "
-                + "socket but the name resolver's and those under the launch's temporary directory, each place ruled at its real "
+                + "socket but the name resolver's and those under the child's own temporary directory, each place ruled at its real "
                 + "spelling (/var is /private/var there); it is no mechanism where this tool already runs inside a sandbox, for macOS "
                 + "starts none inside another.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "Under bubblewrap the child has a user namespace of its own that allows no further one - a claude-code launch's outer "
-                + "layer among them, for nothing is started inside it - and a process namespace with its own /proc, so "
+            "Under bubblewrap the child has a user namespace of its own that allows no further one - a claude-code launch's own "
+                + "among them, for nothing is started inside it - and a process namespace with its own /proc, so "
                 + "no command reaches another process's environment;",
             prose,
             StringComparison.Ordinal);
@@ -503,32 +463,29 @@ public sealed partial class HelpTests
         Assert.Contains(
             "A claude-code launch is given no tool of Claude Code's own - --tools names none but a side-task's own web tools - so "
                 + "Claude Code runs no command and opens no file of the agent's in its own process: the engine's tool server serves "
-                + "the tool runtime's in their place (view_file, find_files, search_files, read_result, create_file, replace_in_file, "
-                + "insert_in_file, create_directory, delete_file, delete_directory, move_path, run_command and the rest), each file read "
-                + "through the file the engine opened, decided again by where the system names it, and each written, made, moved or "
+                + "the tool runtime's in their place (view_file, find_files, search_files, read_result, git_history, harness_read, create_file, replace_in_file, "
+                + "insert_in_file, create_directory, delete_file, delete_directory, move_path and the rest), each file read "
+                + "through the file the engine opened, decided again by where the system names it - git_history's by the engine's own git, "
+                + "which reads a link in a work tree as the link it is - and each written, made, moved or "
                 + "deleted relative to its directory held from the writable root it was decided in with no link on the way, so a "
-                + "link a command - one left running in the background among them - puts on a path between the decision and the act "
-                + "reaches nothing. Claude Code's own process runs apart from the agent's commands, reading its login and the key it "
-                + "is handed there. On Linux it runs inside an outer layer of bubblewrap, which holds its process alone: the machine "
-                + "read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for the commands, "
-                + "and written but its writable roots, its own temporary directory beside its commands' - in the run's temp where "
-                + "the launch belongs to a run, in the launch's own records for a side-task's - named to it by "
-                + "CLAUDE_CODE_TMPDIR, so its temp is put away with the run and shared with no command's layer - the declared "
-                + "caches, Claude Code's own directories "
-                + "and ~/.claude.json, without which it does not start. Where Claude Code never ran, its directory and .claude.json "
-                + "(holding {}) are made first, for inside it can make neither. On macOS, whose sandbox starts none inside another, "
-                + "Claude Code's own process runs outside every layer, and each launch says so as it starts: there it runs with the "
-                + "user's rights, though no command of the agent's and no file of its runs there. Claude Code's own sandbox is turned "
-                + "off in its settings, for none nests in this tool's.",
+                + "link put on a path between the decision and the act - by work left running in the background, another agent's "
+                + "among it - reaches nothing. Claude Code's own process runs apart from the agents' work, reading its login and the "
+                + "key it is handed there, inside one profile on every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, "
+                + "MXC's container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, "
+                + "git's code-running files and the tool's state sealed as for the agents' work, and written but its writable roots, "
+                + "its own temporary directory - in the run's temp under .orchestrators/<run>/temp/, one directory a launch, held for "
+                + "the run's life and taken away with the run's directory, where the launch belongs to a run, in the launch's own "
+                + "records for a side-task's - named to it by TMPDIR and CLAUDE_CODE_TMPDIR, so its temp is put away with the run - "
+                + "the declared caches, Claude Code's own directories and ~/.claude.json, without which it does not start; nothing of "
+                + "the agents' work runs inside, so nothing there plants what Claude Code runs later. Where Claude Code never ran, its "
+                + "directory and .claude.json (holding {}) are made first, for inside it can make neither. A launch's records name a "
+                + "mechanism only where Claude Code's process ran inside it. Claude Code's own sandbox is turned off in its settings, "
+                + "for none nests in this tool's.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Windows, where nothing becomes another program, the launch runs whole inside MXC's container with Claude Code's "
-                + "directories read alone, its temporary directory MXC's own inside it: a login whose token has run out is not renewed "
-                + "inside until a claude run outside renews it - written, they would let what runs inside plant what Claude Code runs "
-                + "outside later. Where there is no isolation at all - preferred, on a machine with none - the tool runtime serves the "
-                + "launch all the same, the words policy alone between the agent and the machine. Every client's run_command, Claude "
-                + "Code's among them, starts each command inside it.",
+            "none nests in this tool's. Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the "
+                + "launch all the same, the tool runtime's decisions alone between the agent and the machine.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
@@ -542,18 +499,26 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, starts no agent "
-                + $"that may run a command - its step ends failed ({HarnessExit.ToolMissing}), the advisor gives no advice, run-side-task "
-                + $"exits {HarnessExit.ToolMissing}, each saying why and the remedy (on Ubuntu, where "
+            "agentPolicy.isolation says what happens where this machine has none: required, where nothing is said, builds, tests "
+                + "and runs nothing the agents wrote and runs no hook of the repository's over it - a run's machine step's legs on "
+                + $"this machine, its commit and its push, and a leg tool call, each refused, a step ending failed ({HarnessExit.ToolMissing}) "
+                + "- each saying why and the remedy (on Ubuntu, where "
                 + "/proc/sys/kernel/apparmor_restrict_unprivileged_userns is 1, the bwrap-userns-restrict AppArmor profile; on Windows "
                 + "the builds MXC needs, or WSL 2); preferred "
-                + "runs it on the words policy alone, said at every launch. An agent that may run no command - the reporter - needs "
-                + "none, and none is probed.",
+                + "runs each with no isolation of the operating system's, said each time. Under either, every agent starts: a "
+                + "claude-code launch on a machine with none runs Claude Code's process with none, said as it starts - under "
+                + "required, that nothing it writes is built, tested or run here - and in its records; a launch on an API client "
+                + "starts no process of the agent's - it reaches the model from the tool's own - so it needs none, and none is "
+                + "probed: it starts on any machine. Where a launch's models are on both, each attempt is what it starts: one on "
+                + "claude-code says the isolation as it starts and runs inside it, one an API client serves says none and runs "
+                + "under none. Each launch's records say what a process of the agent's ran under - isolation in result.json and "
+                + "in each turn of a side-task's task.json: the mode, with the mechanism and its version",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
             "the mechanism and its version - macOS's own for its sandbox, MXC's library's for its container - what it leaves reached "
-                + "and what its anchors cost, or why there was none. Where it ends: the machine stays readable as the user reads it but "
+                + "and what its anchors cost, or why there was none - and, where no attempt started one, that none was needed. "
+                + "Where it ends: the machine stays readable as the user reads it but "
                 + "the hidden places - a credential kept anywhere else among it - and the system's own credential stores are services, "
                 + "not places: on macOS the login keychain is reached through the system's security service, which the sandbox lets "
                 + "through for the trust of certificates; on Windows MXC's container shows the Credential Manager empty; on Linux the "
@@ -565,17 +530,18 @@ public sealed partial class HelpTests
                 + "written - each held by a canary in its real suite, whose failure would name the link allowed. git's "
                 + "refs and object store, and Git LFS's, are written as git needs them in each ground's own repository - the "
                 + "main checkout's over a side-task, a leg in place and a run's commit and push hooks, an agent's repository "
-                + "its own, a linked worktree's none, its common directory read-only to the work: so a command over the main "
+                + "its own, a linked worktree's none, its common directory read-only to the work: so the work run over the main "
                 + "checkout can move any branch, tag, stash or remote-tracking ref, which a person's checkout outside then takes, "
                 + "and, as git's checkout reads an object as it lies without hashing it again, put other "
                 + "content under a name the store already holds, which a checkout outside then writes.",
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "so each is refused to every agent by name, a side-task's as well as a step's: "
-                + $"{string.Join(", ", DssHarness.Core.Agents.Policy.AgentPolicy.SlotOrStateVerbs)}; those that only read, and those "
-                + $"that write only the tree's own files, stay open. {WorkflowValidationService.CommandName} and {WorkflowExportService.CommandName} "
-                + "are among them: where a person's run of either would fetch a remote workflow into the workflow cache, an agent's - "
+            "state or install are no agent's, a side-task's as well as a step's - "
+                + $"{DssHarness.Core.Agents.Runtime.AgentTools.HarnessRead} serves none of them, and a person runs them: "
+                + $"{string.Join(", ", DssHarness.Core.Agents.Runtime.HarnessReadVerbs.SlotOrStateVerbs)}; it serves those that read "
+                + $"local state alone. {WorkflowValidationService.CommandName}, which it serves, and {WorkflowExportService.CommandName} "
+                + "are two of the rest: where a person's run of either would fetch a remote workflow into the workflow cache, an agent's - "
                 + $"told as {DssHarness.Core.Agents.SideTasks.SideTaskService.RunCommand} tells it, by {DssHarness.Core.Agents.AgentChildEnvironment.AgentMarker}, "
                 + "which its every child carries, or a process of this tool's above it in the process tree, one whose tree cannot be read "
                 + "taken as no person's - reads the cache alone and writes nothing to it, and one the cache does not hold is refused saying what "
@@ -583,8 +549,8 @@ public sealed partial class HelpTests
                 + $"'dssharness {WorkflowValidationService.CommandName}' or 'dssharness {WorkflowExportService.CommandName} --from'.",
             prose,
             StringComparison.Ordinal);
-        Assert.Contains(WorkflowValidationService.CommandName, DssHarness.Core.Agents.Policy.AgentPolicy.OpenVerbs);
-        Assert.Contains(WorkflowExportService.CommandName, DssHarness.Core.Agents.Policy.AgentPolicy.OpenVerbs);
+        Assert.Contains(WorkflowValidationService.CommandName, DssHarness.Core.Agents.Runtime.HarnessReadVerbs.Served.Select(verb => verb.Name));
+        Assert.Contains(WorkflowExportService.CommandName, DssHarness.Core.Agents.Runtime.HarnessReadVerbs.LeftOut.Select(left => left.Verb));
 
         // The tool's own executions of the agents' work inside the same isolation, the codes the mode turns into its own.
         Assert.Contains(
@@ -609,7 +575,7 @@ public sealed partial class HelpTests
             "where the leg's work is held inside it under required, each runs from an empty directory outside every tree "
                 + "(outside/ under the isolation's own), so a program that looks for its project where it runs or above it - a "
                 + "compose file, a package's scripts, a makefile, a repository - finds none of the agents', and each is read first "
-                + "as the policy reads an agent's command - its words, every command it runs, every path a word names, a "
+                + "- its words, every command it runs, every path a word names, a "
                 + "source:target's and a search path's parts among them, and every value the leg's environment gives it. One that "
                 + "names a place in the tree the leg works in, the run's or the main checkout, or a directory holding one, that "
                 + "names a place by what its shell would expand, that moves to a directory that is no whole path, or that cannot "
@@ -655,7 +621,7 @@ public sealed partial class HelpTests
             prose,
             StringComparison.Ordinal);
         Assert.Contains(
-            "agentPolicy.isolation decides each as it decides a launch: where this machine has none, "
+            "agentPolicy.isolation decides each as it decides every run of the agents' work: where this machine has none, "
                 + $"{DssHarness.Core.Agents.Isolation.AgentIsolationMode.Required} fails the step ({HarnessExit.ToolMissing}) with nothing run - a leg whose own cannot "
                 + $"be had, its tree one git does not answer for, is skipped-unavailable - and {DssHarness.Core.Agents.Isolation.AgentIsolationMode.Preferred} runs it "
                 + "outside, each leg's line saying so. The step answers isolation: the mode, with the mechanism and its version, what "
@@ -722,25 +688,20 @@ public sealed partial class HelpTests
             Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
         }
 
-        // The side-tasks topic says the same of what a side-task's words are held to, and where that reading ends.
+        // The side-tasks topic says how run-side-task refuses itself under an agent, and where the policy ends.
         Assert.Contains(
-            "and run-side-task itself, refused to every agent where a word of a command or of a script the policy reads names it or a verb the "
-                + "shell expands may, and refusing itself where it is started under one, whose mark (DSSHARNESS_UNDER_AGENT) a command that sets "
-                + "it, takes it away, may take it away or names it but as data is refused, or where a process of this tool's is among the ones that started it - the "
-                + "process tree, walked parent by parent, a process that took a freed id never read as a parent, the tool's own runtime told by the "
-                + "file it runs where the table gives one (the installed tool, a build's program, the runtime running the tool's assembly) and by "
-                + "its name only where it gives none, so a launcher of the tool's name - a script, another program's shim - is none; one detached from the agent's tree "
-                + "(at, a tmux server, a double fork) is told by the mark alone, and a tree that could not be read is refused saying why; each "
-                + "refusal says which made the command an agent's (the mark, the process of this tool's by its name and id, so a side-task any "
-                + "process of this tool's starts is refused, or why the tree could not be read) and that a person starts one from "
-                + $"{DssHarness.Core.Agents.AgentAncestryAnswer.APersonsShell} - a "
-                + "side-task is a person's own conversation, and no agent starts another. The "
-                + "main tree is the side-task's working directory and holds the credential slots: a command over it whole - named . or given no "
-                + "path, an archive of it or a search - is not told from one over its sources, and reaches their files; and code an interpreter "
-                + "runs (python -c, perl -e, awk's system) or a process apart from the agent's tree does what no word the policy reads says. This "
-                + "is a policy of what a command names, not a sandbox; beneath it, where this machine has one, the operating system's isolation "
-                + "('help agent-clients') hides every credential slot, and every place the user keeps credentials in, from each command - one over the main tree whole finds each slot empty, or is refused it - "
-                + "and keeps it from git's code-running files and the tool's state.",
+            "and run-side-task itself, which refuses itself where it is started under an agent: where its mark (DSSHARNESS_UNDER_AGENT) is set, "
+                + "or where a process of this tool's is among the ones that started it - the process tree, walked parent by parent, a process that "
+                + "took a freed id never read as a parent, the tool's own runtime told by the file it runs where the table gives one (the installed "
+                + "tool, a build's program, the runtime running the tool's assembly) and by its name only where it gives none, so a launcher of the "
+                + "tool's name - a script, another program's shim - is none; one detached from the agent's tree (at, a tmux server, a double fork) "
+                + "is told by the mark alone, and a tree that could not be read is refused saying why; each refusal says which made the command an "
+                + "agent's (the mark, the process of this tool's by its name and id, so a side-task any process of this tool's starts is refused, or "
+                + "why the tree could not be read) and that a person starts one from "
+                + $"{DssHarness.Core.Agents.AgentAncestryAnswer.APersonsShell} - a side-task is a person's own conversation, and no agent starts "
+                + "another. The main tree is the side-task's working directory and holds the credential slots: a build, test or runner the leg "
+                + "tools run over it is the repository's own code, and reads what it opens, for the policy decides what a call names, not what a "
+                + "program reads; what the operating system's isolation holds beneath the policy, 'help agent-clients' says.",
             Prose.Words(HelpText.Of("side-tasks").StandardOutput),
             StringComparison.Ordinal);
     }
@@ -775,7 +736,7 @@ public sealed partial class HelpTests
             "A step's writes is the one source that narrows: where a step has them, a write under its worktree that matches none of their patterns "
                 + "is denied, and so is a delete - but of what the step made itself, a path of its worktree git does not track that was not there when "
                 + $"the step's run began, as its first start records the worktree's untracked paths ({OrchestratorLayout.StepUntrackedFileName} in its "
-                + "directory, which every later attempt, answer and resume reads): what its own commands made anywhere in its worktree it may take "
+                + "directory, which every later attempt, answer and resume reads): what it made itself anywhere in its worktree it may take "
                 + "back - by delete_file, by delete_directory where all a directory holds is that, and from a move's source - while a path git tracks "
                 + "or ignores, or one that was there, stays narrowed, and so does a write over the step's own making, which leaves a path standing "
                 + "outside them; and the reporter's reads are narrowed to the run's directory alone",
@@ -785,8 +746,8 @@ public sealed partial class HelpTests
             "A step's `writes` is the one source that narrows: where a step has them, a write under its worktree that matches none of their "
                 + "patterns is denied, and so is a delete - but of what the step made itself, a path of its worktree git does not track that was "
                 + "not there when the step's run began, as its first start records the worktree's untracked paths "
-                + $"(`{OrchestratorLayout.StepUntrackedFileName}` in its directory, which every later attempt, answer and resume reads): what its own "
-                + "commands made anywhere in its worktree - a build's outputs - it may take back, by `delete_file`, by `delete_directory` where all a "
+                + $"(`{OrchestratorLayout.StepUntrackedFileName}` in its directory, which every later attempt, answer and resume reads): what it made "
+                + "itself anywhere in its worktree - a build's outputs among it - it may take back, by `delete_file`, by `delete_directory` where all a "
                 + "directory holds is that, and from a move's source, while a path git tracks or ignores, or one that was there, stays narrowed, and "
                 + "so does a write over the step's own making, which leaves a path standing outside them; a refusal of such a delete says so.",
             Prose.Document("README.md"),
@@ -814,37 +775,45 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The README and the architecture say the agents' policy as the help does: one policy, default allow except the
-    /// root actions and the restrictions, the command read whole, and the fail-closed rule - and the architecture
-    /// names its owners (<c>AgentPolicy</c>, <c>CommandAnalysis</c>, <c>GlobPattern</c>).
+    /// places no agent reaches and the restrictions, what a call names and nothing else, and the fail-closed rule - and
+    /// the architecture names its owners: <c>AgentPolicy</c>, and <c>CommandAnalysis</c>, the one reader of a command, the
+    /// heavy check's and a set-up's confinement's and never an agent's.
     /// </summary>
     [Fact]
     public async Task TheDocumentsSayTheAgentsPolicy()
     {
-        Assert.Contains("What an agent may do is one policy, the same on every client", Prose.Document("README.md"), StringComparison.Ordinal);
-        Assert.Contains("A repository declares them under `agentPolicy.restrictions`", Prose.Document("README.md"), StringComparison.Ordinal);
-        Assert.Contains("This is policy, not a sandbox", Prose.Document("README.md"), StringComparison.Ordinal);
-        Assert.Contains("Where this tool cannot decide a call it denies it, never allows", Prose.Document("README.md"), StringComparison.Ordinal);
+        var readme = Prose.Document("README.md");
+
+        Assert.Contains(
+            "What an agent may do is one policy, the same on every client: everything is allowed except the places no agent reaches and the "
+                + "restrictions",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains("A repository declares them under `agentPolicy.restrictions`", readme, StringComparison.Ordinal);
+        Assert.Contains(
+            "This is policy, not a sandbox: it decides what a call names - a file tool's path, a search's place, a page's address - never what a "
+                + "program reads by itself",
+            readme,
+            StringComparison.Ordinal);
+        Assert.Contains("Where this tool cannot decide a call it denies it, never allows", readme, StringComparison.Ordinal);
+        Assert.DoesNotContain("root action", readme, StringComparison.Ordinal);
 
         var architecture = Prose.Document("docs", "architecture.md");
 
         Assert.Contains("What an agent of a run may do is one policy, `Agents\\Policy\\AgentPolicy`, the same on every client", architecture, StringComparison.Ordinal);
-        Assert.Contains("read whole before it is matched, `Agents\\Policy\\CommandAnalysis`", architecture, StringComparison.Ordinal);
+        Assert.Contains(
+            "It decides what a call names - a file tool's path, a search's place, a page's address - and nothing else: no agent runs a command",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A command, a step or a line is read by the one reader of a command, `Agents\\Policy\\CommandAnalysis` - the heavy check's, a "
+                + "set-up's confinement's and a runner's start's alike",
+            architecture,
+            StringComparison.Ordinal);
         Assert.Contains("no agent starts while the tool itself runs elevated (`IHostPlatform.IsPrivilegedProcess`", architecture, StringComparison.Ordinal);
         Assert.Contains("Where the policy cannot decide a call it denies it, never allows", architecture, StringComparison.Ordinal);
-
-        // The credential-printing refusal and the quote-aware reading of expansions, in every document that says them.
         Assert.Contains(
-            "and so is any command that prints a credential (`gh auth token`, `gh auth status --show-token` or `-t`, "
-                + "`gh auth git-credential get`, `gh config get oauth_token`, `git credential fill`, and any helper's "
-                + "`git credential-* get` - `credential-store`, `credential-manager`, `credential-osxkeychain` and the rest - each "
-                + "met by its words anywhere after its command, options before or between them; an alias given one - `git config "
-                + "alias.cf 'credential fill'`, `git -c alias...`, `gh alias set` - is read as the command it names where it is "
-                + "given, and `gh alias import` is refused)",
-            Prose.Document("README.md"),
-            StringComparison.Ordinal);
-        Assert.Contains("(`AgentPolicy.CredentialPrintingCommands`, pinned by a test and printed by `help agent-clients`", architecture, StringComparison.Ordinal);
-        Assert.Contains(
-            "an expansion is read only where the shell would make it, for the reader keeps, per word, which of its parts were quoted",
+            "expansion is read only where the shell would make it, for the reader keeps, per word, which of its parts were quoted",
             architecture,
             StringComparison.Ordinal);
     }

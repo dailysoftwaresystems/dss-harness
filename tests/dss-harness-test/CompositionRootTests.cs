@@ -2,6 +2,8 @@ using DssHarness.Core.Application;
 using DssHarness.Core.Commands;
 using DssHarness.Core.Composition;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
@@ -118,6 +120,31 @@ public sealed class CompositionRootTests
     }
 
     /// <summary>
+    /// The file system every service is given shows nothing of a hidden place while the tool acts for isolated work, and
+    /// shows it again after.
+    /// </summary>
+    [Fact]
+    public void TheFileSystemOfTheRoot_ShowsNoHiddenPlace_WhileTheToolActsForIsolatedWork()
+    {
+        using var temp = new TempDirectory();
+        using var provider = new ServiceCollection()
+            .AddDssHarness(new SessionOptions { Command = "test" }, OperationId.New())
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+
+        var files = provider.GetRequiredService<IFileSystem>();
+        var secret = temp.WriteFile(Path.Combine("hidden", "secret.txt"));
+
+        Assert.True(files.FileExists(secret));
+
+        using (TestIsolation.Hiding(temp.Combine("hidden")))
+        {
+            Assert.False(files.FileExists(secret));
+        }
+
+        Assert.True(files.FileExists(secret));
+    }
+
+    /// <summary>
     /// Every use case of the core resolves from the root - each interface that is one, and each class that is one under
     /// no interface of its own - read from the assembly, not listed by hand: a front end reaches the core through these,
     /// and one the root cannot build is a command no front end can run.
@@ -181,6 +208,28 @@ public sealed class CompositionRootTests
 
         Assert.IsNotType<ConsoleHarnessOutput>(provider.GetRequiredService<IHarnessOutput>());
         Assert.NotNull(provider.GetRequiredService<ISuperuserPrompt>());
+    }
+
+    /// <summary>
+    /// The root keeps the records of what each launch's work writes, and the lock of every mirror's place beside them, by
+    /// the account's home as the system keeps it, never by what the process was given: this test process names a state of
+    /// its own in the tool's variable, and the machine gives a home of its own beside the account's, and the records and
+    /// the locks are the account's all the same - where every other process of the account, whatever it was given, keeps
+    /// and holds them.
+    /// </summary>
+    [Fact]
+    public void TheRoot_KeepsTheRecordsAndThePlacesLocks_ByTheAccountsOwnHome_WhateverTheProcessWasGiven()
+    {
+        using var home = new TempDirectory();
+        using var account = new TempDirectory();
+        var cache = OperatingSystem.IsWindows() ? Path.Combine("AppData", "Local") : OperatingSystem.IsMacOS() ? Path.Combine("Library", "Caches") : ".cache";
+
+        using var provider = Root(new HarnessFactory(), Substitute.For<IProcessRunner>(), new HomedPlatform(home.Path, account.Path));
+
+        Assert.Equal(TestHost.UserStateDirectory, Environment.GetEnvironmentVariable(UserState.Variable));
+        Assert.Equal(
+            Path.Combine(account.Path, cache, UserState.IsolationDirectoryName, GitWorkRecords.LocksName),
+            provider.GetRequiredService<GitDirectoryPins>().Locks);
     }
 
     /// <summary>

@@ -39,8 +39,16 @@ public sealed record CodeGraphManifest(
     IReadOnlyDictionary<string, CodeGraphFileEntry> Files,
     string Digest)
 {
-    /// <summary>The schema this build reads and writes.</summary>
-    public const int CurrentSchema = 1;
+    /// <summary>
+    /// The schema this build reads and writes. Schema 3 writes a reference read from a file's own address as written
+    /// (<see cref="CodeImportForms.RelativeAddress"/>) and a Compose service's Dockerfile under its context by the context's
+    /// names (<see cref="ExtractImport.Under"/>) - schema 2 wrote the one resolved against the address and the other as one
+    /// path; schema 2 also writes each text and each list of texts of an extract's record once, a text or a list met again as
+    /// its place (<see cref="StoredTexts"/>); schema 1 wrote every text whole. A build that reads an older schema refuses a
+    /// record of a newer one by this before any record of it is opened, and builds the graph again - for a form it does not
+    /// know would be refused import by import, and a field it does not know skipped, read as an import beside the file.
+    /// </summary>
+    public const int CurrentSchema = 3;
 
     /// <summary>
     /// The implementations the workflow's <c>codebaseGraph.languages</c> named when it was synced; <see langword="null"/>
@@ -112,8 +120,8 @@ public sealed record CodeGraphManifest(
 
         // An earlier build's name of the same extract still reads: the next sync reads its file again, under the name made now.
         return entry.Extract is { } name
-            && name != CodeGraphIds.ExtractName(entry.Blob!, path, language, version.Version)
-            && name != CodeGraphIds.EarlierExtractName(entry.Blob!, path, language, version.Version)
+            && name != CodeGraphIds.ExtractName(entry.Blob!, path, language, version.Version, entry.Settings)
+            && (entry.Settings is not null || name != CodeGraphIds.EarlierExtractName(entry.Blob!, path, language, version.Version))
             ? $"its file '{path}' names the extract '{name}', which is not the one '{language}' at version {version.Version.ToString(CultureInfo.InvariantCulture)} makes of its blob"
             : null;
     }
@@ -149,6 +157,12 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
     /// <summary>Its extract's name under the graph's <c>extracts</c> directory (<see cref="CodeGraphIds.ExtractName"/>), where it was read.</summary>
     public string? Extract { get; init; }
 
+    /// <summary>
+    /// The digest of the settings it was read with, which its extract's name holds (<see cref="GivenSettings.Digest"/>); null
+    /// where it was read with none.
+    /// </summary>
+    public string? Settings { get; init; }
+
     /// <summary>What is wrong with this entry; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => !CodeFileStates.All.Contains(State, StringComparer.Ordinal) ? $"its state is '{State}', which is none of {string.Join(", ", CodeFileStates.All)}"
@@ -158,12 +172,13 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
             : CodeFileStates.Extracted.Contains(State, StringComparer.Ordinal) != (Extract is not null) ? $"it is {State} and {(Extract is null ? "names no extract" : "names an extract")}"
             : CodeFileStates.Extracted.Contains(State, StringComparer.Ordinal) && Language is null ? $"it is {State} and names no implementation"
             : Extract is { } name && OrchestrationRules.RelativePathProblem(name, "its extract's name") is { } path ? path
+            : Settings is not null && Extract is null ? "it names the settings it was read with and no extract"
             : null;
 }
 
 /// <summary>
 /// One file's extract as it is kept, once, under <c>extracts/</c>: the implementation and version that made it, and the
-/// blob and the path it was made for, which are its name.
+/// blob and the path it was made for, and the settings it was read with, which are its name.
 /// </summary>
 /// <param name="Schema">The graph's schema it was written under.</param>
 /// <param name="Language">The implementation that made it.</param>
@@ -174,6 +189,9 @@ public sealed record CodeGraphFileEntry([property: JsonIgnore(Condition = JsonIg
 /// <param name="Extract">The extract, every node's digest set.</param>
 public sealed record CodeGraphStoredExtract(int Schema, string Language, int Version, string Blob, string Path, int Lines, FileExtract Extract)
 {
+    /// <summary>The digest of the settings it was read with (<see cref="GivenSettings.Digest"/>); null where it was read with none.</summary>
+    public string? Settings { get; init; }
+
     /// <summary>What is wrong with this extract; <see langword="null"/> where nothing is.</summary>
     public string? Problem()
         => Schema != CodeGraphManifest.CurrentSchema ? $"its schema is {Schema.ToString(CultureInfo.InvariantCulture)}, and this build reads {CodeGraphManifest.CurrentSchema.ToString(CultureInfo.InvariantCulture)}"
@@ -240,9 +258,25 @@ public sealed record CodeGraphSymbolsFile(
 
         foreach (var node in Nodes)
         {
-            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is not { Count: > 0 })
+            // A set of files names none of them: each is asked of it; and a set of candidates is in no file.
+            if (node is null || string.IsNullOrWhiteSpace(node.Id) || string.IsNullOrWhiteSpace(node.Handle) || node.Paths is null || (node.Paths.Count == 0) != (node.Kind is CodeNodeKinds.Files or CodeNodeKinds.Candidates))
             {
-                return "it holds a node with no id, handle or file";
+                return "it holds a node with no id, handle or file, or a set of files or of candidates that names one";
+            }
+
+            if ((node.Set is null) == (node.Kind == CodeNodeKinds.Files) || (node.Names is not null && node.Kind != CodeNodeKinds.File))
+            {
+                return $"its node '{node.Id}' is a set of files and says none, or says the files of a set or the names of a file and is neither";
+            }
+
+            if ((node.Set?.Problem() ?? node.Names?.Problem()) is { } wrongly)
+            {
+                return $"its node '{node.Id}': {wrongly}";
+            }
+
+            if (node.Set is { } set && set.Id != node.Id)
+            {
+                return $"its node '{node.Id}' is the set of files '{set.Id}', and a set's node is named by the set";
             }
 
             if (!ids.Add(node.Id))
@@ -255,7 +289,7 @@ public sealed record CodeGraphSymbolsFile(
                 return $"its node '{node.Id}' has the handle '{node.Handle}', which another node has: a handle names one node of its view";
             }
 
-            if (node.Kind != CodeNodeKinds.File && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
+            if (node.Kind is not (CodeNodeKinds.File or CodeNodeKinds.Files or CodeNodeKinds.Candidates) && !CodeNodeKinds.Extracted.Contains(node.Kind, StringComparer.Ordinal))
             {
                 return $"its node '{node.Id}' is of the kind '{node.Kind}', which no node of a graph is";
             }
@@ -265,6 +299,21 @@ public sealed record CodeGraphSymbolsFile(
                 || !CodeEdgeKinds.All.Contains(edge.Kind, StringComparer.Ordinal) || !CodeConfidences.All.Contains(edge.Confidence, StringComparer.Ordinal)) is { } wrong)
         {
             return $"its edge '{wrong?.From}' -> '{wrong?.To}' ({wrong?.Kind}, {wrong?.Confidence}) is not one between its nodes of a kind and a confidence an edge has";
+        }
+
+        // A set of candidates is named by its kind and its members, two or more, each its edge of that kind (CodeCandidateSet).
+        var sets = Nodes.Where(node => node.Kind == CodeNodeKinds.Candidates).Select(node => node.Id).ToHashSet(StringComparer.Ordinal);
+        var members = Edges.Where(edge => sets.Contains(edge.From)).GroupBy(edge => edge.From, StringComparer.Ordinal).ToDictionary(set => set.Key, set => set.ToList(), StringComparer.Ordinal);
+
+        foreach (var set in sets)
+        {
+            var named = members.GetValueOrDefault(set) ?? [];
+            List<string> held = [.. named.Select(edge => edge.To).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+
+            if (held.Count < 2 || held.Count != named.Count || named.Any(edge => edge.Kind != named[0].Kind) || CodeCandidateSet.IdOf(named[0].Kind, held) != set)
+            {
+                return $"its node '{set}' is a set of candidates its edges do not name: a set's node is named by its kind and its members, two or more, each one edge of that kind";
+            }
         }
 
         if (External.FirstOrDefault(count => !ids.Contains(count.Key) || count.Value < 0) is { Key: not null } bad)
@@ -318,7 +367,7 @@ public sealed record CodeGraphSymbolsFile(
                 ? StoredName.Against(node.Id, under, Nodes[under].Id)
                 : new StoredName(node.Id);
 
-            lines.Write(new CodeGraphSymbolLine(id, node.Handle, node.Kind, node.Paths));
+            lines.Write(new CodeGraphSymbolLine(id, node.Handle, node.Kind, node.Paths) { Names = node.Names, Set = node.Set });
         }
 
         foreach (var edge in Edges)
@@ -375,7 +424,7 @@ public sealed record CodeGraphSymbolsFile(
         string IdAt(int place, string what)
             => place >= 0 && place < ids.Length ? ids[place] : throw new JsonException(string.Create(CultureInfo.InvariantCulture, $"{what} names node {place}, and it holds {ids.Length}"));
 
-        var nodes = written.Select((line, at) => new CodeGraphSymbolEntry(ids[at], line.Handle, line.Kind, line.Paths)).ToList();
+        var nodes = written.Select((line, at) => new CodeGraphSymbolEntry(ids[at], line.Handle, line.Kind, line.Paths) { Names = line.Names, Set = line.Set }).ToList();
         var edges = new List<CodeEdge>();
 
         for (var at = 0; at < head.Edges; at++)
@@ -434,7 +483,14 @@ public sealed record CodeGraphSymbolsHead(int Schema, string Graph, int Linker, 
 /// <param name="Handle">Its handle.</param>
 /// <param name="Kind">Its kind.</param>
 /// <param name="Paths">The files that declare it.</param>
-internal sealed record CodeGraphSymbolLine(StoredName Id, string Handle, string Kind, IReadOnlyList<string> Paths);
+internal sealed record CodeGraphSymbolLine(StoredName Id, string Handle, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path; <see langword="null"/> where it has none.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds; <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>One edge of a link result, on a line of its file: each node it joins by its place among the file's nodes.</summary>
 /// <param name="From">The place of the node it leaves.</param>
@@ -458,8 +514,15 @@ internal sealed record CodeGraphSignLine(int Node, IReadOnlyList<string> Signs);
 /// <param name="Id">Its id.</param>
 /// <param name="Handle">Its handle in the base (<see cref="CodeGraphIds.Handles"/>).</param>
 /// <param name="Kind">Its kind.</param>
-/// <param name="Paths">The files that declare it.</param>
-public sealed record CodeGraphSymbolEntry(string Id, string Handle, string Kind, IReadOnlyList<string> Paths);
+/// <param name="Paths">The files that declare it; none of a set of files, which are asked of it.</param>
+public sealed record CodeGraphSymbolEntry(string Id, string Handle, string Kind, IReadOnlyList<string> Paths)
+{
+    /// <summary>The names a file is known by besides its path, where a project gives it some; <see langword="null"/> for every other node.</summary>
+    public CodeFileNames? Names { get; init; }
+
+    /// <summary>What a set of files holds (<see cref="CodeNodeKinds.Files"/>); <see langword="null"/> for every other node.</summary>
+    public CodeFileSet? Set { get; init; }
+}
 
 /// <summary>
 /// One agent's view, <c>views/&lt;agent&gt;.json</c>: what its worktree holds that the base does not - each path whose blob

@@ -32,6 +32,30 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("markdown", registry.Languages);
     }
 
+    /// <summary>
+    /// What builds each language's files is projects that implementations read: none where the graph reads none that
+    /// does, and, for a kind that is no language of code, whatever project it is in.
+    /// </summary>
+    [Fact]
+    public void WhatBuildsALanguagesFiles_IsAProjectAnImplementationReads()
+    {
+        var code = CodeGraphExtractors.OfThisBuild.All.Where(extractor => extractor.BuiltBy is not null).ToList();
+
+        Assert.Equal(
+            [
+                "c by ", "cpp by ", "csharp by msbuild", "dart by pubspec", "javascript by npm tsconfig", "php by composer", "python by pyproject",
+                "razor by msbuild", "typescript by npm tsconfig", "vue by npm tsconfig",
+            ],
+            code.Select(extractor => $"{extractor.Language} by {string.Join(' ', extractor.BuiltBy!)}"));
+
+        Assert.All(code.SelectMany(extractor => extractor.BuiltBy!).Distinct(StringComparer.Ordinal), builder =>
+        {
+            var (name, text) = Assert.Single(AffectedFixture.All, fixture => fixture.Language == builder).Sample;
+
+            Assert.Contains(CodeGraphExtractors.OfThisBuild.Find(builder)!.Extract(new CodeFileInput(name, text)).Nodes, node => node.Kind == CodeNodeKinds.Project);
+        });
+    }
+
     /// <summary>Every implementation of the core has a test class of the contract's kit: a language is one class and its tests.</summary>
     [Fact]
     public void EveryImplementation_HasATestClassOfTheKit()
@@ -53,7 +77,7 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("are named 'toy'", refused.Message, StringComparison.Ordinal);
     }
 
-    /// <summary>A name no id and no file name can carry is refused, and so is the core's own name for a file.</summary>
+    /// <summary>A name no id and no file name can carry is refused, and so are the core's own names for a file, a set of files and a set of candidates.</summary>
     /// <param name="language">The name.</param>
     [Theory]
     [InlineData("")]
@@ -62,6 +86,8 @@ public sealed class CodeGraphExtractorsTests
     [InlineData("c#")]
     [InlineData("to-y")]
     [InlineData("file")]
+    [InlineData("files")]
+    [InlineData("candidates")]
     public void ANameNoIdCanCarry_IsRefused(string language)
     {
         var refused = Refused(Fake(language, ".toy"), Fallback());
@@ -106,6 +132,22 @@ public sealed class CodeGraphExtractorsTests
     {
         Assert.Contains("'toy' names 2 of its limits 'branches': each is named once", Refused(Fake("toy", ".toy") with { Help = new("nothing", [("branches", "one thing"), ("macros", "another"), ("branches", "a third")]) }, Fallback()).Message, StringComparison.Ordinal);
         Assert.Equal(["if-branches2", "if-branches2"], new CodeGraphExtractors([Fake("toy", ".toy") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fake("other", ".other") with { Help = new("nothing", [("if-branches2", "a thing")]) }, Fallback()]).All.SelectMany(extractor => extractor.Help.DoesNotSee).Select(limit => limit.Name));
+    }
+
+    /// <summary>
+    /// A kind of settings an implementation takes or gives that is no kind's name is refused, and so is one implementation that
+    /// both takes settings and gives them: the settings a tree's files are read with are known once every file giving them is
+    /// read, so a file that gives them is read by its path and text alone. One that takes and another that gives hold together.
+    /// </summary>
+    [Fact]
+    public void AKindThatIsNoName_AndAnImplementationThatTakesAndGives_AreRefused()
+    {
+        Assert.Contains("'toy' names the kind of settings 'Py test', which is no kind's name", Refused(Fake("toy", ".toy") with { Takes = ["Py test"] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' names the kind of settings '', which is no kind's name", Refused(Fake("toy", ".toy") with { Gives = [""] }, Fallback()).Message, StringComparison.Ordinal);
+        Assert.Contains("'toy' both takes settings and gives them", Refused(Fake("toy", ".toy") with { Takes = ["toy-naming"], Gives = ["other"] }, Fallback()).Message, StringComparison.Ordinal);
+
+        var registry = new CodeGraphExtractors([Fake("toy", ".toy") with { Takes = ["toy-naming"] }, Fake("config", ".cfg") with { Gives = ["toy-naming"] }, Fallback()]);
+        Assert.Equal(["toy-naming"], registry.Find("config")?.Gives);
     }
 
     /// <summary>A registry with no fallback, or two, is refused: one implementation lists every file no other reads.</summary>
@@ -273,6 +315,10 @@ public sealed class CodeGraphExtractorsTests
 
         public CodeGraphExtractorHelp Help { get; init; } = new("nothing", []);
 
+        public IReadOnlyList<string> Takes { get; init; } = [];
+
+        public IReadOnlyList<string> Gives { get; init; } = [];
+
         public FileExtract Extract(CodeFileInput input) => FileExtract.Empty;
     }
 
@@ -417,5 +463,31 @@ public sealed class CodeGraphExtractorsTests
 
         Assert.Contains("MarkdownExtractor", languages);
         Assert.Empty(naming);
+    }
+
+    /// <summary>
+    /// What a reader outside the implementations reads pytest's configuration, its naming and a Python module's top through:
+    /// owners beside the implementations' folder, and the one implementation of a contract the registry holds - Python's - so
+    /// pytest's shards name none of them; and the architecture says so in the names the code gives them.
+    /// </summary>
+    [Fact]
+    public void PytestAndAPythonModulesTop_AreReadOutsideTheImplementations_ThroughOwnersBesideThemAndTheRegistry()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestConfiguration).Namespace);
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestNaming).Namespace);
+        Assert.IsType<PythonExtractor>(Assert.Single(CodeGraphExtractors.OfThisBuild.All.OfType<DssHarness.Core.Codebase.Pytest.IPythonModuleTops>()));
+        Assert.Contains(
+            Prose.Words(
+                "pytest's configuration and naming live beside it alike, in `Codebase\\Pytest\\`: the files pytest takes its options from "
+                + $"and what each sets (`{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}`) and what pytest collects tests by "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}`), each with one owner there, which the readings of Python and "
+                + "of a Python project's files and the runner's pytest shards read through; and what the top of a Python module binds is "
+                + "read outside the graph through the contract the reading of Python implements "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}`), found in the registry - never by naming the "
+                + "implementation."),
+            architecture,
+            StringComparison.Ordinal);
     }
 }

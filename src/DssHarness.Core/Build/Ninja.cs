@@ -1,5 +1,6 @@
 using System.Text.RegularExpressions;
 using DssHarness.Core.Execution;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Text;
 
@@ -511,9 +512,10 @@ internal static class Ninja
         {
             var manifest = NinjaManifest.Read(failed.FileSystem, failed.BuildDirectory);
             var own = Own(failed.Phase.Output.Lines(), program, manifest);
+            var comparison = PathCase.ComparisonOf(PathCase.In(failed.FileSystem, failed.Request.TreeRoot));
             var units = own.Failed
                 .Select(output => manifest.EdgeFor(output) is { Source: { } source } edge && CMakeNinjaRule.Compiles(edge)
-                    ? new FailedUnit(FailedUnits.SourceIn(source, failed.BuildDirectory, failed.Request.TreeRoot), output)
+                    ? new FailedUnit(FailedUnits.SourceIn(source, failed.BuildDirectory, failed.Request.TreeRoot, comparison), output)
                     : new FailedUnit(null, output))
                 .ToList();
 

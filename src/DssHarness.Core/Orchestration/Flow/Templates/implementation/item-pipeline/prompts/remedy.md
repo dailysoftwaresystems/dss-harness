@@ -21,11 +21,11 @@ issue that was there before the run. What the diagnosis found:
 - What must hold when your work is finished, your item's definition of done, checked statement by statement before
   you report: {input.item.done}
 - The tests your change affects, one unit to an entry: {input.item.tests}. The tests they name are yours to write
-  where they are not there yet. The engine tests this item on them alone, with the units your answer's tests add - a
-  test you write under a name they do not hold, or one you find reads what you change - and the round's gate on the
-  units of every item built in the run.
-- Where the item names no test, why its change affects none: {input.item.noTests}. The engine then tests it on none,
-  and its review judges the reason; a test you find your change reaches goes in your answer's tests all the same.
+  where they are not there yet. Your answer's tests add a unit beside them - a test you write under a name they do not
+  hold, or one you find reads what you change.
+- Where the item names no test, why its change affects none: {input.item.noTests}. Its review judges the reason; a
+  test you find your change reaches goes in your answer's tests all the same.
+- How the engine tests this item, its affectedFrom being `{input.affectedFrom}`: {text.affected}
 - The classes of the decisions your item changes, each with its invariant, its one home and its sites:
   {input.item.classes}
 - Where the item decides nothing of the kind, its reason: {input.item.noClass}
@@ -49,15 +49,18 @@ folds your changes into the main tree when you report.
 
 ## How you measure
 
-You cannot run `build`, `test` or `check-mutations` yourself: the engine runs them. Measure with the `measure`
-tool: it takes the leg, its variant, the filter and the cell you are measuring, runs those tests of that leg in the
-tree you work in, and answers what they showed. Your record's `measuredBy` cites the id of the call that measured,
-and its `result` is what that call answered for that cell: `passed` where it passed, `failed-fixed` where it failed
-and you fixed it in this item. A fix is shown, never said: after you fix a failed cell, measure it again - the same
-leg, variant, filter and cell - and the check holds the cell to the newest call of that measurement, which must
-answer passed, for `passed` and `failed-fixed` alike; your record may still cite the call that failed.
-Only a leg this run's configuration declares is measured; a reference that is no declared leg - a tool, a service,
-another implementation - is named unmeasured, with the reason, and so is a cell the tool answers unmeasured.
+You run nothing of your own: you build and test through the engine's tools, each run as the engine runs a leg, in the
+tree you work in. `build_leg` builds the legs it names and tests nothing - a proof that what you wrote builds, naming
+each unit that does not. `measure` takes the leg, its variant, the filter and the cell you are measuring, runs those
+tests of that leg, and answers what they showed, a red leg's answer holding the digest of what it printed. `run_runner`
+runs a runner this run's configuration declares, where it declares one, with the values you give its action's inputs.
+The mutation sweep is the engine's: it runs your arms once your work is folded. Your record's `measuredBy` cites the id
+of the call that measured, and its `result` is what that call answered for that cell: `passed` where it passed,
+`failed-fixed` where it failed and you fixed it in this item. A fix is shown, never said: after you fix a failed cell,
+measure it again - the same leg, variant, filter and cell - and the check holds the cell to the newest call of that
+measurement, which must answer passed, for `passed` and `failed-fixed` alike; your record may still cite the call that
+failed. Only a leg this run's configuration declares is measured; a reference that is no declared leg - a tool, a
+service, another implementation - is named unmeasured, with the reason, and so is a cell the tool answers unmeasured.
 
 ## The class you close
 
@@ -69,7 +72,7 @@ of several is never done. Your test is table-driven over the universe the class 
 says applies that a test can range over: its kinds, formats, entry points, tiers, forms and directions, and each
 further axis a test can - not over the reported case, so a value added to the vocabulary later is covered the day it
 lands. The targets and the configurations it says apply are no rows of a table: the pin covers them by running on each
-leg and in each configuration, as the gate runs it on the legs and the measure tool on a leg in a variant. Where this
+leg and in each configuration, as the gate runs it on the legs and `measure` on a leg in a variant. Where this
 repository keeps mutation arms, your arm mutates the home. Before you report, sweep the neighbours: the same invariant at the other cells, the opposite direction, and the optimised form
 of the same source as `closure.md` names it, on each leg and on each reference separately; fix every failure in this
 item. A cell you cannot measure is named unmeasured, with the reason. Your report carries the record of each class:
@@ -85,8 +88,9 @@ give again.
 
 1. Read the instructions, the failure and the code around what you will change.
 2. Build it, with a test that fails while the failure is there and passes once it is put right. Where no test can
-   show it - a hook, a push - say so, and show what you ran instead.
-3. Build and run your tests, where the repository's tools let you.
+   show it - a hook, a push - say so, and show what shows it instead: a build by `build_leg`, or a runner this run's
+   configuration declares run by `run_runner`.
+3. Build with `build_leg` and run your tests with `measure`, as above. Where you cannot, say why in what you ran.
 4. Work to your item's definition of done: nothing is finished while one of its statements does not hold.
 5. Where the repository keeps a registry and your work calls for a row, file it in the rows directory your run context
    names.

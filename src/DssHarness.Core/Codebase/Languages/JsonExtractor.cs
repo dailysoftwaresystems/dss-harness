@@ -8,11 +8,12 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <c>section</c> over its lines inside the section that holds it, and each scalar key a <c>member</c> SubKind <c>key</c>
 /// named by its path (<c>targets.x64.callingConvention</c>, an item by its place <c>limits[1].value</c>, a name that is
 /// empty or white space in brackets <c>packages[""].name</c>, a name holding a dot or a bracket quoted in brackets
-/// <c>Logging.LogLevel["Microsoft.AspNetCore"]</c>), its value as its summary - every one, however deep. A <c>$schema</c> or a <c>$ref</c> that names another file by a path relative to this one - its <c>#</c> pointer
-/// into that file left out - is an import of it; a pointer into this file alone, an address with a scheme and a rooted path
-/// name none. The named manifests - <c>package.json</c>, <c>tsconfig.json</c>, <c>jsconfig.json</c>, <c>composer.json</c> -
-/// keep their own extractors, an exact name winning over an extension; where the file stops reading as JSON, nothing of it
-/// is read and the line it stops at is marked dynamic, with the reader's reason.
+/// <c>Logging.LogLevel["Microsoft.AspNetCore"]</c>), its value as its summary - every one, however deep. Each reference a
+/// member of it makes of another file, told by the member's name, is an import of that file (<see cref="DataReferences"/>).
+/// The named manifests - <c>package.json</c>, <c>tsconfig.json</c>, <c>jsconfig.json</c>, <c>composer.json</c> - keep their
+/// own extractors, an exact name winning over an extension; a runner's configuration written as JSON imports the files it has
+/// the runner load (<see cref="NpmTools.LoadsOf"/>); where the file stops reading as JSON, nothing of it is read and
+/// the line it stops at is marked dynamic, with the reader's reason.
 /// </summary>
 public sealed class JsonExtractor : ICodeGraphExtractor
 {
@@ -20,7 +21,7 @@ public sealed class JsonExtractor : ICodeGraphExtractor
     public string Language => "json";
 
     /// <inheritdoc/>
-    public int Version => 3;
+    public int Version => 6;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".json", ".jsonc", ".json5");
@@ -30,11 +31,13 @@ public sealed class JsonExtractor : ICodeGraphExtractor
 
     /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and a $schema or a $ref naming another file by a relative path - its # pointer left out - as an import of it",
+        "JSON data files (.json, .jsonc, .json5, comments and trailing commas allowed): each scalar key anywhere in the file, however deep, as a key node named by its path (an item by its place, [0]; a name that is empty or white space, holds a control character, a dot or a bracket quoted in brackets, [\"\"], Logging.LogLevel[\"Microsoft.AspNetCore\"]; the key named by its own name, Microsoft.AspNetCore) with its value as its summary, each member that holds others as a section over its lines inside the one that holds it, and each reference to another file as an import of it, whichever string or list of strings it is, its # pointer and its query left out and its percent-escapes read: a $ref, a $dynamicRef, a $schema, an $include, an extends (tried as written, then with .json), an externalValue, an operationRef, and a member of a discriminator's mapping - the file beside this one, a path looked for anywhere where a / begins it and it has an extension, and, where the file's own $id or the reference says an address, the file whose $id it is; and, of a runner's configuration written as JSON (jest.config.json, .mocharc.json, .mocharc.jsonc, cypress.json, vitest.workspace.json), each file the strings of its setupFiles, setupFilesAfterEnv, globalSetup, globalTeardown, require, file, supportFile, testEnvironment, environment, transform, moduleNameMapper, resolver, runner, testRunner, testSequencer and snapshotResolver name, however deep, and however deep in their lists and objects - each of those inside what another loads that one's alone, each value read once - from the root the object holding it gives as its runner reads one (jest.config.json's rootDir, of that configuration or project alone; vitest.workspace.json's root, the nearest of that object and those around it), or its directory where none is given, as package.json's sections' are read",
         [
             new CodeGraphLimit("json5", "what JSON5 writes that JSON does not - an unquoted name, a single-quoted string, a hexadecimal number - and any other text that is no JSON: where the reader stops, nothing in it is read, the line it stops at marked dynamic with the reader's reason") { Signs = [DataNodes.Stop] },
-            ("external-refs", "a $ref of a pointer into this file, of an address with a scheme (https:, urn:) or of a rooted path: no import"),
+            ("external-refs", "a reference that is a pointer into this file, one of an address no file of the tree gives as its $id, and one an $id below the top of a file moves"),
+            ("plain-strings", "a path any other member holds, but those a runner's configuration has it load - a file is one only to the code that reads it, whose own join of it is read there: no edge from this file"),
             ("manifests", "the named manifests - package.json, tsconfig.json, jsconfig.json, composer.json - which their own extractors read"),
+            new CodeGraphLimit("runner-loads", "what a runner's configuration has the runner load in a file the reader stops in, or named from a root that is no string or one from the root of a disk: marked dynamic, and it may be any file of the projects the file is built with, so a change of any of them is in doubt for their tests") { Signs = [NpmTools.RunnerLoad] },
         ]);
 
     /// <inheritdoc/>
@@ -45,47 +48,62 @@ public sealed class JsonExtractor : ICodeGraphExtractor
         var lines = input.Lines;
         var root = JsonOutline.LoadAny(input.Text, lenient: true, out var stop);
         var nodes = new DataNodes(Language, input.Path, lines.Count);
-        var imports = new List<ExtractImport>();
+        var links = new FileLinks(input.Path, lines.Count);
+        var references = new DataReferences(input.Path, links, root?[DataReferences.Id]?.NonEmpty);
+
+        var runner = NpmTools.IsRunnerConfiguration(CodeGraphIds.FileName(input.Path));
 
         if (root is not null)
         {
             nodes.Walk(new Value(root));
-            Imports(root, lines.Count, imports);
+            Refer(root, references);
+
+            if (runner)
+            {
+                NpmTools.LoadsOf(new Value(root), CodeGraphIds.FileName(input.Path), links, nodes);
+            }
         }
 
         if (stop is not null)
         {
             nodes.Stopped(stop.Line, stop.Detail is { } detail ? $"the file stops reading as JSON here ({detail}), and nothing of it is read" : stop.Why);
+
+            // Nothing of a runner's configuration is read: what it has the runner load may be any file of its projects.
+            if (runner)
+            {
+                nodes.Wide(stop.Line, "what the runner loads, in a file that stops reading as JSON", NpmTools.RunnerLoad);
+            }
         }
 
         return new FileExtract([.. nodes.Nodes])
         {
-            Imports = imports,
+            AddressRoots = references.Roots,
+            Imports = links.Imports,
+            Paths = links.Paths,
             Dynamic = nodes.Dynamic,
         };
     }
 
     /// <summary>
-    /// Each <c>$schema</c> and <c>$ref</c> anywhere in <paramref name="root"/> that names another file by a path relative to
-    /// this one, as an import of it: its <c>#</c> pointer into that file and its <c>?</c> query left out; one that is a
-    /// pointer into this file alone, an address with a scheme, a rooted path or a protocol-relative one names none. Read in
-    /// the order the file writes them, however deep, on a stack of its own.
+    /// Each reference anywhere in <paramref name="root"/>: each string at the place of one (<see cref="DataReferences.At"/>),
+    /// its member's value or an item of the list that is. Read in the order the file writes them, however deep, on a stack
+    /// of its own.
     /// </summary>
-    private static void Imports(JsonOutlineValue root, int lineCount, List<ExtractImport> imports)
+    private static void Refer(JsonOutlineValue root, DataReferences references)
     {
         // Each value, then what it holds in turn before the value after it: the first written read first, so pushed last.
-        // A property's own import comes as its value is reached, before what that value holds.
-        var pending = new Stack<(string? Name, JsonOutlineValue Value)>([(null, root)]);
+        // An item is of the member its list is the value of.
+        var pending = new Stack<(string? Member, DataReferencePlace Place, JsonOutlineValue Value)>([(null, DataReferencePlace.Elsewhere, root)]);
 
         while (pending.TryPop(out var at))
         {
-            if (at.Name is "$schema" or "$ref" && at.Value.NonEmpty is { } written && Local(written) is { } target)
+            if (at.Place == DataReferencePlace.Reference && at.Value.NonEmpty is { } written)
             {
-                imports.Add(new ExtractImport(CodeImportForms.Relative, target, FileExtract.LineWithin(at.Value.Line, lineCount)));
+                references.Add(written, at.Value.Line, at.Member == DataReferences.Extends ? ".json" : null);
             }
 
-            var held = at.Value.Properties?.Select(property => ((string?)property.Name, property.Value))
-                ?? (at.Value.Items ?? []).Select(item => ((string?)null, item));
+            var held = at.Value.Properties?.Select(property => ((string?)property.Name, DataReferences.At(property.Name, at.Place), property.Value))
+                ?? (at.Value.Items ?? []).Select(item => (at.Member, DataReferences.At(null, at.Place), item));
 
             foreach (var next in held.Reverse())
             {
@@ -94,20 +112,14 @@ public sealed class JsonExtractor : ICodeGraphExtractor
         }
     }
 
-    /// <summary>The file <paramref name="written"/> names by a path relative to this one, its pointer and query left out; <see langword="null"/> where it names none.</summary>
-    private static string? Local(string written)
-    {
-        var path = written.Split('#', 2)[0].Split('?', 2)[0];
-
-        return path.Length == 0 || path[0] is '/' or '\\' || path.Contains(':', StringComparison.Ordinal) ? null : path;
-    }
-
     /// <summary>A JSON value as a walk of its keys reads it (<see cref="IDataValue"/>).</summary>
     private sealed class Value(JsonOutlineValue value) : IDataValue
     {
         public bool Holds => value.Kind is JsonValueKind.Object or JsonValueKind.Array;
 
         public string? Text => value.Text;
+
+        public string? String => value.Kind == JsonValueKind.String ? value.Text : null;
 
         public int End => Math.Max(value.Line, value.End);
 

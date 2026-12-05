@@ -11,8 +11,8 @@ namespace DssHarness.Core.Agents.Isolation;
 /// where its cache is, pointed inside the cache directory of the child's write scope (<see cref="Directory"/>) - never at the
 /// user's own cache. A package or build cache is code a later build runs: a package the global NuGet folder holds is
 /// restored without a check and its build files run, a crate's or a module's extracted sources are compiled as they lie,
-/// a wheel or an object file is used as it is. Written by an agent's commands, the user's own cache would carry what they
-/// planted into every build outside, so the user's caches stay read-only and isolated children are given caches of their
+/// a wheel or an object file is used as it is. Written by the agents' work as it is built, tested and run, the user's own
+/// cache would carry what it planted into every build outside, so the user's caches stay read-only and isolated children are given caches of their
 /// own, which nothing outside the isolation reads. Cargo, Gradle and Dart's pub keep their caches in a home of theirs,
 /// which the variable moves whole, so what the user keeps there - a registry, a property, a tool pub activated - is not
 /// read inside; Maven's local repository has no variable of its own, so a Maven build inside finds the
@@ -39,7 +39,7 @@ public static class IsolationCaches
     /// <summary>The ending of the file beside a scope's cache directory that names the places its scope writes, one to a line.</summary>
     public const string ScopeRecordExtension = ".scope";
 
-    /// <summary>The directory under the isolation's own that holds each launch's temporary directory.</summary>
+    /// <summary>The directory under the isolation's own that holds each execution's temporary directory.</summary>
     public const string TempDirectory = "tmp";
 
     /// <summary>

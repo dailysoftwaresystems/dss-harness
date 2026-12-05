@@ -3,7 +3,7 @@ using DssHarness.Core.Codebase.Languages;
 
 namespace DssHarness.Tests;
 
-/// <summary>Markdown's outline, held to the contract's kit, and the rules of its own the kit does not name.</summary>
+/// <summary>Markdown's outline and its links, held to the contract's kit, and the rules of the outline the kit does not name (its links': <see cref="MarkdownLinksTests"/>).</summary>
 public sealed class MarkdownExtractorTests : CodeGraphExtractorContractTests<MarkdownExtractor>
 {
     private const string Guide = """
@@ -83,6 +83,23 @@ public sealed class MarkdownExtractorTests : CodeGraphExtractorContractTests<Mar
         ## End
         """;
 
+    private const string Links = """
+        ---
+        title: Links
+        ---
+
+        # Links
+
+        See the [guide](guide.md#install "How to"), ![its picture](img/guide.png) and
+        > - [every part](parts/), [the title][readme] or <a href="notes.md">the notes</a>,
+        not `[this](never.md)` nor <!-- [this](never.md) --> <https://example.com/never.md>.
+
+            [nor](never.md)
+
+        [readme]: </README.md>
+          (from the root)
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
@@ -122,6 +139,25 @@ public sealed class MarkdownExtractorTests : CodeGraphExtractorContractTests<Mar
                 new("markdown:docs/notes.md#Intro/End", CodeNodeKinds.Section, (25, 25)),
             ],
         },
+        new("docs/links.md", Links)
+        {
+            Nodes = [new("markdown:docs/links.md#Links", CodeNodeKinds.Section, (5, 14))],
+            Edges =
+            [
+                new("file:docs/links.md", "file:docs/guide.md", CodeEdgeKinds.Imports, 7, CodeConfidences.Exact),
+                new("file:docs/links.md", "files:docs/parts/**", CodeEdgeKinds.Reads, 8, CodeConfidences.Exact),
+                new("file:docs/links.md", "file:docs/notes.md", CodeEdgeKinds.Imports, 8, CodeConfidences.Exact),
+                new("file:docs/links.md", "file:README.md", CodeEdgeKinds.Imports, 13, CodeConfidences.Exact),
+            ],
+        },
+        new("docs/parts/one.md", "# One\n\nBack to [the links](../links.md).\n")
+        {
+            Edges = [new("file:docs/parts/one.md", "file:docs/links.md", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact)],
+        },
+
+        // One file linked twice on a line, which names it once: a change of how a link named again is kept is a change of the
+        // stored extract.
+        new("docs/parts/two.md", "# Two\n\nSee [one](one.md), and [one again](one.md).\n"),
     ];
 
     /// <summary>
@@ -197,5 +233,31 @@ public sealed class MarkdownExtractorTests : CodeGraphExtractorContractTests<Mar
         var face = Assert.Single(Extractor.Extract(new CodeFileInput("faces.md", written)).Nodes);
 
         Assert.Equal(($"# {faces}", faces), (face.Signature, face.Summary));
+    }
+
+    /// <summary>
+    /// A heading's title is whole, whichever way it is written, and is held once, however many headings its section holds:
+    /// the names of one inside it hold no more than the mark that parts them and its own title.
+    /// </summary>
+    [Fact]
+    public void AHeadingsTitle_IsWhole_AndHeldOnceWhateverItsSectionHolds()
+    {
+        var title = new string('t', 10_000);
+        var extract = Extractor.Extract(new CodeFileInput("deep.md", $"# {title}\n" + string.Concat(Enumerable.Range(0, 100).Select(at => $"## s{at}\n"))));
+
+        Assert.Equal(
+            [.. Enumerable.Range(0, 100).Select(at => ($"markdown:deep.md#{title}/s{at}", $"deep.md#{title}/s{at}"))],
+            extract.Nodes.Skip(1).Select(node => (node.Id.Whole(), node.Qualified.Whole())));
+        Assert.All(extract.Nodes.Skip(1), node => Assert.Equal((node.Name.Length + 1, node.Name.Length + 1), (node.Id.Held, node.Qualified.Held)));
+
+        const char Cut = (char)0xD800;
+        const char Whole = (char)0xFFFD;
+
+        var text = $"# a{Cut}b\n\nc{Cut}d\n---\n";
+        var input = new CodeFileInput("cut.md", text);
+        var cut = Extractor.Extract(input);
+
+        Assert.Equal([$"a{Whole}b", $"c{Whole}d"], cut.Nodes.Select(node => node.Name));
+        Assert.Null(cut.WithDigests(input.Text).Problem(Extractor.Language, input.Lines.Count));
     }
 }

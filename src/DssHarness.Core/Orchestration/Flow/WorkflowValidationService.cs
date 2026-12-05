@@ -22,7 +22,8 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// schema a step names is one the engine reads, and that
 /// what the definition asks of the configuration holds: the legs and runners it names are
 /// declared, a runner that writes the tree works in an agent's worktree, a commit step fills the
-/// commit template, and the agents a run makes are named within the worktrees' bound.
+/// commit template, the agents a run makes are named within the worktrees' bound, and where it runs
+/// tests in shards that nothing says how to split, a step of it builds a way.
 /// </remarks>
 public interface IWorkflowValidationService : DssHarness.Core.Application.IUseCase
 {
@@ -60,7 +61,10 @@ public sealed record WorkflowRunRecord(WorkflowDefinition Definition, WorkflowCa
 
 /// <summary>What checking one declared workflow found.</summary>
 /// <param name="Name">The workflow, as <c>workflows</c> declares it.</param>
-/// <param name="Lines">One line saying what it is, where it holds, and one line for each of its agents' models and levels; one line for each problem, where it does not.</param>
+/// <param name="Lines">
+/// One line saying what it is, where it holds, and under it one for each workflow it uses, each test step asking for more
+/// shards than may run at once, and each of its agents' models and levels; one line for each problem, where it does not.
+/// </param>
 public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
 {
     /// <summary>Whether it holds: its first line says so, whatever its agents' models and levels add under it.</summary>
@@ -87,6 +91,15 @@ public sealed record WorkflowCheck(string Name, IReadOnlyList<string> Lines)
 
     /// <summary>Whether the check went to resolve a remote use, reading the workflow cache and fetching into it, whether or not the workflow holds.</summary>
     public bool ResolvedRemote { get; init; }
+
+    /// <summary>
+    /// What the agents' files of the remote workflows the run began with held that this build retired, each dropped as it
+    /// was read (<see cref="DefinitionReading.Kept"/>) and said in the one sentence (<see cref="FrozenDefinition.Dropped"/>),
+    /// each once: what the session that goes on with the run says, beside what its frozen definition dropped. Empty where
+    /// the check goes on with no run, or the definition does not hold. The workflows' own files drop the same steps the
+    /// frozen definition holds, and are said there.
+    /// </summary>
+    public IReadOnlyList<string> Dropped { get; init; } = [];
 }
 
 /// <summary>What checking a repository's workflows found, workflow by workflow.</summary>
@@ -219,7 +232,7 @@ public sealed class WorkflowValidationService(
         if (!_named.IsFile(file, out var unlooked))
         {
             return new WorkflowCheck(name, [unlooked is null
-                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is the implementation one"
+                ? $"{Shown(name)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships ({string.Join(" or ", WorkflowTemplates.ShippedWorkflows)})"
                 : $"{Shown(name)} could not be looked at: {unlooked}"]);
         }
 
@@ -280,6 +293,13 @@ public sealed class WorkflowValidationService(
         // agent's models and levels where it holds.
         var resolved = DssHarness.Core.Agents.AgentProviders.Resolve(context.Config);
 
+        // An agent's file of a remote workflow the run began with is one an earlier release may have kept: what this build
+        // retired since is dropped as it is read, never refused, and kept here for the session to say. Every other file is
+        // one a person edits, each retired setting refused.
+        var kept = DefinitionReading.Kept();
+        DefinitionReading Reading(string? owner)
+            => owner is not null && WorkflowRemote.Is(owner) && WorkflowRemoteResolution.Holding(fetched, owner) is { BegunWith: true } ? kept : DefinitionReading.Edited;
+
         var problems = new List<string>(WorkflowValidator.Validate(
             definition,
             context.Config.Commit.Template is not null,
@@ -287,8 +307,11 @@ public sealed class WorkflowValidationService(
             resolved.Providers,
             _extractors.Languages,
             Web.Search.WebSearchSources.Of(context.Config, Web.Search.WebSearchKinds.OfThisBuild),
-            new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot)));
+            new AgentSkills(_fileSystem, _platform, context.Layout.RepositoryRoot),
+            new ConfiguredRunnerFacts(context.Config),
+            Reading));
         problems.AddRange(Files(definition, directory, name, context, context.Config, fetched));
+        problems.AddRange(FlowShards.Problems(definition, context.Config, context.Layout.RepositoryRoot, _fileSystem));
 
         // The key slot's own problems - a name declared twice, a line that defines nothing - are the configuration's,
         // said where the definition is checked; which names it holds is no problem at all, so a machine that only
@@ -303,7 +326,8 @@ public sealed class WorkflowValidationService(
         }
 
         // The recovery is counted apart: its steps run only where something failed. Under the one line that says the
-        // definition holds, each agent's models and the level each runs at, resolved the same check resolved them - a
+        // definition holds, what each use resolved to, each step whose shards its processes hold back, and each agent's
+        // models and the level each runs at, resolved the same check resolved them - a
         // step's keys over its agent definition's - the prices of the models a step may run on, and the keys a step's
         // model would read that no file of the slot declares, with the steps that would read them.
         var steps = Count(definition.Steps);
@@ -312,8 +336,8 @@ public sealed class WorkflowValidationService(
         var recovery = definition.Recover is null ? string.Empty : $", {recovering} recovering";
         IReadOnlyList<string> agents = resolved.Providers is { } providers
             ? [
-                .. WorkflowValidator.ModelLevels(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched)),
-                .. Prices(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched)),
+                .. WorkflowValidator.ModelLevels(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched), Reading),
+                .. Prices(definition, providers, (named, owner) => TextOf(named, owner, name, directory, context, fetched), Reading),
                 .. MissingKeys(definition, providers, slot),
             ]
             : [];
@@ -322,6 +346,7 @@ public sealed class WorkflowValidationService(
             [
                 $"ok {Shown(name)} ({steps} step{(steps == 1 ? string.Empty : "s")}{recovery}, {reasons} reasoning)",
                 .. ResolutionsOf(definition, remoteResolutions),
+                .. ShardsHeldBack(definition),
                 .. agents,
             ])
         {
@@ -329,6 +354,7 @@ public sealed class WorkflowValidationService(
             Directory = directory,
             Remotes = remoteResolutions,
             ResolvedRemote = asked,
+            Dropped = kept.Dropped,
         };
     }
 
@@ -402,12 +428,24 @@ public sealed class WorkflowValidationService(
     }
 
     /// <summary>
+    /// One line for each test step of <paramref name="definition"/> that asks for more shards than the parallel processes
+    /// it counts against (<see cref="FlowUse.ParallelProcessesOf"/>): so many run beside each other and no more, which
+    /// holds and is easily not what was meant.
+    /// </summary>
+    private static IEnumerable<string> ShardsHeldBack(WorkflowDefinition definition)
+        => FlowScope.Declared(definition)
+            .Where(declared => declared.Step is { Type: "test", Shards: not null })
+            .Select(declared => (declared.Path, Shards: declared.Step.Shards!.Value, Processes: FlowUse.ParallelProcessesOf(definition, declared.Path)))
+            .Where(step => step.Shards > step.Processes)
+            .Select(step => $"'{step.Path}' asks for {step.Shards} shards, and maxParallelProcesses lets it run no more than {step.Processes} of them at once");
+
+    /// <summary>
     /// One line for each provider whose models a step of the definition may run on: whether each of those models has a
     /// price, and when the provider's numbers were read - by the one line the listing says it in.
     /// </summary>
-    private static IEnumerable<string> Prices(WorkflowDefinition definition, DssHarness.Core.Agents.AgentProviders providers, Func<string, string?, string?>? files)
+    private static IEnumerable<string> Prices(WorkflowDefinition definition, DssHarness.Core.Agents.AgentProviders providers, Func<string, string?, string?>? files, Func<string?, DefinitionReading> reading)
     {
-        var models = WorkflowValidator.ModelsRunOn(definition, providers, files);
+        var models = WorkflowValidator.ModelsRunOn(definition, providers, files, reading);
 
         foreach (var provider in providers.Providers)
         {

@@ -6,35 +6,102 @@ namespace DssHarness.Core.Execution;
 /// The operating system's isolation every phase a leg's work starts runs inside, for as long as that work runs: entered by
 /// the run of a leg of a run's machine step on this machine (<see cref="Runs.LegRunRequest.Isolation"/>), read by
 /// <see cref="PhaseRunner"/> for each phase that names none of its own and is not left running. The work of one leg holds
-/// its own: legs run at once, each in a flow of its own, and what one enters never reaches another's.
+/// its own: legs run at once, each in a flow of its own, and what one enters never reaches another's. What the tool itself
+/// reads for that work it reads as the work would, with nothing in a place the isolation hides
+/// (<see cref="Agents.Isolation.IsolatedFiles"/>).
 /// </summary>
 /// <remarks>
-/// Held for the work alone - the configure, build and test commands, a runner's steps, a sweep's arms - and never for a
-/// set-up's lines, which the configuration gives and which bring up what outlives the leg, nor for the tool's own git and
-/// transports, which start no phase.
+/// Held for the work alone - the configure, build and test commands, a runner's steps, a sweep's arms, and each program
+/// asked what they are to do (<see cref="RunAsync"/>) - and never for a set-up's lines, which the configuration gives and
+/// which bring up what outlives the leg, nor for the tool's own git and transports, which start no phase.
 /// </remarks>
 public static class PhaseIsolation
 {
-    private static readonly AsyncLocal<ProcessIsolation?> Ambient = new();
+    private static readonly AsyncLocal<HeldIsolation?> Ambient = new();
 
     /// <summary>The isolation the phases started here run inside; null where none is held.</summary>
-    public static ProcessIsolation? Current => Ambient.Value;
+    public static ProcessIsolation? Current => Ambient.Value?.Isolation;
 
-    /// <summary>Holds <paramref name="isolation"/> for every phase started in this flow until the answer is disposed.</summary>
+    /// <summary>The same, as it was entered; null where none is held.</summary>
+    internal static HeldIsolation? Held => Ambient.Value;
+
+    /// <summary>
+    /// Holds <paramref name="isolation"/> for every phase started in this flow until the answer is disposed. Not held where
+    /// a place of the isolation's own stands by a drive letter whose device this tool cannot tell: refused by name, before
+    /// any work is held over it (<see cref="IsolationNotHeldException"/>).
+    /// </summary>
     /// <param name="isolation">The isolation.</param>
+    /// <param name="dosDevice">What a drive letter's device is linked to (<see cref="SpeltPath.DosDeviceOf"/>); the system's own where left out, or what a test stands in for it.</param>
     /// <returns>What puts back the isolation held before.</returns>
-    public static IDisposable Enter(ProcessIsolation isolation)
+    /// <exception cref="IsolationNotHeldException">A place of the isolation's own is on a device that is neither a disk of this machine's nor a share's.</exception>
+    public static IDisposable Enter(ProcessIsolation isolation, Func<string, string?>? dosDevice = null)
     {
         ArgumentNullException.ThrowIfNull(isolation);
 
+        // A place of the isolation's own behind a drive letter whose device this tool cannot tell would be hidden as another
+        // machine's the whole while, and every path of the tool's own there would name nothing: refused here, by name.
+        if (SpeltPath.UntoldDrive(Own(isolation.Profile), dosDevice ?? SpeltPath.DosDeviceOf) is { } untold)
+        {
+            throw new IsolationNotHeldException(untold.Path, untold.Drive.Letter, untold.Drive.Device);
+        }
+
+        return Set(new HeldIsolation(isolation));
+    }
+
+    /// <summary>
+    /// The places the isolation calls its own: those whose writes it decides, those the child reads as they stand wherever the
+    /// mechanism gives it a place of its own in their stead, and its own temporary directory where it has one.
+    /// </summary>
+    private static IEnumerable<string?> Own(IsolationProfile profile)
+        => [.. profile.Writes.Select(write => (string?)write.Path), .. profile.Reads.Select(read => (string?)read), profile.Temp];
+
+    /// <summary>
+    /// Holds <paramref name="held"/> as <see cref="Enter(ProcessIsolation, Func{string, string?})"/> holds one, or none where it is null: for what
+    /// is asked for a leg's work in another flow than the one that holds it, as of a watch that began there.
+    /// </summary>
+    /// <param name="held">What was held there.</param>
+    /// <returns>What puts back the isolation held before.</returns>
+    internal static IDisposable Enter(HeldIsolation? held) => Set(held);
+
+    /// <summary>
+    /// Holds none until the answer is disposed: for what the tool reads by itself of a hidden place, and hands on masked -
+    /// the runner's secrets - never for a path that anything else names.
+    /// </summary>
+    /// <returns>What puts back the isolation held before.</returns>
+    public static IDisposable Leave() => Set(null);
+
+    /// <summary>
+    /// Runs <paramref name="request"/>, a program asked about the work rather than a phase of it - a compiler its version,
+    /// ninja its records, ctest its tests - inside the isolation that is held: the work's own files name that program, or say
+    /// what it runs.
+    /// </summary>
+    /// <param name="runner">Runs it.</param>
+    /// <param name="request">The program, where it names no isolation of its own.</param>
+    /// <param name="cancellationToken">Ends it.</param>
+    internal static Task<ProcessResult> RunAsync(IProcessRunner runner, ProcessRequest request, CancellationToken cancellationToken)
+        => runner.RunAsync(request with { Isolation = request.Isolation ?? Current }, cancellationToken);
+
+    private static Left Set(HeldIsolation? isolation)
+    {
         var before = Ambient.Value;
         Ambient.Value = isolation;
 
         return new Left(before);
     }
 
-    private sealed class Left(ProcessIsolation? before) : IDisposable
+    private sealed class Left(HeldIsolation? before) : IDisposable
     {
         public void Dispose() => Ambient.Value = before;
     }
+}
+
+/// <summary>
+/// An isolation that is held (<see cref="PhaseIsolation"/>): what the tool works out of its work's files is worked out anew
+/// each time it is asked, as what it lets that work write can change at any moment (<see cref="Agents.Isolation.HiddenPlaces.Of"/>).
+/// </summary>
+/// <param name="isolation">The isolation.</param>
+internal sealed class HeldIsolation(ProcessIsolation isolation)
+{
+    /// <summary>The isolation.</summary>
+    public ProcessIsolation Isolation { get; } = isolation;
 }

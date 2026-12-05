@@ -84,7 +84,7 @@ public sealed record SideTaskCall(
 /// <param name="ProgramVersion">Its version, where it was made ready.</param>
 /// <param name="Ground">What the agent works under.</param>
 /// <param name="RunsOn">What the person asked, which a <c>--resume</c> goes on with.</param>
-/// <param name="Isolation">The operating system's isolation the agent's commands run under, or why none.</param>
+/// <param name="Isolation">The operating system's isolation the agent's launch runs under, or why none.</param>
 internal sealed record SideTaskSetUp(
     AgentResolution Resolution,
     IReadOnlyList<AgentRunEntry> Order,
@@ -116,6 +116,11 @@ internal sealed record SideTaskSetUp(
 /// <param name="ancestry">Tells, by the process tree, whether a process of this tool's started this one - the engine an agent's child runs under.</param>
 /// <param name="isolation">Decides the operating system's isolation the side-task's agent runs under.</param>
 /// <param name="graph">The one graph service every codebase graph is read and written by, the side-task's own among them.</param>
+/// <param name="legTools">Builds the leg tools the side-task's agent is given where the repository declares legs and the agent runs, as a reason step's are.</param>
+/// <param name="children">
+/// Ends what an earlier process of a side-task left running - the groups its leg tools' work leads, recorded in its own
+/// directory - once that process has gone, as every command over an orchestrator ends what its steps left.
+/// </param>
 /// <param name="clock">Tells when each turn began and what the balancing of keys reads.</param>
 /// <param name="environment">Reads this process's environment, where the mark of an agent's child is looked for.</param>
 public sealed class SideTaskService(
@@ -134,6 +139,8 @@ public sealed class SideTaskService(
     AgentAncestry ancestry,
     Isolation.IAgentIsolation isolation,
     Codebase.ICodebaseGraphService graph,
+    FlowLegTools legTools,
+    ChildSessions children,
     TimeProvider? clock = null,
     Func<string, string?>? environment = null) : ISideTaskService
 {
@@ -172,7 +179,8 @@ public sealed class SideTaskService(
     /// </summary>
     public const string AgentSystemPrompt =
         "You are the agent of a DssHarness side-task: a conversation with one person over this repository's main tree. "
-        + "Answer the person directly, and read, change and run what the task needs, as the person's own session could. "
+        + "Answer the person directly, and read, change, build and test what the task needs with the DssHarness tools you are given - "
+        + "never a shell or a program of your own. Nothing you change is committed by you: the person commits it. "
         + "There is no workflow, no step and no output shape: your answer is text for the person. "
         + "Every action you ask for is decided and recorded by DssHarness.";
 
@@ -192,6 +200,8 @@ public sealed class SideTaskService(
     private readonly OrchestrationStore _store = store ?? throw new ArgumentNullException(nameof(store));
     private readonly WebSearchKeys _webKeys = webKeys ?? throw new ArgumentNullException(nameof(webKeys));
     private readonly IFileSystem _fileSystem = fileSystem ?? throw new ArgumentNullException(nameof(fileSystem));
+    private readonly FlowLegTools _legTools = legTools ?? throw new ArgumentNullException(nameof(legTools));
+    private readonly ChildSessions _children = children ?? throw new ArgumentNullException(nameof(children));
 
     // This machine's limit on a path's length - the one owner of it - which a new side-task's records are held to.
     private readonly IPathBudget _paths = new PathBudget(platform ?? throw new ArgumentNullException(nameof(platform)));
@@ -319,6 +329,23 @@ public sealed class SideTaskService(
             return Unwritten(new CommandOutcome(ex.ExitCode, ex.Message));
         }
 
+        // What an earlier process of the side-task this command names - opened again, or begun by the person's name - left
+        // running once it had gone, the groups its leg tools' work leads, recorded in its own directory, is ended before
+        // anything of this command runs or the side-task is claimed, as every command over an orchestrator ends what its
+        // steps left; a name derived for a new side-task is one no entry holds, so it holds no records. One that holds this
+        // very process refuses the side-task, nothing changed: its work would run inside what the next command run from
+        // outside ends.
+        if ((call.Resume ?? call.Name) is { } named)
+        {
+            var own = SideTaskLayout.Of(context.Layout, named);
+            var swept = await _children.SweepAsync(own, RunCommand).ConfigureAwait(false);
+
+            if (swept.Refusal($"side-task '{named}' was not opened", "its work inside it would be ended with it by the next command run from outside", RunCommand) is { } holding)
+            {
+                return Told(CommandOutcome.Refused(holding), call.Json, own);
+            }
+        }
+
         // What the side-task keeps going on its web search: every source turned on, each key read as a step's is; the mask
         // its records and its answers are held to, a step's - every secret the configuration appoints that the slot
         // answers, and every form each search key is sent in (ReasonLaunch.Mask); and the names the configuration
@@ -370,8 +397,17 @@ public sealed class SideTaskService(
 
         try
         {
-            var tasks = new SideTaskStore(_fileSystem).List(root)
-                .Select(listed => (listed.Layout, listed.Record, Open: owner.Open(listed.Layout)))
+            var listed = new SideTaskStore(_fileSystem).List(root);
+
+            // What an earlier process of each side-task left running once it had gone is ended first, as list-orchestrator
+            // ends what every run's steps left.
+            foreach (var (layout, _) in listed)
+            {
+                await _children.SweepAsync(layout, ListCommand).ConfigureAwait(false);
+            }
+
+            var tasks = listed
+                .Select(one => (one.Layout, one.Record, Open: owner.Open(one.Layout)))
                 .ToList();
 
             return SideTaskReports.List(root, tasks, json);
@@ -544,7 +580,20 @@ public sealed class SideTaskService(
                 (runsOn, form, token) => SetUpAsync(common, runsOn, layout.Name, form, token),
                 spend.RecordingIn(common.Context.Layout),
                 own,
-                withoutGraph);
+                withoutGraph,
+
+                // The leg tools, by the ground each turn runs on, as a reason step's: run in the main tree the side-task works
+                // over, as the person's own build there would - its legs holding the lock on the main tree once each that
+                // works in it is admitted, as the call's runtime hands it - each call's records kept in the side-task's own.
+                ground => _legTools.Of(new FlowLegToolsGround(
+                    common.Context,
+                    common.Context.Layout.MainCheckoutRoot,
+                    LocalCopy: false,
+                    ground,
+                    layout.Directory,
+                    $"the side-task '{layout.Name}'",
+                    "side-task",
+                    RedLogs: false)));
 
             return prompt is null
                 ? await working.ChatAsync(cancellationToken, command).ConfigureAwait(false)
@@ -578,7 +627,7 @@ public sealed class SideTaskService(
     /// <param name="task">The side-task's name, as Claude Code's readiness names what needs it.</param>
     /// <param name="form">How the person gives a level of a model's own, as a refusal's remedy says it: <c>--effort</c>, or the chat's <c>/effort</c>.</param>
     /// <param name="cancellationToken">Stops the setting up.</param>
-    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing or no isolation where it is required (14).</returns>
+    /// <returns>The set-up, or why there is none: a usage error (10), the configuration (12), an update of the program refused (13), the program missing (14).</returns>
     private async Task<(SideTaskSetUp? SetUp, CommandOutcome? Refused)> SetUpAsync(SideTaskCommon common, SideTaskRunsOn runsOn, string task, string form, CancellationToken cancellationToken)
     {
         try
@@ -650,23 +699,20 @@ public sealed class SideTaskService(
             _launch.CredentialPlaces(common.Context.Config),
             liveRun: () => LiveRunOf(layout));
 
-        // The operating system's isolation the agent's commands run under: where agentPolicy.isolation is required and this
-        // machine has none, the side-task is refused (14), saying why and what would give it one.
-        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, cancellationToken).ConfigureAwait(false);
-
-        if (isolated.Refusal($"'{RunCommand}'") is { } unisolated)
-        {
-            return (null, CommandOutcome.Failed(HarnessExit.ToolMissing, $"{unisolated}. Nothing was started."));
-        }
+        // The operating system's isolation the agent's launch runs under: a launch that starts Claude Code's process starts
+        // it inside the mechanism, or with none where this machine has none - said as it starts, under either mode, for
+        // its leg tools build, test and run nothing without one under required; one on an API client starts none, and
+        // nothing is probed.
+        var isolated = await _launch.IsolationAsync(common.Context.Config, ground, layout, SideTaskLayout.Of(layout, task).Directory, order, cancellationToken).ConfigureAwait(false);
 
         return (new SideTaskSetUp(resolution, order, program.Program, program.Version, ground, runsOn, isolated), null);
     }
 
     /// <summary>
     /// The name of the run whose owner is live over <paramref name="layout"/>'s main tree, or null where none is: what a
-    /// side-task's agent is held off the git state the run works over by (<see cref="AgentPolicy.LiveRunHeld"/>), asked
-    /// at each call that would write it. An owner on another machine stands until somebody takes it over, as every owner
-    /// does.
+    /// side-task's chat names where a file tool of its agent's wrote the configuration the run's steps read
+    /// (<see cref="Agents.Runtime.AfterWrites.ConfigurationNotice"/>), asked at each such write. An owner on another
+    /// machine stands until somebody takes it over, as every owner does.
     /// </summary>
     /// <param name="layout">The repository's layout.</param>
     private string? LiveRunOf(Repository.HarnessLayout layout)

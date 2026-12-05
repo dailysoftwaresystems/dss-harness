@@ -192,7 +192,7 @@ public static class LegPrograms
             && TestInvocationResolver.SettingsFor(config, leg, project) is { } settings
             && TestInvocationResolver.InvocationFor(settings, leg.Os) is { Runner.Length: > 0 } invocation)
         {
-            starts.Add((invocation.Runner, ProcessRunner.SetsPath(invocation.Env.Keys)));
+            starts.Add((invocation.Runner, ProcessRunner.SetsPath(invocation.Env.Keys) || SetsPathByItsBuild(config, leg, project, invocation)));
         }
 
         starts.AddRange(workload.Programs.Select(program => (program, false)));
@@ -201,6 +201,16 @@ public static class LegPrograms
 
         return starts.Where(start => Surveyable(start.Program, leg.Os));
     }
+
+    /// <summary>
+    /// Whether the tests of <paramref name="leg"/> start in its build's environment, as those given what its build is given
+    /// do (<see cref="TestInvocationResolver.CommandFor"/>), and that environment sets PATH.
+    /// </summary>
+    private static bool SetsPathByItsBuild(HarnessConfig config, LegConfig leg, ProjectConfig? project, ResolvedTestInvocation invocation)
+        => project is not null
+            && invocation.Args.Any(LegPathNames.IsBuildArgs)
+            && VariantKey.For(config, leg, leg.Os) is { Buildable: true } variant
+            && ProcessRunner.SetsPath(variant.Overlay(config, project).Env.Keys);
 
     /// <summary>
     /// The programs the set-ups <paramref name="leg"/> brings up start, both ways, on its own system, as written: a

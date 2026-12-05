@@ -17,18 +17,18 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// <param name="StepDirectory">The step's own directory, where the group of what its legs start bound is recorded while anything is in it.</param>
 /// <param name="Records">
 /// Where the ledger is kept, as the legs' run goes and whole as it ends, with each red leg's failing log where
-/// <paramref name="RedLogs"/> says so: the step's own directory for a leg step, a measure call's own folder in it
-/// (<see cref="Agents.AgentMeasureSupport.RecordsOf"/>) for a measure.
+/// <paramref name="RedLogs"/> says so: the step's own directory for a leg step, a leg tool's call's own folder in it
+/// (<see cref="Agents.AgentLegCalls.RecordsOf"/>) for an agent's call.
 /// </param>
 /// <param name="RedLogs">
 /// Whether the log of each red leg's phase that did not pass is kept beside the ledger, whole - a leg a host ran among
 /// them, whose log its run brought back to this machine: where the step works in an agent's worktree, which goes, with
 /// the run directory in it, when the agent does.
 /// </param>
-/// <param name="Refused">What an isolation's refusal names: <c>'step'</c>, or the measure call and its step.</param>
+/// <param name="Refused">What an isolation's refusal names: <c>'step'</c>, or a leg tool's call and its step or side-task.</param>
 /// <param name="Command">
-/// What a line the step says of its legs' work is said as: the step's type - a leg step's, or <c>reason</c> for a measure
-/// call its agent makes.
+/// What a line the step says of its legs' work is said as: the step's type - a leg step's, or <c>reason</c> for a leg
+/// tool's call its agent makes - or <c>side-task</c> for a side-task's agent's.
 /// </param>
 public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainCheckout, string Tree, string StepDirectory, string Records, bool RedLogs, string Refused, string Command)
 {
@@ -43,7 +43,7 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
     /// (<see cref="ResultDigest.Declared"/>), asked by the files of the tree its places name and answering null where
     /// there are none to give (<see cref="FlowGraphSyncs.DeclarationsAsync"/>) - each place joined only where its file
     /// holds what the leg built (<see cref="WorkedTree.Built"/>): a leg step's whose legs run in the tree the step works
-    /// in; none for every other - a sweep on a copy of a commit, which no graph of the run is of, and a measure call -
+    /// in; none for every other - a sweep on a copy of a commit, which no graph of the run is of, and a leg tool's call -
     /// whose digests' places stay with no declaration.
     /// </summary>
     public Func<IReadOnlyList<string>, CancellationToken, Task<Func<string, int, EnclosingDeclaration?>?>>? Declarations { get; init; }
@@ -56,13 +56,15 @@ public sealed record FlowStepLegsRequest(HarnessConfig Config, string MainChecko
 public sealed record FlowStepLegsRan(LegRunResult? Result, string? Refusal, JsonObject Isolation);
 
 /// <summary>
-/// The one way a step of the engine runs legs - a leg step's (<see cref="LegStepRunner"/>) and a measure call a reason
-/// step's agent makes (<see cref="ReasonStepRunner"/>) alike: the operating system's isolation of the agents' work decided
+/// The one way a step of the engine runs legs - a leg step's (<see cref="LegStepRunner"/>) and a leg tool's call an agent
+/// makes (<see cref="FlowLegTools"/>) alike: the operating system's isolation of the agents' work decided
 /// for the tree before anything starts, and where <c>agentPolicy.isolation</c> is <c>required</c> and this machine has
 /// none, nothing run; each leg this machine runs held inside the isolation of its own ground
 /// (<see cref="ExecutionGrounds.OfLeg"/>); the legs run under a process scope whose records are kept in the step's own
-/// directory (<see cref="ChildSessions.For"/>), so what they start bound is apart from the engine's terminal and a killed
-/// engine leaves none of it running unrecorded - the next command over the run, a resume's first among them, ends it; and
+/// directory (<see cref="ChildSessions.For"/>) - a side-task's own, for its leg tools' calls - so what they start bound is
+/// apart from the engine's terminal and a killed engine or side-task leaves none of it running unrecorded: the next
+/// command over the run, a resume's first among them, ends it, and for a side-task the next run-side-task of it or
+/// list-side-tasks (<see cref="ChildSessions.SweepAsync(Agents.SideTasks.SideTaskLayout, string)"/>); and
 /// the ledger, as <c>--json</c> gives it, kept where the step keeps the run's records - written as the legs' run begins,
 /// naming the run and its directory of records, again as each leg ends with the lines so far, and whole as it ends, so a
 /// crash while the legs work leaves the step where their run stands (<see cref="LegStepRunner.CutAccountOf"/>) - with each
@@ -104,8 +106,9 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         // What its legs start here is apart from the engine's terminal, so a first interruption typed there leaves it
         // running for the pause to wait out; and the group of each phase - a set-up's up line apart - a leg's keep-awake and
-        // what carries a leg to a host is recorded in the step's directory while anything is in it, so what a killed engine
-        // left is ended by the next command over the run, a resume's first among them.
+        // what carries a leg to a host is recorded in the step's directory while anything is in it - a side-task's own, for
+        // its leg tools' calls - so what a killed engine left is ended by the next command over the run, a resume's first
+        // among them, and what a killed side-task left by the next run-side-task of it or list-side-tasks.
         using (ProcessScope.Enter(new ProcessScope(() => children.For(request.StepDirectory))))
         {
             var kept = new LedgerKept(fileSystem, output, request, watch);
@@ -242,8 +245,9 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
     /// <summary>
     /// Keeps what the legs reached in <paramref name="records"/>: the ledger, as <c>--json</c> gives it; and, where
-    /// <paramref name="redLogs"/>, for each red leg, the log of its phase that did not pass, whole, as it is on this machine
-    /// (<see cref="LedgerLine.FailingLog"/>) - a host's brought back by its run.
+    /// <paramref name="redLogs"/>, for each red leg, the log of its phase that did not pass - and of each shard of its tests
+    /// that did not - whole, as it is on this machine (<see cref="LedgerLine.FailingLogs"/>), a host's brought back by its
+    /// run.
     /// </summary>
     private void Keep(LegRunResult result, string records, bool redLogs)
     {
@@ -262,38 +266,37 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         foreach (var line in result.Report.Lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red))
         {
-            if (line.FailingLog is not { } log || !fileSystem.FileExists(log))
+            foreach (var failing in line.FailingLogs.Where(failing => fileSystem.FileExists(failing.File)))
             {
-                continue;
+                fileSystem.CreateDirectory(logs);
+                fileSystem.CopyFile(failing.File, PhaseLogs.OfLeg(logs, line.Leg, failing.Phase), overwrite: true);
             }
-
-            fileSystem.CreateDirectory(logs);
-            fileSystem.CopyFile(log, PhaseLogs.OfLeg(logs, line.Leg, line.TailPhase!), overwrite: true);
         }
     }
 
     /// <summary>
-    /// Where a red leg's failing log is for a reader of the step, as <paramref name="request"/> kept the step's records:
-    /// the copy kept beside the step's ledger where the step keeps one - each attempt's own, which outlives the agent's
-    /// worktree - else the log its run's records hold, a host's brought back among them; null where neither is on this
-    /// machine (<see cref="LedgerLine.FailingLog"/>): a host's whose log could not be brought back.
+    /// Where a red leg's log of a phase it did not pass is for a reader of the step, as <paramref name="request"/> kept the
+    /// step's records: the copy kept beside the step's ledger where the step keeps one - each attempt's own, which outlives
+    /// the agent's worktree - else the log its run's records hold, a host's brought back among them; null where neither is
+    /// on this machine (<see cref="LedgerLine.FailingLogs"/>): a host's whose log could not be brought back.
     /// </summary>
     /// <param name="line">The red leg's line.</param>
+    /// <param name="phase">The phase it did not pass: the one that stands for the leg, or a shard's of its tests.</param>
     /// <param name="request">Where the step keeps its records, and whether it keeps the red legs' logs beside them.</param>
-    public string? LogOf(LedgerLine line, FlowStepLegsRequest request)
+    public string? LogOf(LedgerLine line, string? phase, FlowStepLegsRequest request)
     {
         ArgumentNullException.ThrowIfNull(line);
         ArgumentNullException.ThrowIfNull(request);
 
-        if (line.FailingLog is not { } log)
+        if (line.FailingLogs.FirstOrDefault(failing => failing.Phase == phase) is not { } log)
         {
             return null;
         }
 
-        var kept = PhaseLogs.OfLeg(Path.Combine(request.Records, OrchestratorLayout.StepLogsDirectoryName), line.Leg, line.TailPhase!);
+        var kept = PhaseLogs.OfLeg(Path.Combine(request.Records, OrchestratorLayout.StepLogsDirectoryName), line.Leg, log.Phase);
 
         return request.RedLogs && fileSystem.FileExists(kept) ? kept
-            : fileSystem.FileExists(log) ? log
+            : fileSystem.FileExists(log.File) ? log.File
             : null;
     }
 

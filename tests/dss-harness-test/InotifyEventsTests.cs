@@ -94,15 +94,15 @@ public sealed class InotifyEventsTests
     }
 
     /// <summary>
-    /// What every watch asks for: what .NET's own watcher asks for the tool's filter, and the watched directory's own
-    /// removal and move - the one mask, so a directory added twice changes nothing.
+    /// What every watch asks for: what .NET's own watcher asks for the tool's filter, the watched directory's own removal
+    /// and move, and that no link be followed - the one mask, so a directory added twice changes nothing.
     /// </summary>
     [Fact]
-    public void EveryWatch_AsksForEntriesMadeRemovedMovedAndWritten_AndTheDirectoryItselfGoingOrMoving()
+    public void EveryWatch_AsksForEntriesMadeRemovedMovedAndWritten_TheDirectoryItselfGoingOrMoving_AndNoLinkFollowed()
     {
         Assert.Equal(
             0x0000_0100u | 0x0000_0200u | 0x0000_0002u | 0x0000_0004u | 0x0000_0040u | 0x0000_0080u | 0x0100_0000u | 0x0400_0000u
-                | 0x0000_0400u | 0x0000_0800u,
+                | 0x0000_0400u | 0x0000_0800u | 0x0200_0000u,
             InotifyBits.Watched);
         Assert.Equal(0x0008_0000, InotifyBits.CloseOnExec);
     }

@@ -50,9 +50,21 @@ internal sealed class DataNodes(string language, string file, int lineCount)
 
     /// <summary>Marks <paramref name="line"/> as a place reading stopped at, with why, of the <paramref name="kind"/> the limit that says it names.</summary>
     /// <param name="line">The line, from 1, held within the file's.</param>
-    /// <param name="why">Why reading stopped there.</param>
+    /// <param name="why">Why reading stopped there, a parser's own words that may repeat the file's among them.</param>
     /// <param name="kind">The mark's kind: <see cref="Stop"/>, or one of its implementation's own where a limit of its own says why.</param>
-    public void Stopped(int line, string why, string kind = Stop) => _dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(line, lineCount), why, kind));
+    /// <param name="projectWide">Whether what the file holds past it may name any file of the file's projects to load or run (<see cref="ExtractDynamic.ProjectWide"/>).</param>
+    public void Stopped(int line, string why, string kind = Stop, bool projectWide = false)
+        => _dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(line, lineCount), ExtractText.Whole(why), kind) { Unread = true, ProjectWide = projectWide });
+
+    /// <summary>
+    /// Marks <paramref name="line"/> as a place whose value - or what the file holds past it - the reading does not read, and
+    /// which may name any file of the file's projects to load or run (<see cref="ExtractDynamic.ProjectWide"/>): a doubt of every
+    /// change below their folders.
+    /// </summary>
+    /// <param name="line">The line, from 1, held within the file's.</param>
+    /// <param name="why">What is not read there.</param>
+    /// <param name="kind">The mark's kind, the sign of the limit of its implementation's help that says it.</param>
+    public void Wide(int line, string why, string kind) => _dynamic.Add(new ExtractDynamic(FileExtract.LineWithin(line, lineCount), ExtractText.Whole(why), kind) { ProjectWide = true });
 
     /// <summary>The key at <paramref name="path"/> on <paramref name="line"/>, its value <paramref name="value"/>, inside <paramref name="parent"/>: its id - named by its own name (<see cref="DataPlace.NodeName"/>), its qualified name the path (<see cref="PathOf"/>).</summary>
     public QualifiedName Key(IReadOnlyList<DataPlace> path, int line, string? value, QualifiedName? parent)
@@ -162,6 +174,8 @@ internal sealed class DataNodes(string language, string file, int lineCount)
         {
             while (pending.TryPeek(out var frame))
             {
+                Work.Step();
+
                 if (!frame.Members.MoveNext())
                 {
                     frame.Members.Dispose();
@@ -290,6 +304,12 @@ internal interface IDataValue
     /// <summary>A scalar's text as the file writes it; <see langword="null"/> for one that holds others, and for a scalar of no text.</summary>
     string? Text { get; }
 
+    /// <summary>
+    /// Its text where it is a string: a scalar's (<see cref="Text"/>), where its language tells no other kind of scalar apart; none
+    /// for a number, a boolean or a null where it does - JSON's.
+    /// </summary>
+    string? String => Text;
+
     /// <summary>The last line it is written on, from 1: where its content ends, its closing bracket among it.</summary>
     int End { get; }
 
@@ -307,4 +327,10 @@ internal interface IDataValue
 
     /// <summary>The containers it merges, in order, each by its own (<see cref="Identity"/>), with the name it is merged by and the line it is merged on.</summary>
     IEnumerable<(object Target, string Name, int Line)> Merges => [];
+
+    /// <summary>
+    /// The aliases it merges that name nothing - whose anchor the file does not hold - each by its name and the line it is merged
+    /// on: what they stand for is not known, so none of it is among <see cref="Merges"/>.
+    /// </summary>
+    IEnumerable<(string Name, int Line)> Unmerged => [];
 }

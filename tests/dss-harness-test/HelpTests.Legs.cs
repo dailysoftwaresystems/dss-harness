@@ -168,7 +168,7 @@ public sealed partial class HelpTests
         var readme = Prose.Document("README.md");
 
         Assert.Contains("| `build [--legs a,b] [--time] [--keep-going]` |", readme, StringComparison.Ordinal);
-        Assert.Contains("| `test [--legs a,b] [--time] [--set-up] [--keep-going]` |", readme, StringComparison.Ordinal);
+        Assert.Contains("| `test [--legs a,b] [--time] [--set-up] [--keep-going] [--shards n [--shard i]] [--prove-shards]` |", readme, StringComparison.Ordinal);
         Assert.Contains("| `run <runner> [--legs a,b] [--time] [--input name=value] [--set-up] [--keep-going]` |", readme, StringComparison.Ordinal);
         Assert.Contains(
             "`--keep-going`, on `build`, `test` and `run` - and `keepGoing` on a workflow's `build`, `test` and `run` steps - has "
@@ -266,6 +266,361 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Build.Ninja)}.{nameof(DssHarness.Core.Build.Ninja.FailedOutputs)}",
             $"{nameof(DssHarness.Core.Build.Ninja.OwnSteps)}.{nameof(DssHarness.Core.Build.Ninja.OwnSteps.NotNested)}",
             $"{nameof(DssHarness.Core.Build.FailedUnits)}.{nameof(DssHarness.Core.Build.FailedUnits.Unattributed)}",
+        })
+        {
+            Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The legs topic says that a leg whose tests failed names every test its run reported red, however many, by the rule
+    /// each form's failures are read by, with its unit and its shard, and why which are red is not known where it is not -
+    /// and the README and the architecture say the same, the architecture naming each owner by the type that is it.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysARedLegNamesEveryTestItsRunReportedRed()
+    {
+        var prose = Prose.Words(HelpText.Of("legs").StandardOutput);
+
+        Assert.Contains(
+            "A leg whose tests failed names each test its run reported red, by its name - its class and its name where its report "
+                + "says both - however many there are, read from every report of each test it wrote - a TRX's, JUnit's, Catch2's, "
+                + "doctest's, Boost.Test's, jest's and vitest's, Playwright's, Mocha's and Dart's: one its report says failed, errored, "
+                + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them; of Playwright's, as "
+                + "its last try ended, so a pass on a retry is none; of Dart's, one an error names after it ended in success too; of "
+                + "jest's and vitest's, a file that failed of itself, none of its tests red, by the file's name. Tests "
+                + "in shards, or chosen by a work item's changes, name with each the unit of the leg's listing that holds it and the "
+                + "shard that ran it. They are listed beneath the table, and --json carries them on the leg as red: tests, each one's "
+                + "name, class, source and project as its report named it, its unit and its shard, and unknown, which says why "
+                + "which tests are red is not known, or not all of it - "
+                + $"'{DssHarness.Core.Testing.LegRed.NoReport}', a report that could not be read whole, a unit a shard did not report whole, a "
+                + "failure a report names by no test its runner can be given, as Mocha's for a hook that threw, which is no red test, or a process, "
+                + "a shard or the whole command that failed though its reports name no red test - never that "
+                + "none was. The digest beside them keeps the first failures for a reader; this list cuts none.",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the units that hold them, each found in its listing by the names its runner lists a test its report named by; one no unit holds is absent, and never given to the runner; it runs whole where no strategy serves its runner. Where nothing names a red test of it - its build failed, or which of its tests are red is not known whole - the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, so a red elsewhere in the leg never stands for it: the units that run chose, each found by its name and dealt as a shard of them is, those named for its work item listed again by the names they were named by - none of its tests runs where none of them is listed now, or they cannot be chosen so - or every test the filter it was given chooses, or every test where it ran whole. Its line says it ran its red tests again, they are listed beneath the table with how each came out - passed, red, skipped, absent, or unreported where it ran and no report named it - and --json carries them on the leg as again: each one's name, unit and came.",
+            prose,
+            StringComparison.Ordinal);
+
+        Assert.Contains(
+            "A leg whose tests failed names every test its run reported red, however many - by its name, with the unit of the leg's "
+                + "listing that holds it and the shard that ran it where its tests ran in shards or were chosen - lists them under the "
+                + "ledger, and carries them in `--json` as `red`, with `unknown` saying why which tests are red is not known, or not all "
+                + "of it, where it is not: its tests write no report of each test the harness reads, a report could not be read "
+                + "whole, a shard did not report a unit it was dealt whole, a report names a failure by no test its runner can be "
+                + "given - as Mocha's for a hook that threw - which is no red test, or a process, a shard or the whole command failed "
+                + "though its reports name no red test, so its failure is none of their tests'. A test is red where its report says it failed, errored, "
+                + "timed out or crashed, by the rule the digest reads that form's failures by where it reads them, so the digest's "
+                + "first failures are among them; the digest keeps the first for a reader, and this list cuts none.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "The leg's red tests are listed beneath the table, and `--json` carries them as `red`: `tests`, each one's `name`, "
+                + "`class`, `source` and `project` as its report named it - its source named as its runner names it from where the "
+                + "leg's tests start, so a copy of the tree elsewhere names it alike - its `unit` and its `shard`, and `unknown`; a "
+                + "host's line carries them back as it carries the rest, and a line an earlier release wrote, which names none, reads "
+                + "as one that named none.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "a red test no unit holds is `Absent`, never given to the runner as a filter.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg's red tests can be run again, to tell who broke them: the leg lists its tests on its own build and runs only the "
+                + "units that hold them, each found by the names its runner lists a test its report named by - one no unit holds is "
+                + "absent, never given to the runner - or runs whole where no strategy serves its runner. Where nothing names a red "
+                + "test of it, the leg itself is the one red test, and it runs again as the run that found it red ran it, never more, "
+                + "so a red elsewhere in the leg never stands for it: the units that run chose, by their names - none of its tests "
+                + "where none of them is listed now - or under the filter it was given, or whole where it ran whole. Its line says "
+                + "how each came out - passed, red, skipped, absent or unreported - beneath the ledger and in `--json` as `again`.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        foreach (var owner in new[]
+        {
+            $"{nameof(LegEntry)}.{nameof(LegEntry.Red)}",
+            $"{nameof(ResultDigest)}.{nameof(ResultDigest.Bound)}",
+            $"{nameof(DssHarness.Core.Results.ResultFiles)}.{nameof(DssHarness.Core.Results.ResultFiles.ReadTests)}",
+            $"{nameof(DssHarness.Core.Mutations.JUnitCase)}.{nameof(DssHarness.Core.Mutations.JUnitCase.RanRed)}",
+            "TrxFailedAs",
+            "DoctestRed",
+            "BoostRed",
+            "DartStream.Failed",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.ListedAs)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unknown)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoReport)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unexplained)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Of)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.Red)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedUnread)}",
+            $"{nameof(DssHarness.Core.Testing.TestRequest)}.{nameof(DssHarness.Core.Testing.TestRequest.Again)}",
+            $"{nameof(DssHarness.Core.Application.Legs.TestLegsRequest)}.{nameof(DssHarness.Core.Application.Legs.TestLegsRequest.Again)}",
+            "TestService.AgainAsync",
+            "ChooseAsync",
+            $"{nameof(DssHarness.Core.Testing.Shards.ShardedTests)}.{nameof(DssHarness.Core.Testing.Shards.ShardedTests.UnitOf)}",
+            $"{nameof(DssHarness.Core.Testing.LegRedTest)}.{nameof(DssHarness.Core.Testing.LegRedTest.Reported)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Again)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.AgainWhole)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.ItsLeg)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.AsRan)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.Ran)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainAsk)}.{nameof(DssHarness.Core.Testing.Affected.AgainAsk.Filters)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.AsRan)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedLeg)}.{nameof(DssHarness.Core.Testing.Affected.AffectedLeg.NamedFor)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AffectedTests)}.{nameof(DssHarness.Core.Testing.Affected.AffectedTests.Kept)}",
+            "TestService.Filtered",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unnamed)}",
+            $"{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes)}.{nameof(DssHarness.Core.Testing.Affected.AgainOutcomes.Tell)}",
+            $"{nameof(LegEntry)}.{nameof(LegEntry.Again)}",
+            nameof(DssHarness.Core.Testing.Affected.LegAgainTest),
+            nameof(DssHarness.Core.Testing.Affected.AgainAsk),
+        })
+        {
+            Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The legs topic says which runners say a failed run's failure is its red tests' alone, by what each defines, read of
+    /// that run where the runner reads it, and which leave it untold - and that a leg whose run may have failed beyond them
+    /// is never held as red before a work item's changes; the README and the architecture say the same, the architecture
+    /// naming each owner by the type that is it.
+    /// </summary>
+    [Fact]
+    public void LegsTopic_SaysWhichRunnersTellAFailureIsItsRedTestsAlone_AndWhichLeaveItUntold()
+    {
+        var untold = DssHarness.Core.Testing.Shards.TestShardStrategies.All.Where(strategy => strategy.Tells is null).Select(strategy => strategy.Runner).ToList();
+
+        Assert.DoesNotContain("dotnet test on Microsoft.Testing.Platform", untold);
+        Assert.DoesNotContain("pytest", untold);
+        Assert.Contains("dotnet test on VSTest", untold);
+        Assert.Contains(
+            "A process, a shard or the whole command that failed and whose reports name red tests may have failed beyond them, "
+                + "and --json carries that on the leg as red: beyond - the part, and why - as its line says it, beside told, which every "
+                + "line this release writes holds: a red read back without it that names red tests, an earlier release's, is read as one "
+                + "whose run may have failed beyond them. The one strategy that "
+                + "serves its runner says whether that failure is theirs alone, by what the runner itself defines - its exit codes, "
+                + "its report's own fields - read of that run where the runner reads it, and nothing else; anything it leaves unread "
+                + "leaves it untold, naming what: dotnet test on Microsoft.Testing.Platform by its exit code 2, which dotnet test "
+                + "ends with only where each test application that failed ended 2, as one does where a test failed, where each test "
+                + "it was dealt reported an outcome - a leg run as one process lists none it was dealt - and nothing its applications "
+                + "read - their command line, their configuration file, their variables, their project's own - asks for a least "
+                + "count of tests, coverage or a deadline, and their builds register no extension but "
+                + "Microsoft.Testing.Platform.MSBuild, Microsoft.Testing.Extensions.Telemetry, Microsoft.Testing.Extensions.TrxReport "
+                + "- what one registers read only of the entry point its build generates, where the platform's MSBuild package is "
+                + "there to generate it, never of its project's own - each as its build said it before the tests started, which the "
+                + "record MSBuild wrote as they started must say the same of; pytest by its exit code 1, which pytest ends with where "
+                + "tests it collected and ran failed - and with none of its other codes: 2 where its run was interrupted, 3 at an "
+                + "internal error, 4 at a usage error, 5 where it collected no test - where its header names a final release from "
+                + "7.0.0 through 9.2, each rule that differs between them read as that version holds it; it was started as pytest "
+                + "found on its search path, as the script an installer writes for pytest's command, or as Python given -m pytest "
+                + "where it starts holds no module or package of pytest's name; its reports hold an outcome of each test it was to "
+                + "run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output says "
+                + "nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no "
+                + "line that holds Traceback (most recent call last):, with which Python begins its report of an exception nothing "
+                + "caught, as one raised once its tests ended writes, and that of a group of them after an indent and a margin - "
+                + "with -s or --capture=no a test's own such report goes there too and leaves the run untold - and no -x, --maxfail "
+                + "or --stepwise stops it early; and it "
+                + "loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its "
+                + "command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of "
+                + "arguments (@) read in place as its version reads them, PYTEST_PLUGINS is not set, no test module or package's "
+                + "__init__.py it may import binds pytest_plugins at its top, and no conftest.py pytest may load for its tests binds "
+                + "pytest_plugins or any other name that begins pytest_, a hook's, at its top - none of them binding a name there by "
+                + "code no statement of it says, globals(), exec or its own module through sys.modules - one in each directory from "
+                + "each path it is given - its testpaths, or where it starts, where it is given none - up to its root directory, or "
+                + "past it up to where --confcutdir or its configuration file's directory stops it, a pytest before 8.0 that reads "
+                + "neither not read, and each below a directory it is given, ignored or not, as its tree's listing lists them, but in "
+                + "a directory pytest passes by - its norecursedirs, a virtual environment as its version knows one, __pycache__. "
+                + "Every other leaves it untold, naming why: "
+                + string.Join(", ", untold)
+                + "; and where no one strategy serves a runner, nothing it defines is read. A leg whose run may have failed beyond the "
+                + "tests it named is never held as red before a work item's changes ('help workflows').",
+            Prose.Words(HelpText.Of("legs").StandardOutput),
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Where a process, a shard or the whole command failed and its reports name red tests, `red` carries `beyond` - the "
+                + "part, and why - where its run may have failed beyond them. Only the runner's own strategy says that failure is "
+                + "theirs alone, by what the runner itself defines, read of that run where the runner reads it, and anything unread "
+                + "leaves it untold, naming what: pytest, by its exit code 1 where its header names a final release from 7.0.0 "
+                + "through 9.2, read by that version's rules, it was started as pytest itself, its reports hold an outcome of each "
+                + "test it collected and nothing stopped it early, and its run loads no plugin beyond pytest's own - its header names "
+                + "none, no `-p` loads one on its command line, in `PYTEST_ADDOPTS` or in its configuration file's `addopts`, a file "
+                + "of arguments (`@`) among them, `PYTEST_PLUGINS` is not set, no test module or package's `__init__.py` it may "
+                + "import binds `pytest_plugins`, and no `conftest.py` it may load for its tests - one in each directory up to its "
+                + "root directory from each path it is given, and each below a directory it is given, ignored or not, but in a "
+                + "directory pytest passes by - binds `pytest_plugins` or a hook at its top, by a statement that says it; "
+                + "Microsoft.Testing.Platform, by `dotnet test` ending 2, which it ends with only where each "
+                + "application that failed ended 2, where each test it was dealt reported an outcome - a leg run as one process "
+                + "lists none - nothing its applications read - their command line, their configuration file, their variables, "
+                + "their project's own - asks for a least count of tests, coverage or a deadline, and their builds register no "
+                + "extension but those shown unable to end a session, read of the entry point a build generates and never of a "
+                + "project's own, as the build said it before the tests started - a test failed ends it 2 before it asks of any of "
+                + "those. A red read back that names red tests and not `told`, which every line this release writes holds, is read "
+                + "as one whose run may have failed beyond them. Every other runner leaves it "
+                + "untold, naming why - VSTest ends 1 wherever its run failed, and jest's and vitest's reports say one success, "
+                + "false wherever a test failed - and `dssharness help legs` lists which runners say it and how. A leg whose run may "
+                + "have failed beyond its named tests is never held as red before a work item's changes.",
+            Prose.Document("README.md"),
+            StringComparison.Ordinal);
+
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Contains(
+            "A part that failed and whose reports name red tests may have failed beyond them, and `LegRed.Beyond` says why where "
+                + "it may (`LegRedBeyond`, the part and why, carried in `--json` as `red.beyond`): a structured entry of the leg's "
+                + "red, never text in its digest.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "pytest says it by its exit code 1, which it ends with only where tests it ran failed - 2 where its run was "
+                + "interrupted, 3 at an internal error, 4 at a usage error, 5 where it collected no test - read by the rules of the "
+                + "version its header names: one table keyed by version, each rule that differs between its final releases 7.0.0 "
+                + "through 9.2 cited from pytest's changelog (`PytestRules`: `conftest.py` files loaded up to its file system's "
+                + "root before 8.0 where no configuration file or `--confcutdir` stops it, files of arguments from 8.2, a virtual "
+                + "environment known by an activate script before 8.3, by its `pyvenv.cfg` from 8.3 and by a conda environment's "
+                + "history from 8.3.2), any other - a pre-release, a development build, an older or a newer one - leaving it "
+                + "untold; where what started it was pytest (`PytestShards.Started`): its own program, bare, the console script "
+                + "an installer writes for its command, named by a path and read from its text, or Python - by the one rule of its "
+                + "names (`PythonStart.Reads`), bare or by a path - given `-m pytest` where it starts holds no module or package "
+                + "of pytest's name, which Python imports first; where its reports hold an outcome of each test it was to run - "
+                + "each a shard was dealt, and of one process as many as its line of what it collected says "
+                + "(`PytestShards.Collected`), none read where it says an error collecting - its output says nothing between rows "
+                + "of `!` and ends with its summary, what it wrote to stderr, kept apart from its stdout by the runner's capture "
+                + "(`PhaseRequest.ErrorsApart`), holds no line that holds `Traceback (most recent call last):` anywhere in it - "
+                + "with which Python begins its report of an exception nothing caught, as one raised once its tests ended writes, "
+                + "after the summary pytest wrote to stdout, and that of a group of them after an indent and a margin "
+                + "(`+ Exception Group Traceback (most recent call last):` after its indent, each nested one after `| `), as "
+                + "pytest raises where, as it cleans up, it collected more than one exception Python could not raise, as one in a "
+                + "`__del__`, or more than one a thread did not catch; "
+                + "with `-s` or `--capture=no` a test's own such report goes there too and leaves the run untold - and no "
+                + "`-x`, `--maxfail` or `--stepwise` is given in any place it reads its "
+                + "options; and where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through "
+                + "its one owner: the header that run printed names none it ran with, its `plugins:` line absent or empty - a "
+                + "header its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` "
+                + "unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets "
+                + "with `-o`, or in the `addopts` of the configuration file its header names from its root directory, read by the "
+                + "owner that reads its `python_files` and the rest (`PytestConfiguration.PytestArgs`), each file of arguments (`@`) "
+                + "read in its place as its version reads them (`PytestRules.Expanded`, the one reader of them for what tells a "
+                + "run and for each shard's command alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` "
+                + "pytest may import for its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its "
+                + "tests binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
+                + "imported alike, as the graph's reading of Python reads it (`IPythonModuleTops.TopNames`): one that holds fixtures "
+                + "alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not read, nor "
+                + "one whose code may bind a name at its top that no statement of it says - a write through `globals()`, or "
+                + "`vars()` or `locals()` given nothing, a function's or a frame's globals, `exec` or `eval`, its own module "
+                + "through `sys.modules` or imported by its name, a `__getattr__` or `__dir__` of its own - while each name a "
+                + "`global` statement declares is one it binds. The modules it may import are each file it is given, the "
+                + "`__init__.py` of each directory a `conftest.py` it may load may be in, and below a directory it is given each "
+                + "`__init__.py` and each module the patterns of its `python_files` name - its configuration file's, pytest's own "
+                + "where it reads none, and each `-o` sets - or each module where one of them cannot be matched. Those it may load "
+                + "are read as more than it loads, never "
+                + "fewer (`PytestShards.ConftestsAsync`): one in each directory from each path it is given - a node id by its "
+                + "file; where it is given none, each of its `testpaths` where it starts in its root directory, and where it "
+                + "starts where it does not, or where none of them may be there - up to the highest of its root directory, its "
+                + "configuration file's directory and each `--confcutdir` names, where pytest stops at one of them; and every one "
+                + "below each directory it is given, ignored or not, as the tree's own listing lists them (`SplitTests.Listed`, "
+                + "the listing `GitTreeFiles.ListTreeFilesAsync` makes with what git ignores), but in a directory pytest passes "
+                + "by as it collects: one a pattern of its name matches in every `norecursedirs` it may read - pytest's own where "
+                + "its configuration file sets none, each `-o` sets, as fnmatch matches it on every system, letters' case as "
+                + "written and in lower case alike (`PytestNaming.FnmatchEverywhere`), a pattern of a path read past - a "
+                + "virtual environment unless `--collect-in-virtualenv` is given, and `__pycache__`; never one it is given or "
+                + "above one, nor below the plain part of a pattern, and the `conftest.py` of one right below a directory it is "
+                + "given whose name begins `test` read all the same, as pytest loads it before it collects. A path the tree "
+                + "cannot place, a `conftest.py` not named in UTF-8, a tree whose files cannot be listed, what its listing names "
+                + "as one entry that may be a directory pytest collects in - a repository of its own, a submodule, a link, a name "
+                + "not in UTF-8 - `--pyargs` - with which pytest finds what it is given as modules where Python imports them - "
+                + "and a word that may be an option's value or a test beside it each leave it untold.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "and none is read of a project whose own entry point registers what its code says, nor of one without that package, "
+                + "which generates none: what such an application registers leaves the part untold; and each test it was dealt "
+                + "reported - a leg run as one process lists none it was dealt, and is untold there.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "A leg whose run may have failed beyond its named tests is never held as red before a work item's changes "
+                + "(`FlowProof.HeldOnly`), whatever those tests were proved.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "each held to what the last build of its project said, as the harness saved it as that build ended, in the tree's "
+                + "own state, which the leg's work cannot write (`MSBuildWitness.EndBuild`, gone as the next begins), and read "
+                + "once, before the leg's first process of tests started - the tests are the work's own code, and can write a "
+                + "record after it was written, as an earlier run's could, and anything else in the build directory: a run that "
+                + "does not build reads the copy saved, never MSBuild's record again, and every reading of what a build said as "
+                + "its tests run and after them reads that copy - a record that says another of what it registers or of its "
+                + "variables, or whose build said nothing of it, or where nothing was saved, leaving the part untold "
+                + "(`BuiltApplication.Differs`), and the options the build said read beside the record's;",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "What one that finished said is saved by the harness as it ends, out of the build directory - in the tree's own "
+                + "state, `.harness-config/builds-said/`, which ignores itself and which the leg's isolated work cannot write "
+                + "(`HarnessLayout.BuildsSaidDirectoryRelative`, one of the tool's state paths, sealed to that work), by the build "
+                + "directory and the project - and replaced as the next build of that directory begins (`MSBuildWitness.EndBuild`, "
+                + "`BeginBuild`); one owner says when it goes (`MSBuildWitness.Forget`): with what MSBuild wrote, as a build of the "
+                + "directory starts from clean, and as the directory is removed (`BuildDirectoryRemoval`, under the lock a build of "
+                + "it takes, so no build saves anew meanwhile), and with the tree or copy whose state it is. Which project each "
+                + "thing a build of the directory made was made of is kept beside it, by the build directory alone, with a mark "
+                + "of each build there that began and has not ended, and goes with it (below).",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "The harness keeps it in the tree's own state, beside what the builds said and never in the build directory, "
+                + "which the tests can rewrite: each build adds what it made to it as it ends, finished or not "
+                + "(`MSBuildWitness.EndBuild`, `Ended`) - or, where what it said cannot be read, that what it made cannot be "
+                + "told, naming the record and why, which every build after it says until the directory starts from clean: a "
+                + "record that a build that ended unfinished left not saying all of it is of a build stopped as it said it, and "
+                + "is said to be - and a mark says, while it runs, that it began. A build of another "
+                + "project there that began and never ended - its harness was stopped with it - leaves what it made untold, so "
+                + "the tests of the one that reads it are `unwitnessed` and the next build starts from clean; its own next "
+                + "build, which finds its mark, tells it so too. All of it has the one owner of what the builds said "
+                + "(`MSBuildWitness.Forget`), which forgets it as the directory starts from clean, as it is removed, and where "
+                + "nothing records a build there, first of all that goes: it is then of things that are gone.",
+            architecture,
+            StringComparison.Ordinal);
+        Assert.Contains(
+            "Every line this release writes says `told`, that what wrote it was told whether the leg's run failed beyond its "
+                + "red tests: one read back without it that names red tests, an earlier release's, reads as one whose run may "
+                + "have (`LegRed.Unsaid`), as a proof's leg read back without it does (`FlowProofLeg.Said`).",
+            architecture,
+            StringComparison.Ordinal);
+
+        foreach (var owner in new[]
+        {
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Beyond)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.BeyondOfAsync)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.NoStrategy)}",
+            nameof(DssHarness.Core.Testing.LegRedBeyond),
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Tells)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Untold)}",
+            nameof(DssHarness.Core.Testing.Shards.RedRunEnded),
+            $"{nameof(DssHarness.Core.Testing.DotnetTest)}.{nameof(DssHarness.Core.Testing.DotnetTest.Reading)}",
+            $"{nameof(DssHarness.Core.Build.MSBuildWitness)}.{nameof(DssHarness.Core.Build.MSBuildWitness.Applications)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.RedRunEnded)}.{nameof(DssHarness.Core.Testing.Shards.RedRunEnded.Started)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration.PytestArgs)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}.{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops.TopNames)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming.FnmatchEverywhere)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.SplitTests)}.{nameof(DssHarness.Core.Testing.Shards.SplitTests.Listed)}",
+            $"{nameof(DssHarness.Core.Git.GitTreeFiles)}.{nameof(DssHarness.Core.Git.GitTreeFiles.ListTreeFilesAsync)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProof)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProof.HeldOnly)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Said)}",
+            $"{nameof(DssHarness.Core.Testing.LegRed)}.{nameof(DssHarness.Core.Testing.LegRed.Unsaid)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy)}.{nameof(DssHarness.Core.Testing.Shards.ITestShardStrategy.Collected)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.PytestShards)}.{nameof(DssHarness.Core.Testing.Shards.PytestShards.Collected)}",
+            nameof(DssHarness.Core.Testing.Shards.PytestRules),
+            $"{nameof(DssHarness.Core.Testing.Shards.PytestRules)}.{nameof(DssHarness.Core.Testing.Shards.PytestRules.Expanded)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.PythonStart)}.{nameof(DssHarness.Core.Testing.Shards.PythonStart.Reads)}",
+            $"{nameof(DssHarness.Core.Testing.Shards.BuiltApplication)}.{nameof(DssHarness.Core.Testing.Shards.BuiltApplication.Differs)}",
+            $"{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg)}.{nameof(DssHarness.Core.Orchestration.Flow.FlowProofLeg.Beyond)}",
         })
         {
             Assert.Contains($"`{owner}`", architecture, StringComparison.Ordinal);

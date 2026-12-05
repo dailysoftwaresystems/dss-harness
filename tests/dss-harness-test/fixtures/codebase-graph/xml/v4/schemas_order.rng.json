@@ -1,0 +1,1 @@
+{"nodes":[{"id":"xml:schemas/order.rng#grammar","kind":"section","name":"grammar","qualified":"schemas/order.rng#grammar","start":1,"end":1,"signature":"grammar","modifiers":[]}],"scopes":[],"imports":[{"form":"relative","target":"money.rng","line":1}],"addressRoots":[],"references":[],"dynamic":[]}

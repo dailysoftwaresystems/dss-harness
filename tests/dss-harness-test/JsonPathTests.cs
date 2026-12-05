@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using DssHarness.Core.Json;
@@ -69,15 +68,18 @@ public sealed class JsonPathTests
         Assert.Equal(["{ \"x\": 1 }", "[ 3, 1, 2 ]", "1", "3", "1", "2"], path.Select(document.RootElement).Select(value => value.GetRawText()));
     }
 
-    /// <summary>A regular expression is matched in time linear in its text: a pattern that would backtrack forever answers at once.</summary>
+    /// <summary>
+    /// A regular expression is matched in time linear in its text, by .NET's non-backtracking matcher alone - a pattern that
+    /// would backtrack forever is matched by it, as every I-Regexp the matcher can build is (<see cref="IRegexp.Linear"/>),
+    /// or refused; a wall clock would measure the machine, not the matcher.
+    /// </summary>
     [Fact]
     public void ARegularExpression_NeverBacktracks()
     {
         using var document = JsonDocument.Parse(JsonSerializer.Serialize(new[] { new string('a', 50_000) + "!" }));
-        var watch = Stopwatch.StartNew();
 
+        Assert.True(IRegexp.Linear("(a+)+b", whole: true));
         Assert.Empty(JsonPath.Parse("$[?match(@, '(a+)+b')]").Select(document.RootElement));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
     /// <summary>I-Regexp's own characters are read as I-Regexp reads them, and what is no I-Regexp matches nothing.</summary>
@@ -152,18 +154,20 @@ public sealed class JsonPathTests
     }
 
     /// <summary>
-    /// A pattern of hundreds of categories is built and matched in time: a category is a few parts of .NET's pattern however
+    /// A pattern of hundreds of categories is built and matched in work linear in its categories, each read and each
+    /// character tagged a counted step (<see cref="LinearWork.Holds"/>): a category is a few parts of .NET's pattern however
     /// many characters past U+FFFF it holds, which written out would take a hundred alternatives each and pass the most
     /// .NET's linear matcher builds at a few dozen.
     /// </summary>
     [Fact]
-    public void APatternOfHundredsOfCategories_IsMatchedInTime()
+    public void APatternOfHundredsOfCategories_CostsEachCategoryAlone()
     {
-        var watch = Stopwatch.StartNew();
+        static bool Matched(int categories) => IRegexp.Matches(string.Concat(Enumerable.Repeat("\\p{L}", categories)), string.Concat(Enumerable.Repeat("\U0001D400", categories)), whole: true);
 
-        Assert.True(IRegexp.Matches(string.Concat(Enumerable.Repeat("\\p{L}", 400)), string.Concat(Enumerable.Repeat("\U0001D400", 400)), whole: true));
+        LinearWork.Holds(categories => () => Matched(categories), 50, "a category a character past U+FFFF");
+
+        Assert.True(Matched(400));
         Assert.True(IRegexp.Matches("[\\p{L}\\p{N}_]{1,300}", string.Concat(Enumerable.Repeat("\U0001D400\U0001D7CE_", 100)), whole: true));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
     /// <summary>A character past U+FFFF is still one character: written in a pattern, repeated, and matched by '.' alone.</summary>
@@ -248,16 +252,28 @@ public sealed class JsonPathTests
         Assert.Empty(query.Select(unread.RootElement));
     }
 
-    /// <summary>Two objects compare in time, each member found by its name, however many they hold.</summary>
+    /// <summary>
+    /// Two objects compare in work linear in their members, each named and each pair compared a counted step
+    /// (<see cref="LinearWork.Holds"/>), each member found by its name, however many they hold.
+    /// </summary>
     [Fact]
-    public void ObjectsOfManyMembers_CompareInTime()
+    public void ObjectsOfManyMembers_CompareInWorkLinearInTheMembers()
     {
-        var members = Enumerable.Range(0, 80_000).Select(at => $"\"m{at}\": {at}").ToList();
-        using var document = JsonDocument.Parse($$"""[ { "x": { {{string.Join(", ", members)}} }, "y": { {{string.Join(", ", Enumerable.Reverse(members))}} } } ]""");
-        var watch = Stopwatch.StartNew();
+        static JsonDocument Document(int members)
+        {
+            var written = Enumerable.Range(0, members).Select(at => $"\"m{at}\": {at}").ToList();
+            return JsonDocument.Parse($$"""[ { "x": { {{string.Join(", ", written)}} }, "y": { {{string.Join(", ", Enumerable.Reverse(written))}} } } ]""");
+        }
+
+        LinearWork.Holds(count => () =>
+        {
+            using var sized = Document(count);
+            JsonPath.Parse("$[?@.x == @.y]").Select(sized.RootElement).ToList();
+        }, 1_000, "two objects of many members");
+
+        using var document = Document(80_000);
 
         Assert.Single(JsonPath.Parse("$[?@.x == @.y]").Select(document.RootElement));
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"took {watch.Elapsed}");
     }
 
     /// <summary>Groups one beside another are as deep as one: the bound is of how deep they nest, not of how many there are.</summary>

@@ -10,8 +10,8 @@ using DssHarness.Core.Waiting;
 namespace DssHarness.Core.Execution;
 
 /// <summary>
-/// How a heavy leg's machine took it: how long it waited, the memory in use when it was let start, and the room it
-/// claimed.
+/// How a unit's machine took it: how long it waited and, for a heavy leg, the memory in use when it was let start and the
+/// room it claimed.
 /// </summary>
 /// <param name="Admitted">Whether it was let start; a leg that was not is <c>not-admitted</c>, and nothing of it ran.</param>
 /// <param name="WaitedSeconds">How long it waited, for a slot, then for the memory, then for room for its build.</param>
@@ -51,7 +51,8 @@ public sealed record AdmissionFact(
 {
     /// <summary>
     /// The fact as an admitted leg's line says it, beside its detail: <c>admitted after 3m12s, memory 71.2% in use
-    /// (commit 81 GiB of 113.7 GiB)</c>; <see langword="null"/> for a leg not let start, which says why as its detail.
+    /// (commit 81 GiB of 113.7 GiB)</c>, or <c>admitted after 3m12s</c> for a unit of a class that takes a slot alone;
+    /// <see langword="null"/> for a leg not let start, which says why as its detail.
     /// </summary>
     public string? Describe()
     {
@@ -67,7 +68,9 @@ public sealed record AdmissionFact(
         var room = Room is null ? string.Empty : $", and {Room}";
         var reclaimed = Reclaimed is null ? string.Empty : string.Concat(Reclaimed.Select(said => $"; it {said}"));
 
-        return Memory is not null
+        return Memory is null && Unmeasured is null
+            ? $"admitted {waited}"
+            : Memory is not null
             ? $"admitted {waited}, memory {Memory}{room}{reclaimed}"
             : $"admitted {waited} without the memory in use, which could not be read: {Unmeasured}{room}{reclaimed}";
     }
@@ -122,6 +125,14 @@ public sealed class Admission : IDisposable
         => fact.Admitted ? throw new ArgumentException("A leg refused is one not let start.", nameof(fact)) : new(null, fact, refusal, null);
 
     /// <summary>
+    /// A unit let start by the machine that dispatched its leg here, which holds its slot there - a heavy program of a leg in
+    /// a WSL distribution of that machine - until this is disposed: then <paramref name="givenBack"/> is told, once, which
+    /// says so to that machine.
+    /// </summary>
+    internal static Admission Lent(AdmissionFact fact, Action givenBack)
+        => fact.Admitted ? new(null, fact, null, null, givenBack) : throw new ArgumentException("A unit lent a slot is one let start.", nameof(fact));
+
+    /// <summary>
     /// Gives the leg's slot, and the room it claimed, back, once its work has ended, keeping how long it held them for what
     /// the next unit of its name costs (<see cref="UnitDurations"/>) - then tells its caller its admission has ended, once.
     /// </summary>
@@ -134,10 +145,20 @@ public sealed class Admission : IDisposable
 
         Interlocked.Exchange(ref _givenBack, null)?.Invoke();
     }
+
+    /// <summary>
+    /// Gives the slot back with its unit's work never started, which says nothing of what the next unit of its name costs -
+    /// then tells its caller its admission has ended, once.
+    /// </summary>
+    internal void GiveBackUnused()
+    {
+        _place?.Dispose();
+        Interlocked.Exchange(ref _givenBack, null)?.Invoke();
+    }
 }
 
-/// <summary>A heavy leg asking its machine to take it.</summary>
-/// <param name="Rule">What the machine admits heavy legs by, as the command's configuration declares it.</param>
+/// <summary>A unit asking its machine to take it: a heavy leg, or a unit of one's work.</summary>
+/// <param name="Rule">What the machine admits units by, as the command's configuration declares it.</param>
 /// <param name="RunId">
 /// The run the leg is part of - for a leg on an ssh host, the run of the machine that dispatched it - which its slot's
 /// entry records: a wait with only legs of that run ahead of it - holding slots, or in line first - does not count
@@ -174,12 +195,32 @@ public sealed record AdmissionRequest(
     string? Repository = null)
 {
     /// <summary>
+    /// The class of the machine's queue it asks. A unit of the process class takes a slot there and nothing more: it is part
+    /// of a leg whose heavy slot was taken by the machine's memory and room. Where it would run beside another of its leg's,
+    /// the memory is weighed for it before it asks (<see cref="UnitMemory"/>), never while it holds its slot.
+    /// </summary>
+    public DispatchClassName Class { get; init; } = DispatchClassName.Heavy;
+
+    /// <summary>
+    /// Whether it waits for a slot. One that does not is refused by the first look that finds it none, without having
+    /// waited: asked for beside a slot its caller holds already, which would else be held while it waited for the next.
+    /// </summary>
+    public bool Waits { get; init; } = true;
+
+    /// <summary>
     /// Whether, where another leg holds a slot, the memory is read again after a settle before this one starts, so two
     /// legs taking their slots together do not both start on one reading. A unit of a leg its machine already took once -
     /// an arm of a sweep after the sweep's first - starts on one reading: the slots it would wait out are held by the
     /// other units of its own sweep, which a settle for each would hold back 15 to 90 seconds an arm.
     /// </summary>
     public bool Settle { get; init; } = true;
+
+    /// <summary>
+    /// Whether, let start without a wait, it says so (<c>admitted at once</c>): false for a heavy program its leg or an agent
+    /// runs whole, which asks once for each, where a line for each that waited for nothing says nothing. One that waited
+    /// says how long either way.
+    /// </summary>
+    public bool SaysAdmittedAtOnce { get; init; } = true;
 
     /// <summary>
     /// The reading of its machine's rule the leg's work began by (<see cref="Runs.PlacedLeg.AdmittedBy"/>), where what asks
@@ -259,9 +300,11 @@ public sealed record AdmissionTold(AdmissionStage Stage, QueueAhead? Ahead = nul
 /// and who claimed it. A wait with only legs of its own run ahead of it - its command's other legs, asked for at once,
 /// holding slots or in line first - does not count: it is certain to end, and is said to be its own. A wait with another
 /// command's leg in line ahead counts, though only its own run's legs hold the slots: that leg takes the next slot given
-/// back, for as long as its own command keeps it. A leg about to wait on the memory has what this
-/// machine could have back at once given back first, where its request says how - WSL's page cache
-/// (<see cref="AdmissionRequest.DropPageCache"/>) - and reads the memory again once it has come back.
+/// back, for as long as its own command keeps it. Under a process slot (<see cref="UnderAProcessSlot"/>) that certain
+/// wait is the only one there is, and the memory and the room are decided as they are first read. A leg about to wait on
+/// the memory has what this machine could have back at once given back first, where its request says how - WSL's page
+/// cache (<see cref="AdmissionRequest.DropPageCache"/>) - and reads the memory again once it has come back. A unit of the
+/// process class (<see cref="AdmissionRequest.Class"/>) waits in its own line by the same rules, for a slot alone.
 /// </summary>
 /// <remarks>
 /// Asked by the DssHarness process on the machine the leg's work runs on - for a WSL leg, the one that dispatched it -
@@ -274,13 +317,39 @@ public sealed record AdmissionTold(AdmissionStage Stage, QueueAhead? Ahead = nul
 /// <param name="clock">Measures the wait, and how long a leg taken holds its slot.</param>
 /// <param name="wait">Waits as long as it is given; production waits on <paramref name="clock"/>.</param>
 /// <param name="settle">Picks a settle between the least and the most; production picks at random.</param>
+/// <param name="environment">What an environment variable of this process holds; the system's own answer where none is given.</param>
 public sealed class LegAdmission(
     MachineDispatchQueue slots,
     IMemoryGauge gauge,
     TimeProvider clock,
     Func<TimeSpan, CancellationToken, Task> wait,
-    Func<TimeSpan, TimeSpan, TimeSpan> settle)
+    Func<TimeSpan, TimeSpan, TimeSpan> settle,
+    Func<string, string?>? environment = null)
 {
+    /// <summary>
+    /// The environment variable the processes of a unit that holds a process slot are given: the record that slot is in,
+    /// which tells a command of this tool one of them starts that it runs under the slot (<see cref="UnderAProcessSlot"/>).
+    /// </summary>
+    public const string ProcessSlotVariable = "DSSHARNESS_PROCESS_SLOT";
+
+    /// <summary>
+    /// <paramref name="environment"/> with the record of the process slot its processes run under
+    /// (<see cref="ProcessSlotVariable"/>): what a process holding a slot is started with - a shard's and a heavy program's
+    /// alike - so a command of this tool it starts runs under that slot (<see cref="UnderAProcessSlot"/>). Its names compared
+    /// as <paramref name="environment"/>'s are.
+    /// </summary>
+    /// <param name="environment">The environment it would start with.</param>
+    /// <param name="record">The record its slot is in.</param>
+    public static IReadOnlyDictionary<string, string?> UnderSlot(IReadOnlyDictionary<string, string?> environment, string record)
+    {
+        ArgumentNullException.ThrowIfNull(environment);
+        ArgumentException.ThrowIfNullOrEmpty(record);
+
+        var names = environment is Dictionary<string, string?> given ? given.Comparer : StringComparer.Ordinal;
+
+        return new Dictionary<string, string?>(environment, names) { [ProcessSlotVariable] = record };
+    }
+
     /// <summary>
     /// The longest a leg's wait goes without saying where it stands: said again, as it reads now, once this long has
     /// passed since its last line. A wait that says nothing for long reads as a hang - measured, a leg's one line of a
@@ -306,6 +375,21 @@ public sealed class LegAdmission(
     private readonly TimeProvider _clock = clock;
     private readonly Func<TimeSpan, CancellationToken, Task> _wait = wait;
     private readonly Func<TimeSpan, TimeSpan, TimeSpan> _settle = settle;
+    private readonly Func<string, string?> _environment = environment ?? Environment.GetEnvironmentVariable;
+
+    /// <summary>
+    /// Whether this process runs under a process slot of this machine's queue, which what started it holds until it ends -
+    /// the record it was given is this queue's own (<see cref="ProcessSlotVariable"/>). Nothing under a slot waits for
+    /// what another command holds - a slot of either class, memory, room - for that command could be waiting for the slot
+    /// it is under: its own shards run under that slot, one at a time, and ask for none. Its heavy legs wait for each other
+    /// alone, which are certain to end, and only while no other command's leg is served before them
+    /// (<see cref="ItsOwnGiveItASlot"/>); the memory and the room are decided as they are first read, and what does not fit
+    /// then is not admitted (<see cref="AdmitAsync"/>).
+    /// </summary>
+    /// <exception cref="Results.HarnessException">This process was given a record, and the machine's own could not be named.</exception>
+    public bool UnderAProcessSlot
+        => _environment(ProcessSlotVariable) is { Length: > 0 } record
+            && string.Equals(record, _slots.LocationOf(DispatchClassName.Process), StringComparison.Ordinal);
 
     // When WSL's page cache was last dropped for a leg about to wait, by this process: guarded, legs waiting together ask
     // together.
@@ -328,7 +412,8 @@ public sealed class LegAdmission(
     /// <summary>
     /// Waits until the machine takes the leg - a slot, then the memory, then room for its build where its need is known -
     /// or until it has waited as long as the machine allows. A leg taken holds its slot, and the room it claimed, until
-    /// the answer is disposed; one not taken has given its place back.
+    /// the answer is disposed; one not taken has given its place back. Under a process slot it waits for a slot of its own
+    /// command's, and for nothing else (<see cref="UnderAProcessSlot"/>).
     /// </summary>
     /// <param name="request">The leg, and what its machine admits by.</param>
     /// <param name="cancellationToken">Stops the wait, giving the leg's place back.</param>
@@ -342,6 +427,7 @@ public sealed class LegAdmission(
 
         var rule = request.Rule;
         var started = _clock.GetTimestamp();
+        var under = UnderAProcessSlot;
 
         // The queue's own account of the leg beside its entry: its tenant and its history - its repository's - its run's
         // priority, and the aging bound its rule declares.
@@ -352,11 +438,12 @@ public sealed class LegAdmission(
             request.Host,
             request.Tree,
             request.Variant,
-            rule.HeavyLegs,
+            request.Class == DispatchClassName.Heavy ? rule.HeavyLegs : rule.ProcessesAtOnce,
             request.WorkBegunBy,
             request.Repository,
             request.Priority,
-            rule.AgeAfter);
+            rule.AgeAfter,
+            @class: request.Class);
 
         // The room as this wait last read it, the legs claiming it as a line last named them, and whether it stopped being
         // readable since.
@@ -377,6 +464,9 @@ public sealed class LegAdmission(
         // and is never a reason to turn it away. Counted from each look that found it so to the next look.
         var excused = TimeSpan.Zero;
         long? ownSince = null;
+
+        // Whether it has waited for a slot, which under a process slot is all it ever waits for.
+        var waited = false;
 
         // What the wait holds the leg back for now, as its caller was last told (AdmissionRequest.Told).
         AdmissionStage? holding = null;
@@ -409,22 +499,39 @@ public sealed class LegAdmission(
                     excused += _clock.GetElapsedTime(since, lookedAt);
                 }
 
-                var own = !standing.Holding && standing.Ahead > 0 && standing.InLineAhead.All(entry => entry.RunId == request.RunId);
+                // Under a process slot, the leg whose shard started this command holds a heavy slot all along: what counts is
+                // that its own command's legs give it one.
+                var behindItsOwn = standing.Ahead > 0 && standing.InLineAhead.All(entry => entry.RunId == request.RunId);
+                var own = !standing.Holding && (under ? ItsOwnGiveItASlot(standing, request.RunId) : behindItsOwn);
                 ownSince = own ? lookedAt : null;
+
+                if (!standing.Holding && (!request.Waits || (under && !own)))
+                {
+                    return Refuse(
+                        request,
+                        place,
+                        reclaimed,
+                        started,
+                        null,
+                        standing,
+                        $"not admitted {(waited ? $"after {Counted()} waiting" : "without a wait")} for {Slots(standing, request.Class)}, held by {Holders(standing)}{UnderASlot()}");
+                }
 
                 if (!standing.Holding)
                 {
                     Holds(AdmissionStage.Queue, standing.TenantsAhead);
-                    var whose = own ? $", each its own command's, which does not count against the {LedgerReport.SaidDuration(rule.MaxWait)} it may wait" : string.Empty;
+                    var whose = own
+                        ? $", {(behindItsOwn ? "each its own command's" : "and it waits for its own command's alone")}, which does not count against the {LedgerReport.SaidDuration(rule.MaxWait)} it may wait"
+                        : string.Empty;
 
                     if (heldBy is null || !heldBy.SequenceEqual(standing.Holders) || ownSaid != own)
                     {
-                        Say($"waits for {Slots(standing)} as tenant '{place.Unit.Tenant}', {ReportText.Counted(standing.Ahead, "leg")} ahead{whose}; held by {Holders(standing)}");
+                        Say($"waits for {Slots(standing, request.Class)} as tenant '{place.Unit.Tenant}', {Ahead(standing, request.Class)} ahead{whose}; held by {Holders(standing)}");
                         (heldBy, ownSaid) = (standing.Holders, own);
                     }
                     else if (Due())
                     {
-                        Say($"still waits for {Slots(standing)}{After()}, {ReportText.Counted(standing.Ahead, "leg")} ahead{whose}; held by {Holders(standing)}");
+                        Say($"still waits for {Slots(standing, request.Class)}{After()}, {Ahead(standing, request.Class)} ahead{whose}; held by {Holders(standing)}");
                     }
 
                     (waitingForMemory, settled) = (false, false);
@@ -439,12 +546,18 @@ public sealed class LegAdmission(
                             started,
                             null,
                             standing,
-                            $"not admitted after {Counted()} waiting for {Slots(standing)}, held by {Holders(standing)}; "
-                            + $"the machine's heavy legs are recorded in '{_slots.Location}'");
+                            $"not admitted after {Counted()} waiting for {Slots(standing, request.Class)}, held by {Holders(standing)}; "
+                            + $"the machine's {(request.Class == DispatchClassName.Heavy ? "heavy legs" : "process units")} are recorded in '{_slots.LocationOf(request.Class)}'");
                     }
 
+                    waited = true;
                     await PauseAsync(own).ConfigureAwait(false);
                     continue;
+                }
+
+                if (request.Class == DispatchClassName.Process)
+                {
+                    return Take(request, place, new AdmissionFact(true, Seconds(started), Record: _slots.LocationOf(request.Class)), _clock);
                 }
 
                 (heldBy, ownSaid) = (null, null);
@@ -520,8 +633,8 @@ public sealed class LegAdmission(
 
                     // Where another leg holds a slot, read again after a settle, and started only if still below: two legs
                     // taking their slots together would otherwise both start on one reading. A unit asking not to settle
-                    // starts on this one.
-                    if (settled || !request.Settle || rule.SettleMost <= TimeSpan.Zero || !standing.Holders.Any(holder => holder != place.Entry))
+                    // starts on this one, as a leg under a process slot does.
+                    if (under || settled || !request.Settle || rule.SettleMost <= TimeSpan.Zero || !standing.Holders.Any(holder => holder != place.Entry))
                     {
                         if (await TakeWithRoomAsync(new AdmissionFact(true, Seconds(started), reading.Rounded, reading.Describe(), Record: _slots.Location), reading).ConfigureAwait(false) is { } taken)
                         {
@@ -560,6 +673,18 @@ public sealed class LegAdmission(
 
                     settled = true;
                     continue;
+                }
+
+                if (under)
+                {
+                    return Refuse(
+                        request,
+                        place,
+                        reclaimed,
+                        started,
+                        reading,
+                        null,
+                        $"not admitted {Passed()}: it held a heavy-leg slot, and the memory {reading.Describe()} was not below {Limit(rule)}{UnderASlot()}");
                 }
 
                 settled = false;
@@ -625,9 +750,9 @@ public sealed class LegAdmission(
         // The leg taken with the room its build needs claimed, where it fits beside every other admitted leg's claim on
         // that filesystem - claimed as it is taken, so two legs let start together never both take the one room left - or
         // not taken: null where it waits for room and looks again, or the leg refused once it has waited as long as the
-        // machine allows. A room never read in this wait lets the leg start, claimed against every filesystem; one read
-        // before and not now decides nothing, as a memory reading lost does not. A room read short is made, where the
-        // machine says so, from other trees' idle builds there first, and claimed again.
+        // machine allows, and at once under a process slot. A room never read in this wait lets the leg start, claimed
+        // against every filesystem; one read before and not now decides nothing, as a memory reading lost does not. A room
+        // read short is made, where the machine says so, from other trees' idle builds there first, and claimed again.
         async Task<Admission?> TakeWithRoomAsync(AdmissionFact fact, MemoryReading? reading)
         {
             if (request.Room is not { } room)
@@ -635,7 +760,7 @@ public sealed class LegAdmission(
                 return Take(request, place, fact, _clock);
             }
 
-            var claim = _slots.Claim(place, room, takeUnread: lastRoom is null);
+            var claim = Claim(takeUnread: lastRoom is null);
 
             // Made only for what the disk itself lacks of the leg's need: the other legs' claims count what their builds have
             // written already as well as what they have still to write, and end with their work, leaving their builds behind.
@@ -662,7 +787,7 @@ public sealed class LegAdmission(
                 // where it was not made behind another, which this look decides nothing on.
                 if (!made.Behind)
                 {
-                    claim = _slots.Claim(place, room, takeUnread: false);
+                    claim = Claim(takeUnread: false);
                 }
             }
 
@@ -681,12 +806,18 @@ public sealed class LegAdmission(
                     _clock);
             }
 
+            // Only a room read short keeps a leg waiting, or one lost since it was: what it last read is always there.
+            var read = lastRoom!.Describe(room);
+
+            if (under)
+            {
+                return DoesNotFit();
+            }
+
             Holds(AdmissionStage.Room);
 
             if (claim.Disk is null)
             {
-                var read = lastRoom!.Describe(room);
-
                 if (!roomLost)
                 {
                     Say($"holds a heavy-leg slot, and could not read the room again: {claim.Unmeasured}; it last read: {read}");
@@ -696,50 +827,50 @@ public sealed class LegAdmission(
                 {
                     Say($"holds a heavy-leg slot, and still could not read the room again{After()}: {claim.Unmeasured}; it last read: {read}");
                 }
-
-                return Remaining() > TimeSpan.Zero
-                    ? null
-                    : Refuse(
-                        request,
-                        place,
-                        reclaimed,
-                        started,
-                        reading,
-                        null,
-                        $"not admitted after {Counted()}: it held a heavy-leg slot, and the room could not be read again: "
-                            + $"{claim.Unmeasured}; it last read: {read}",
-                        claimants: lastRoom.Claimants,
-                        record: _slots.RoomLocation,
-                        room: read);
             }
 
-            (lastRoom, roomLost) = (claim, false);
-
             // Said again whenever the legs claiming it change, as the legs holding the slots are.
-            if (roomSaid is null || !roomSaid.SequenceEqual(claim.Claimants))
+            else if (roomSaid is null || !roomSaid.SequenceEqual(claim.Claimants))
             {
-                Say($"holds a heavy-leg slot, and waits for room: {claim.Describe(room)}");
+                Say($"holds a heavy-leg slot, and waits for room: {read}");
                 roomSaid = claim.Claimants;
             }
             else if (Due())
             {
-                Say($"holds a heavy-leg slot, and still waits for room{After()}: {claim.Describe(room)}");
+                Say($"holds a heavy-leg slot, and still waits for room{After()}: {read}");
             }
 
-            return Remaining() > TimeSpan.Zero
-                ? null
-                : Refuse(
-                    request,
-                    place,
-                    reclaimed,
-                    started,
-                    reading,
-                    null,
-                    $"not admitted after {Counted()}: it held a heavy-leg slot, and its build would not fit: "
-                        + $"{claim.Describe(room)}; the room each heavy leg claims is recorded in '{_slots.RoomLocation}'",
-                    claimants: claim.Claimants,
-                    record: _slots.RoomLocation,
-                    room: claim.Describe(room));
+            return Remaining() > TimeSpan.Zero ? null : DoesNotFit();
+
+            // Claims the room, keeping what was read of it where that is too little: what a later look that cannot read it
+            // says it last read - that of the same look's, once room was made, among them.
+            RoomStanding Claim(bool takeUnread)
+            {
+                var asked = _slots.Claim(place, room, takeUnread);
+
+                if (asked is { Fits: false, Disk: not null })
+                {
+                    (lastRoom, roomLost) = (asked, false);
+                }
+
+                return asked;
+            }
+
+            Admission DoesNotFit() => Refuse(
+                request,
+                place,
+                reclaimed,
+                started,
+                reading,
+                null,
+                $"not admitted {Passed()}: it held a heavy-leg slot, and "
+                    + (claim.Disk is null
+                        ? $"the room could not be read again: {claim.Unmeasured}; it last read: {read}"
+                        : $"its build would not fit: {read}; the room each heavy leg claims is recorded in '{_slots.RoomLocation}'")
+                    + UnderASlot(),
+                claimants: lastRoom!.Claimants,
+                record: _slots.RoomLocation,
+                room: read);
         }
 
         // What the wait removed of other trees' idle builds, as an admitted leg's fact keeps it; nothing where it removed none.
@@ -782,7 +913,39 @@ public sealed class LegAdmission(
 
         // How long the leg has waited, of the time it may: what a line said again adds.
         string After() => $", after {Counted()} of the {LedgerReport.SaidDuration(rule.MaxWait)} it may wait";
+
+        // How long the leg waited before it was refused, as its refusal says it.
+        string Passed() => under && !waited ? "without a wait" : $"after {Counted()}";
+
+        // Why a leg under a process slot is refused where another would wait on.
+        string UnderASlot() => under
+            ? "; a shard of a test started this command, and what holds it back could be waiting for that shard's process slot, so it waits for its own command's legs alone"
+            : string.Empty;
     }
+
+    /// <summary>
+    /// Whether a unit of <paramref name="run"/> that waits is certain to be given a slot by the units of its run alone, whose
+    /// work ends: one of them holds a slot, the holders of other runs leave one free once all of its own have ended, and
+    /// none of another run's is served before it. The leg whose shard started the command, of a run of its own, is such a
+    /// holder of another run, which never gives its slot back while the command runs.
+    /// </summary>
+    /// <param name="standing">Where the unit stands, waiting.</param>
+    /// <param name="run">Its run.</param>
+    private static bool ItsOwnGiveItASlot(SlotStanding standing, string run)
+    {
+        var others = standing.Holders.Count(holder => holder.RunId != run);
+
+        return others < Math.Min(standing.Holders.Count, standing.Slots)
+            && standing.InLineAhead.Skip(standing.Holders.Count).All(entry => entry.RunId == run);
+    }
+
+    /// <summary>
+    /// How the memory in use here holds back each unit of one leg's work that would run beside another of them.
+    /// </summary>
+    /// <param name="rule">The rule this machine admits the leg by.</param>
+    /// <param name="tells">See <see cref="UnitMemory"/>.</param>
+    public UnitMemory MemoryFor(AdmissionRule rule, Func<string, (Action<string> Progress, Action<AdmissionTold>? Told)> tells)
+        => new(_gauge, _clock, _wait, rule, tells);
 
     /// <summary>
     /// Whether WSL's page cache may be dropped for a leg about to wait - none was, by this process, within
@@ -831,7 +994,10 @@ public sealed class LegAdmission(
     /// <summary>A leg let start, holding its slot, as its line then says: how long it holds it measured on <paramref name="clock"/> from now.</summary>
     private static Admission Take(AdmissionRequest request, SlotPlace place, AdmissionFact fact, TimeProvider clock)
     {
-        request.Progress(fact.Describe()!);
+        if (request.SaysAdmittedAtOnce || fact.WaitedSeconds >= 1)
+        {
+            request.Progress(fact.Describe()!);
+        }
 
         if (request.Told is not { } told)
         {
@@ -873,19 +1039,24 @@ public sealed class LegAdmission(
                 reading?.Describe(),
                 unmeasured,
                 holders is null ? null : [.. holders.Select(holder => holder.Describe())],
-                record ?? _slots.Location,
+                record ?? _slots.LocationOf(request.Class),
                 room,
                 reclaimed.Count == 0 ? null : [.. reclaimed]),
             refusal);
     }
 
-    /// <summary>The slots a leg waits for, as its line names them: <c>one of this machine's 2 heavy-leg slot(s)</c>.</summary>
-    private static string Slots(SlotStanding standing) => $"one of this machine's {ReportText.Counted(standing.Slots, "heavy-leg slot")}";
+    /// <summary>The slots a unit waits for, as its line names them: <c>one of this machine's 2 heavy-leg slot(s)</c>.</summary>
+    private static string Slots(SlotStanding standing, DispatchClassName @class)
+        => $"one of this machine's {ReportText.Counted(standing.Slots, @class == DispatchClassName.Heavy ? "heavy-leg slot" : "process slot")}";
+
+    /// <summary>The units ahead of one waiting, as its line counts them: <c>2 leg(s)</c>.</summary>
+    private static string Ahead(SlotStanding standing, DispatchClassName @class)
+        => ReportText.Counted(standing.Ahead, @class == DispatchClassName.Heavy ? "leg" : "unit");
 
     private static string Holders(SlotStanding standing) => string.Join("; ", standing.Holders.Select(holder => holder.Describe()));
 
     /// <summary>The machine's limit, as a line gives it: <c>76%</c>.</summary>
-    private static string Limit(AdmissionRule rule) => string.Create(CultureInfo.InvariantCulture, $"{rule.MaxMemoryPercent:0.#}%");
+    internal static string Limit(AdmissionRule rule) => string.Create(CultureInfo.InvariantCulture, $"{rule.MaxMemoryPercent:0.#}%");
 
     private double Seconds(long started) => LedgerReport.Seconds(_clock.GetElapsedTime(started));
 

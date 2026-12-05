@@ -36,7 +36,7 @@
          browser does, malformed markup included, with nothing run: no script, no request, no style. -->
     <PackageReference Include="AngleSharp" Version="1.8.5" />
 
-    <!-- Windows' isolation of an agent's commands (Processes\MxcProcessContainer): Microsoft's MXC process container,
+    <!-- Windows' isolation of the agents' work (Processes\MxcProcessContainer): Microsoft's MXC process container,
          made through MXC's own library in this process - a container of the operating system's that denies a process
          every file it is not granted. Its native library ships for every system it builds for; this tool loads it on
          Windows alone. MIT, its notice in THIRD-PARTY-NOTICES. -->
@@ -54,19 +54,31 @@
     <EmbeddedResource Include="Agents/Templates/web-search-sources.json" LogicalName="DssHarness.Core.WebSearchSources" />
 
     <!-- Unicode's character names, generated from the Unicode Character Database 17.0.0 by
-         .github/scripts/unicode-names.cs (Scanning/UnicodeNames.cs reads it): embedded so that no
+         .github/scripts/unicode-names.cs (Lexing/UnicodeNames.cs reads it): embedded so that no
          machine's ICU or network decides a value - a Python string's \N{...} names a character as
          CPython 3.15 reads a name, the same one on every machine. Data of the Unicode Consortium under
          the Unicode License v3, its notice in THIRD-PARTY-NOTICES. -->
-    <None Remove="Codebase/Languages/Scanning/unicode-names.bin" />
-    <EmbeddedResource Include="Codebase/Languages/Scanning/unicode-names.bin" LogicalName="DssHarness.Core.UnicodeNames" />
+    <None Remove="Codebase/Lexing/unicode-names.bin" />
+    <EmbeddedResource Include="Codebase/Lexing/unicode-names.bin" LogicalName="DssHarness.Core.UnicodeNames" />
+
+    <!-- The reporters the harness gives a runner that writes no report of each test itself, through that runner's own
+         hook (jasmine's reporter option, node:test's test reporter, unittest's main): each writes one file, in a form the
+         results readers already read, beside a shard's results directory. Embedded so the strategy that gives one is
+         never without it; product code, with its own tests (ShardReporterTests). -->
+    <None Remove="Testing/Shards/Reporters/jasmine-reporter.cjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/jasmine-reporter.cjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Jasmine" />
+    <None Remove="Testing/Shards/Reporters/node-reporter.mjs" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/node-reporter.mjs" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Node" />
+    <None Remove="Testing/Shards/Reporters/unittest-runner.py" />
+    <EmbeddedResource Include="Testing/Shards/Reporters/unittest-runner.py" LogicalName="DssHarness.Core.Testing.Shards.Reporters.Unittest" />
   </ItemGroup>
 
   <ItemGroup>
-    <!-- The implementation workflow init writes: its definition and every file the definition names -
-         agent files, prompts, schemas, the bar for recommendations - kept beside the engine that
-         reads them, embedded whole under the workflow's own layout, so every build of the tool
-         carries the very workflow its own tests validate. -->
+    <!-- The workflows init writes: each one's definition and every file it names - agent files,
+         prompts, schemas, the bar for recommendations - kept beside the engine that reads them,
+         embedded whole under its own layout, so every build of the tool carries the very workflows
+         its own tests validate. The shard-tests one takes each file it has in common with the
+         implementation one from there. -->
     <EmbeddedResource Include="Orchestration/Flow/Templates/**/*" LogicalName="DssHarness.Core.WorkflowTemplates/%(RecursiveDir)%(Filename)%(Extension)" />
   </ItemGroup>
 

@@ -1,14 +1,30 @@
+using DssHarness.Core.Walks;
+
 namespace DssHarness.Core.Codebase;
 
 /// <summary>
-/// What a tree holds otherwise than its base commit: every path that differs, each declaration added, changed or taken
-/// out, and each differing file whose declarations could not be told - what change-first packs a step from (value 371).
+/// What a change is: every path it changed, each declaration added, changed or taken out, and each file whose
+/// declarations could not be told - what change-first packs a step from (value 371). The change is a tree's against its
+/// base commit, or - of a step of a work item - what that item itself changed, against no one commit
+/// (<see cref="Orchestration.Flow.ItemChanges"/>).
 /// </summary>
-/// <param name="Base">The commit the tree was compared with.</param>
-/// <param name="Files">Every path the tree holds otherwise than the base - changed, added, taken out, or untracked - that a graph may list, by path.</param>
-/// <param name="Nodes">Each declaration changed, by path and line: added or changed as the tree holds it now, taken out as the base held it.</param>
-public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Files, IReadOnlyList<CodeChangedNode> Nodes)
+/// <param name="Base">The commit the tree was compared with; null for a work item's own changes, which are told from no one commit.</param>
+/// <param name="Files">
+/// Every path the tree holds otherwise than the base - changed, added, taken out, or untracked - that a graph may list,
+/// by path; or every path the item changed.
+/// </param>
+/// <param name="Nodes">
+/// Each declaration changed, by path and line: added or changed as the tree holds it now, taken out as the base held it.
+/// A work item's holds no line but where the step works in the worktree that holds the change unfolded.
+/// </param>
+public sealed record CodebaseGraphChanges(string? Base, IReadOnlyList<string> Files, IReadOnlyList<CodeChangedNode> Nodes)
 {
+    /// <summary>
+    /// What could not be told of no one file, each with why: any file may have changed, so no line says nothing did while
+    /// one is here. None against a base commit, which tells every file.
+    /// </summary>
+    public IReadOnlyList<string> Doubts { get; init; } = [];
+
     /// <summary>
     /// Each file of <see cref="Files"/> that could not be compared, by path, with why: kept out as generated code, or not
     /// read on a side - too large, not text, claimed by no one implementation, gone or locked now. What it changed is not
@@ -19,7 +35,9 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
     /// <summary>
     /// The declarations of one file that differ between <paramref name="before"/> and <paramref name="after"/>, each of
     /// <see cref="CodeNodeKinds.Declarations"/>' kinds: one the base did not declare, added; one whose digest moved and whose
-    /// own lines - its span, less the spans of what is declared inside it - a hunk meets, changed: its new lines among the
+    /// own lines - its span, less the spans of what is declared inside it, which for what stands for the file's top
+    /// (<see cref="ExtractNode.Top"/>) is all that is declared beside it, by the one rule of who holds a line
+    /// (<see cref="CodeHeldLines"/>) - a hunk meets, changed: its new lines among the
     /// node's own lines now, or the base's lines it took among the node's own lines at the base, so lines taken out at a
     /// node's first or last line are its; one the base declared and the file no longer does, taken out, each with what it
     /// was declared inside, so a reader tells what went with its container. Its lines are where it differs among its own
@@ -36,17 +54,28 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
         ArgumentNullException.ThrowIfNull(beforeLines);
         ArgumentNullException.ThrowIfNull(afterLines);
 
-        var hunks = CodeLineDiff.Hunks(beforeLines, afterLines);
+        return ComparedIn(path, before, after, CodeLineDiff.Hunks(beforeLines, afterLines));
+    }
+
+    /// <summary>The same of a file whose lines differ as <paramref name="hunks"/> says, for a caller that found them already.</summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    /// <param name="before">The file's extract at the base; null where the base held no file there.</param>
+    /// <param name="after">Its extract now; null where the tree holds no file there.</param>
+    /// <param name="hunks">Where its lines differ (<see cref="CodeLineDiff.Hunks"/>).</param>
+    internal static IReadOnlyList<CodeChangedNode> ComparedIn(string path, FileExtract? before, FileExtract? after, IReadOnlyList<CodeLineHunk> hunks)
+    {
         var then = Declared(before);
         var now = Declared(after);
         var was = then.ToLookup(node => node.Id);
-        var innerThen = Inner(then);
-        var innerNow = Inner(now);
+        var ownThen = new CodeHeldLines(then);
+        var ownNow = new CodeHeldLines(now);
         var nowIds = now.Select(node => node.Id).ToHashSet();
         var changed = new List<CodeChangedNode>();
 
         foreach (var node in now)
         {
+            Work.Step();
+
             if (was[node.Id].FirstOrDefault() is not { } old)
             {
                 changed.Add(Changed(path, node, CodeChanges.Added, [new CodeLineHunk(node.Start, node.End - node.Start + 1, 0, 0)]));
@@ -58,7 +87,7 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
                 continue;
             }
 
-            var own = Own(node, innerNow[node.Id], old, innerThen[node.Id], hunks);
+            var own = Own(node, ownNow.Of(node), old, ownThen.Of(old), hunks);
 
             if (own.Count > 0)
             {
@@ -71,41 +100,48 @@ public sealed record CodebaseGraphChanges(string Base, IReadOnlyList<string> Fil
         return [.. changed.OrderBy(node => node.Start).ThenBy(node => node.Id, StringComparer.Ordinal)];
     }
 
-    private static List<ExtractNode> Declared(FileExtract? extract)
+    /// <summary>The declarations of <paramref name="extract"/> a change is told by; none where there is none.</summary>
+    internal static List<ExtractNode> Declared(FileExtract? extract)
         => [.. (extract?.Nodes ?? []).Where(node => CodeNodeKinds.Declarations.Contains(node.Kind, StringComparer.Ordinal))];
-
-    /// <summary>What is declared inside each node, by the node's id: built once a file.</summary>
-    private static ILookup<QualifiedName, ExtractNode> Inner(List<ExtractNode> nodes)
-        => nodes.Where(node => node.Parent is not null).ToLookup(node => node.Parent!);
 
     private static CodeChangedNode Changed(string path, ExtractNode node, string change, IReadOnlyList<CodeLineHunk> lines)
         => new(node.Id.Whole(), node.Kind, node.Qualified.Whole(), path, node.Start, node.End, change, lines, node.Parent?.Whole());
 
     /// <summary>
     /// The hunks that meet <paramref name="node"/>'s own lines: each run of its new lines among the node's own lines now,
-    /// and, where none stands there, the place lines were taken out from among the node's own lines at the base.
+    /// and, where none stands there, the place lines were taken out from among the node's own lines at the base. Asked of
+    /// the hunks that meet its span now and of those that meet the one it had, so a node costs those, and not the file's.
     /// </summary>
-    private static List<CodeLineHunk> Own(ExtractNode node, IEnumerable<ExtractNode> inner, ExtractNode old, IEnumerable<ExtractNode> oldInner, IReadOnlyList<CodeLineHunk> hunks)
+    private static List<CodeLineHunk> Own(ExtractNode node, CodeOwnLines lines, ExtractNode old, CodeOwnLines oldLines, IReadOnlyList<CodeLineHunk> hunks)
     {
-        var spans = inner.Select(one => (one.Start, one.End)).ToList();
-        var oldSpans = oldInner.Select(one => (one.Start, one.End)).ToList();
         var own = new List<CodeLineHunk>();
 
-        foreach (var hunk in hunks)
+        // The hunks are in the order of both texts' lines, so each span meets a run of them.
+        var now = Meeting(node, hunk => (hunk.Start, hunk.End));
+        var then = Meeting(old, hunk => (hunk.From, hunk.TakenEnd));
+
+        foreach (var hunk in now.Union(then).Order().Select(at => hunks[at]))
         {
-            var runs = CodeOwnLines.Runs(Math.Max(hunk.Start, node.Start), Math.Min(hunk.End, node.End), spans);
+            Work.Step();
+            var runs = lines.Runs(Math.Max(hunk.Start, node.Start), Math.Min(hunk.End, node.End));
 
             if (runs.Count > 0)
             {
                 own.AddRange(runs.Select((run, at) => new CodeLineHunk(run.Start, run.End - run.Start + 1, at == 0 ? hunk.Taken : 0, hunk.From)));
             }
-            else if (CodeOwnLines.Meet(hunk.From, hunk.TakenEnd, old.Start, old.End, oldSpans))
+            else if (oldLines.Meet(hunk.From, hunk.TakenEnd, old.Start, old.End))
             {
                 own.Add(new CodeLineHunk(hunk.Start, 0, hunk.Taken, hunk.From));
             }
         }
 
         return own;
+
+        IEnumerable<int> Meeting(ExtractNode span, Func<CodeLineHunk, (int Start, int End)> linesOf)
+        {
+            var first = Bisect.First(hunks.Count, at => linesOf(hunks[at]).End >= span.Start);
+            return Enumerable.Range(first, Bisect.First(hunks.Count, at => linesOf(hunks[at]).Start > span.End) - first);
+        }
     }
 }
 
@@ -137,4 +173,7 @@ public static class CodeChanges
 
     /// <summary>The base declared it, and the tree no longer does.</summary>
     public const string Removed = "removed";
+
+    /// <summary>Every change.</summary>
+    public static IReadOnlyList<string> All { get; } = [Added, Changed, Removed];
 }

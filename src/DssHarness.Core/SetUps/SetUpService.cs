@@ -31,7 +31,10 @@ public interface ISetUpService : DssHarness.Core.Application.IUseCase
     /// <exception cref="HarnessException">
     /// The name is not declared, or the values given cannot be had (<see cref="HarnessExit.UsageError"/>); the set-up
     /// names no line for this machine's platform, or a program the configuration does not allow; or, for down, a leg of
-    /// a run still uses it (<see cref="HarnessExit.Refused"/>): nothing was run.
+    /// a run still uses it, or its line runs this tool beside a program that builds or runs tests
+    /// (<see cref="HarnessExit.Refused"/>); or, for up, its line's program builds or runs tests, and was given none of this
+    /// machine's process slots in the time its rule allows (<see cref="LegExit.NotAdmitted"/>): nothing was run. A down
+    /// line's program never waits for a slot, nor is refused one: it takes one free at once, or runs without one, saying so.
     /// </exception>
     /// <exception cref="ProgramStartException">The line's program could not be started.</exception>
     Task<SetUpReport> RunAsync(
@@ -73,6 +76,7 @@ public interface ISetUpService : DssHarness.Core.Application.IUseCase
 /// <param name="programFloors">Finds the line's program as a leg on this machine finds what it starts.</param>
 /// <param name="holds">Says which legs still use a set-up a typed down would bring down.</param>
 /// <param name="output">Where the command says what it runs, and the line's output goes.</param>
+/// <param name="slots">Takes one of this machine's process slots for a line whose program is heavy, for exactly its run.</param>
 public sealed class SetUpService(
     IHarnessContextLoader contextLoader,
     IProcessRunner processRunner,
@@ -80,7 +84,8 @@ public sealed class SetUpService(
     ActionToolPolicy toolPolicy,
     ProgramFloors programFloors,
     SetUpHolds holds,
-    IHarnessOutput output) : ISetUpService
+    IHarnessOutput output,
+    CommandSlots slots) : ISetUpService
 {
     /// <summary>The command that runs a set-up's <c>up</c> line, named as its key is.</summary>
     public const string UpCommand = SetUpConfig.UpKey;
@@ -95,6 +100,10 @@ public sealed class SetUpService(
     private readonly ProgramFloors _programFloors = programFloors;
     private readonly SetUpHolds _holds = holds;
     private readonly IHarnessOutput _output = output;
+    private readonly CommandSlots _slots = slots;
+
+    /// <summary>A line's environment where nothing is added to what it inherits.</summary>
+    private static readonly IReadOnlyDictionary<string, string?> Inherited = new Dictionary<string, string?>(StringComparer.Ordinal);
 
     /// <summary>The command, and the key in <c>config.json</c>, of <paramref name="direction"/>.</summary>
     /// <param name="direction">Up or down.</param>
@@ -126,6 +135,18 @@ public sealed class SetUpService(
 
         var line = Resolve(config, declared, values, direction, _platform.PlatformKey, root);
 
+        // One rule for every program this tool starts: a line whose program builds or runs tests holds one of this machine's
+        // process slots for its run, as a leg's does, and one that runs this tool beside such a program is refused - the one
+        // is never run in a slot, the other only in one.
+        var runs = _slots.Read([line.FileName, .. line.Arguments], root, _platform.PlatformKey);
+
+        if (runs.Mixed is { } mixed)
+        {
+            throw new HarnessException(
+                HarnessExit.Refused,
+                $"set-up '{declared}' {CommandName(direction)} line '{line.Line}' {mixed}: run each as a line of its own. Nothing was run.");
+        }
+
         // Brought down under legs still using it, their work would go on against services that are gone, and fail for a
         // reason no line of theirs says. The last of them brings it down as it ends.
         if (direction == SetUpDirection.Down)
@@ -152,6 +173,36 @@ public sealed class SetUpService(
             .ResolveAsync([line.FileName, .. floors.Select(floor => floor.Name)], ToolSearchDirectories.For(config.ToolSearchDirectories, _platform.PlatformKey), floors, cancellationToken)
             .ConfigureAwait(false);
 
+        // Asked once the line is known to start here, and before it does; given back as it ends, however that is. An up line
+        // waits for one; a down line, which ends what an up line brought up, takes one free at once or runs without, saying
+        // why - never waiting, never refused (HeavyCommands.FreeSlotAsync).
+        using var slot = runs.Slotted is null ? null
+            : direction == SetUpDirection.Up ? await SlotAsync(waits: true, cancellationToken).ConfigureAwait(false)
+            : await HeavyCommands
+                .FreeSlotAsync(
+                    token => SlotAsync(waits: false, token),
+                    why => _output.Info(CommandName(direction), $"'{line.Line}' runs without one of this machine's process slots: {why}"),
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+        Task<Admission?> SlotAsync(bool waits, CancellationToken token)
+            => _slots.TakeAsync(
+                RunId.New().Value,
+                CommandName(direction),
+                $"set-up {declared} {CommandName(direction)}",
+                root,
+                root,
+                waits,
+                message => _output.Info(CommandName(direction), message),
+                token);
+
+        if (slot?.Refusal is { } refusal)
+        {
+            throw new HarnessException(
+                LegExit.NotAdmitted,
+                $"set-up '{declared}' {CommandName(direction)} line '{line.Line}' was not let start: {refusal.TrimEnd('.')}. Nothing was run.");
+        }
+
         // Read against the tree the line runs in, never this process's own directory: '-C' runs a line somewhere this
         // process is not.
         var result = await _processRunner
@@ -161,6 +212,9 @@ public sealed class SetUpService(
                     FileName = line.FileName,
                     Arguments = line.Arguments,
                     WorkingDirectory = root,
+
+                    // Told the slot it runs under, so a command of this tool it starts runs under it and waits for no other.
+                    Environment = slot?.Fact.Record is { } record ? LegAdmission.UnderSlot(Inherited, record) : Inherited,
                     ProgramDirectories = search.Directories,
                     OnOutputLine = _output.Raw,
                     OnErrorLine = _output.RawError,

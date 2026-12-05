@@ -601,6 +601,34 @@ public sealed class CodebaseWorkingSetTests
         Assert.Equal([view.Card(seeds[1].Id).Id, view.Card(seeds[0].Id).Id], pack.Seeds.Take(2).Select(seed => seed.Id).Reverse());
     }
 
+    /// <summary>
+    /// A read of a line of a file is told of the declarations whose own lines it meets at the cost of the file's
+    /// declarations once, however many it declares: what is inside what is read once for the file, by the one rule a change
+    /// is told by (<see cref="CodeHeldLines"/>), so a declaration is never asked of the file's each - a
+    /// declaration a counted step (<see cref="LinearWork.HoldsAsync"/>), never a clock.
+    /// </summary>
+    [Fact]
+    public async Task AReadOfAFileOfManyDeclarations_MeetsItsOwnInWorkLinearInThem()
+    {
+        using var tree = await CodebaseContextPackTests.ShopAsync();
+        const int Line = 4;
+
+        async Task<int> Read(int count)
+        {
+            tree.Write(Loyalty, "namespace Shop.Pricing;\npublic class LoyaltyDiscount\n{\n" + string.Concat(Enumerable.Range(0, count).Select(at => $"    public int M{at}() {{ return {at}; }}\n")) + "}\n");
+            var view = await ViewAsync(tree, Loyalty);
+            var set = Make(tree, view, Call("1", AgentTools.ViewFile, new() { ["path"] = Loyalty, ["start_line"] = Line, ["end_line"] = Line }, $"{Line}\t    public int M0() {{ return 0; }}", AgentToolRunner.Harness));
+            return set.Nodes.Count(node => node.Uses.Contains(WorkingSetUses.Read));
+        }
+
+        // Once before, at a size of its own, so what the first check of a tree makes once is not counted.
+        await Read(50);
+
+        await LinearWork.HoldsAsync(count => () => Read(count), 100);
+
+        Assert.Equal(1, await Read(400));
+    }
+
     private CodebaseWorkingSet Make(CodebaseGraphTree tree, CodebaseGraphQueries view, IReadOnlyList<AgentEvent> stream)
         => CodebaseWorkingSet.Make(view, stream, [], tree.Harness.FileSystem, tree.Harness.Platform.PathComparison);
 

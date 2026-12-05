@@ -41,7 +41,7 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </para>
 /// <para>
 /// Every tool a launch has is served by the engine's tool server (<see cref="AgentToolServer"/>): the tool runtime's tools
-/// of the agent's capabilities - its file tools, its command tool and the web's - and the run's graph and measure tools,
+/// of the agent's capabilities - its file tools, its command tool and the web's - and the run's graph and leg tools,
 /// from one MCP server of type <c>sdk</c>, the one <c>--mcp-config</c> names, served in the engine's own process over the
 /// launch's control channel. Each call of it is asked of the engine first, by its ask rule, and run by the tool runtime as
 /// on the API clients; a call the engine never allowed runs nothing and fails the step. Claude Code's own shell and file
@@ -167,29 +167,17 @@ public sealed class ClaudeCodeClient(
             return NotStarted(AgentNotStartedBecause.ConfigurationWrong, refusal, run);
         }
 
-        // Claude Code's own process opens no agent's file and runs no agent's command: --tools names a side-task's own web
+        // Claude Code's own process opens no agent's file and runs nothing of the agents' work: --tools names a side-task's own web
         // tools alone, and every other tool the launch has is the engine's tool server's.
         var totals = new Totals();
         var tools = ClaudeCodeTools.Of(ground.Given, ground.SideTask);
         var policy = new AgentPolicy(_fileSystem, _platform, ground);
 
         // The runtime's tools the launch takes from the engine's tool server: every one the runtime offers the step - its
-        // file tools, its command tool and the web's, by the step's capabilities - and the graph tool, on a step that has
-        // one (graph: tools), each with an ask rule, from the same owner the API clients' tools come from: the tool runtime.
-        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, run.Commands, run.WebSearch));
-
-        if (run.Graph is not null && !served.Contains(AgentGraphSupport.ToolName, StringComparer.Ordinal))
-        {
-            served = [.. served, AgentGraphSupport.ToolName];
-        }
-
-        // The run's measure tool, served the same way where its run is given one: what an agent measures a neighbour of
-        // a class with, from the same owner the API clients' tool comes from - and by the one rule that owner offers it
-        // by, on a ground that runs commands alone, so the launch is never told to take a tool the server does not list.
-        if (run.Measure is not null && AgentMeasureSupport.OfferedOn(ground) && !served.Contains(AgentMeasureSupport.ToolName, StringComparer.Ordinal))
-        {
-            served = [.. served, AgentMeasureSupport.ToolName];
-        }
+        // file tools, its command tool and the web's by the step's capabilities, and the run's graph and leg tools
+        // where the run gives them - each with an ask rule, from the one owner the API clients' tools come from
+        // (AgentTools.Offered), so the launch is never told to take a tool the server does not list.
+        var served = ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentToolOffer.Of(run)));
 
         if (served.Count > 0 && _tools is null)
         {
@@ -467,16 +455,15 @@ public sealed class ClaudeCodeClient(
             var settings = Path.Combine(directory, ClaudeLaunch.SettingsFileName);
             var system = Path.Combine(directory, ClaudeLaunch.SystemFileName);
 
-            // The isolation Claude Code's own process runs inside, where it has one: the whole launch, or the outer layer of
-            // its own the mechanism gives it. Every command and file of the agent's is the tool runtime's, run under the
-            // isolation of the agent's commands, never Claude Code's.
-            var whole = run.Isolation?.ClaudeCode;
+            // The isolation Claude Code's own process runs inside, where it has one: one profile on every mechanism. Every
+            // file of the agent's is the tool runtime's, never Claude Code's, and no agent runs a command.
+            var whole = run.Isolation;
 
-            if (whole is { Profile.Outer: true })
+            if (whole is not null)
             {
-                // Inside its outer layer Claude Code can make neither its own directory nor the file it keeps its state
-                // in, and it ends at once without them: where it has never run here, each is made as it would make it -
-                // the file holding no state yet.
+                // Inside it Claude Code can make neither its own directory nor the file it keeps its state in, and it ends
+                // at once without them: where it has never run here, each is made as it would make it - the file holding
+                // no state yet.
                 var own = client.Transcripts(run);
                 files.CreateDirectory(own.ConfigDirectory);
 
@@ -485,14 +472,16 @@ public sealed class ClaudeCodeClient(
                     files.WriteAllTextAtomic(own.StateFile, "{}\n");
                 }
 
-                // Its own temporary directory, put away with the run: the layer binds it as its /tmp, which fails where
-                // it is not there, and the launch's directory is the run's to make. The profile names it - beside the
-                // launch's commands' in the run's temp - for the one owner of the path is the isolation. An outer
-                // profile always names one: ClaudeCodeOf makes it with the outer layer it gives.
+                // Its own temporary directory, put away with the run: bubblewrap binds it as its /tmp, which fails where it
+                // is not there, no mechanism lets it be made inside, and the launch's directory is the run's to make. The
+                // profile names it - in the run's temp, named for the launch - for the one owner of the path is the
+                // isolation. A launch's profile always names one: ClaudeCodeOf makes it with the profile it gives.
                 files.CreateDirectory(whole.Profile.Temp!);
             }
 
-            files.WriteAllTextAtomic(settings, ClaudeSettings.Render(_given, run.Ground!, client._platform.PathComparison, isolated: whole is not null, cacheTtl: ClaudeSettings.CacheTtlOf(run.Entries?.Client)));
+            // A deny rule is left out only where it would cover a root the launch writes, as names compare beneath each root
+            // on its own volume: exactly where it cannot say, so no deny is dropped for another place.
+            files.WriteAllTextAtomic(settings, ClaudeSettings.Render(_given, run.Ground!, root => PathCase.Permitting(files, root), isolated: whole is not null, cacheTtl: ClaudeSettings.CacheTtlOf(run.Entries?.Client)));
             files.WriteAllTextAtomic(system, run.Mask.Redact(run.SystemPrompt));
 
             // The engine's tool server, named where the launch takes its tools and nowhere else.
@@ -1039,7 +1028,7 @@ public sealed class ClaudeCodeClient(
                 return null;
             }
 
-            // Allowed as asked: what the call does - a side-task's write or command holding the main tree's lock among it -
+            // Allowed as asked: what the call does - a side-task's write holding the main tree's lock among it -
             // is the tool runtime's, as it runs the call.
             Control(Answer(asked.RequestId, new JsonObject { ["behavior"] = "allow", ["updatedInput"] = asked.Input?.DeepClone() ?? new JsonObject() }));
             return null;

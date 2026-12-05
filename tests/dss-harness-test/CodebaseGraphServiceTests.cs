@@ -152,6 +152,50 @@ public sealed class CodebaseGraphServiceTests
         Assert.Contains(new CodeGraphExtractorVersion("toy", 2), graph.Manifest().Extractors);
     }
 
+    /// <summary>
+    /// A file is read with the settings every configuration above it a run may take gives - what pytest collects tests by, for a
+    /// Python file - and with every one of the tree's, which name a class's methods for a class built on it in any file; its
+    /// entry and its extract's name hold their digest: a configuration whose settings changed has each file that takes them -
+    /// every Python file of the tree - read again, its blob as it was, and no other; one changed otherwise has none read again
+    /// but itself.
+    /// </summary>
+    [Fact]
+    public async Task AConfigurationsChangedSettings_ReadTheFilesThatTakeThemAgain_AndNoOther()
+    {
+        using var graph = await Graph.CreateAsync();
+        graph.Over(new PythonExtractor(), new PyprojectExtractor(), new ListedExtractor(), new MarkdownExtractor());
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\n");
+        graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert True\n");
+        graph.Write("web/test_page.py", "def test_page():\n    assert True\n");
+        graph.Write("README.md", "# Shop\n");
+        await graph.CommitAsync();
+        await graph.SyncAsync();
+
+        var files = graph.Manifest().Files;
+        Assert.NotNull(files["shop/tests/check_cart.py"].Settings);
+        Assert.NotNull(files["web/test_page.py"].Settings);
+        Assert.NotEqual(files["shop/tests/check_cart.py"].Settings, files["web/test_page.py"].Settings);
+        Assert.Null(files["README.md"].Settings);
+        Assert.Contains((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node is { Name: "check_total", Test: true });
+
+        // A file changed below it is read once, with the settings the last link knew.
+        graph.Write("shop/tests/check_cart.py", "def check_total():\n    assert 1\n");
+        Assert.Equal(1, (await graph.SyncAsync()).Extracted);
+
+        graph.Write("shop/pytest.ini", "[pytest]\npython_files = check_*.py\npython_functions = check\naddopts = -q\n");
+        var same = await graph.SyncAsync();
+
+        Assert.Equal(1, same.Extracted);
+
+        graph.Write("shop/pytest.ini", "[pytest]\n");
+        var changed = await graph.SyncAsync();
+
+        Assert.Equal(3, changed.Extracted);
+        Assert.Null(graph.Manifest().Files["shop/tests/check_cart.py"].Settings);
+        Assert.Null(graph.Manifest().Files["web/test_page.py"].Settings);
+        Assert.DoesNotContain((await graph.ReadOnlyAsync())!.Extract("shop/tests/check_cart.py")!.Nodes, node => node.Test);
+    }
+
     /// <summary>A new implementation that claims files the fallback listed takes them, and reads them.</summary>
     [Fact]
     public async Task ANewClaimant_TakesItsFilesFromTheFallback()
@@ -232,7 +276,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("src/a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
 
         // What only the manifest that does not read named is named by no record once it is written again - an extract
         // of it, as the stray stands for, goes with the sweep, though this process synced the graph before.
@@ -407,7 +451,8 @@ public sealed class CodebaseGraphServiceTests
 
     /// <summary>
     /// Every state a file the core does not give an implementation is in: a Git LFS pointer, undecodable, claimed by two
-    /// that both say yes, a link git records as one, a submodule - each listed with why; and none for its size alone.
+    /// that both say yes, a link git records as one, a submodule, an extract that is none - one that gives settings of a kind
+    /// its implementation does not say it gives among them - each listed with why; and none for its size alone.
     /// </summary>
     [Fact]
     public async Task EveryStateTheCoreGivesAFile_IsListedWithWhy()
@@ -420,6 +465,7 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("both.amb", "either\n");
         graph.Write("boom.toy", "boom\n");
         graph.Write("wrong.toy", "wrong\n");
+        graph.Write("gives.toy", "gives\n");
         graph.Write("linked", "target.toy");
         await graph.RunGitAsync("config", "core.symlinks", "false");
         await graph.CommitAsync();
@@ -447,11 +493,12 @@ public sealed class CodebaseGraphServiceTests
         Assert.Equal((CodeFileStates.Submodule, "a submodule, which the graph does not enter"), states["vendor/sub"]);
         Assert.Equal(CodeFileStates.Unreadable, states["wrong.toy"].State);
         Assert.StartsWith("its implementation 'toy' answered what is no extract: its node 'toy:Wrong': its lines 1-9 are not lines of the file's 1", states["wrong.toy"].Why, StringComparison.Ordinal);
-        Assert.Equal(["bad.toy", "boom.toy", "wrong.toy"], synced.Unreadable.Select(file => file.Path));
+        Assert.Equal((CodeFileStates.Unreadable, "its implementation 'toy' answered what is no extract: it gives settings of 'toy-naming', which 'toy' does not say it gives"), states["gives.toy"]);
+        Assert.Equal(["bad.toy", "boom.toy", "gives.toy", "wrong.toy"], synced.Unreadable.Select(file => file.Path));
 
         // Settled states are kept, unread, while their blob is; an unreadable file is looked at again.
         var again = await graph.SyncAsync();
-        Assert.Equal((0, 0, synced.Files - 3), (again.Extracted, again.Hashed, again.Reused));
+        Assert.Equal((0, 0, synced.Files - 4), (again.Extracted, again.Hashed, again.Reused));
     }
 
     /// <summary>
@@ -697,7 +744,7 @@ public sealed class CodebaseGraphServiceTests
         await Task.WhenAll(Enumerable.Range(0, 4).Select(_ => graph.SyncAsync()));
 
         Assert.Equal(1, most);
-        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
+        Assert.Equal(4, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
         Assert.Equal(4, graph.SyncLines().Count);
         Assert.Equal(2, graph.Extracts().Count);
         Assert.NotNull(graph.Manifest());
@@ -1906,13 +1953,13 @@ public sealed class CodebaseGraphServiceTests
         graph.Write("a.toy", "class A\n");
         await graph.CommitAsync();
         await graph.SyncAsync();
-        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace("\"schema\": 1", "\"schema\": 99", StringComparison.Ordinal));
+        File.WriteAllText(graph.Run.GraphManifestFile, File.ReadAllText(graph.Run.GraphManifestFile).Replace($"\"schema\": {CodeGraphManifest.CurrentSchema}", "\"schema\": 99", StringComparison.Ordinal));
         var written = File.ReadAllText(graph.Run.GraphManifestFile);
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => graph.Restarted().SyncPathsAsync("a.toy"));
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
-        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads 1. Nothing was changed: a record is never guessed at.", refused.Message);
+        Assert.Equal($"'{graph.Run.GraphManifestFile}' is {OrchestrationStore.GraphManifestKind}, and does not read as one: its schema is 99, and this build reads {CodeGraphManifest.CurrentSchema}. Nothing was changed: a record is never guessed at.", refused.Message);
         Assert.Equal(written, File.ReadAllText(graph.Run.GraphManifestFile));
     }
 
@@ -2604,8 +2651,8 @@ public sealed class CodebaseGraphServiceTests
         var synced = await graph.WithGit(git).SyncAsync();
 
         Assert.Equal(451, synced.Extracted);
-        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && call.GetArguments().Length == 2));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 3);
+        Assert.Equal(2, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ListIndexAsync) && ListsWhole(call)));
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsPaths);
         Assert.Equal(1, git.ReceivedCalls().Count(call => call.GetMethodInfo().Name == nameof(IGitClient.ResolveCommitAsync)));
     }
 
@@ -2643,7 +2690,7 @@ public sealed class CodebaseGraphServiceTests
         var synced = (await graph.WithGit(git).SyncPathsAsync(paths))!;
 
         Assert.Equal((450, 450), (synced.Listed, synced.Extracted));
-        Assert.DoesNotContain(git.ReceivedCalls(), call => call.GetMethodInfo().Name is nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) && call.GetArguments().Length == 2);
+        Assert.DoesNotContain(git.ReceivedCalls(), ListsWhole);
         Assert.DoesNotContain("locked.toy", graph.Manifest().Files.Keys);
     }
 
@@ -2755,7 +2802,7 @@ public sealed class CodebaseGraphServiceTests
         Graph.WriteIn(worktree, "b.toy", "class B\n");
         await graph.SyncViewAsync("w", worktree);
         var record = graph.Run.GraphViewFile("w");
-        File.WriteAllText(record, File.ReadAllText(record).Replace("\"schema\":1,", "\"schema\":99,", StringComparison.Ordinal));
+        File.WriteAllText(record, File.ReadAllText(record).Replace($"\"schema\":{CodeGraphManifest.CurrentSchema},", "\"schema\":99,", StringComparison.Ordinal));
         Assert.Contains("\"schema\":99,", File.ReadAllText(record), StringComparison.Ordinal);
         graph.Write("a.toy", "class A\nclass Moved\n");
         await graph.SyncAsync();
@@ -2866,6 +2913,19 @@ public sealed class CodebaseGraphServiceTests
 
         Assert.Equal(CodeFileStates.Link, graph.Manifest().Files["kept/four.toy"].State);
     }
+
+    /// <summary>
+    /// Whether <paramref name="call"/> lists the whole tree - the index or its working files - rather than paths it names: told
+    /// by what the listing is given second, never by how many arguments it took, which an optional one changes.
+    /// </summary>
+    private static bool ListsWhole(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(CancellationToken);
+
+    /// <summary>Whether <paramref name="call"/> lists the paths it names - of the index or of the working files - and not the whole tree.</summary>
+    private static bool ListsPaths(NSubstitute.Core.ICall call)
+        => call.GetMethodInfo() is { Name: nameof(IGitClient.ListIndexAsync) or nameof(IGitClient.ListWorkingFilesAsync) } listing
+            && listing.GetParameters()[1].ParameterType == typeof(IReadOnlyList<string>);
 
     /// <summary>A git client that hands every call a sync makes to <paramref name="real"/>, for a test to answer otherwise in part.</summary>
     private static IGitClient Forwarding(IGitClient real)

@@ -1421,7 +1421,11 @@ public sealed class AgentDeletionTests
 
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
         {
-            Wrote(asked ?? directory);
+            if (make)
+            {
+                Wrote(asked ?? directory);
+            }
+
             return base.Hold(anchor, directory, make, asked);
         }
 
@@ -1484,15 +1488,6 @@ public sealed class AgentDeletionTests
                 throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.");
             }
         }
-    }
-
-    /// <summary>The real file system, except that one file cannot be read, as while another program holds it without sharing.</summary>
-    private sealed class UnreadableFileSystem(IFileSystem inner, string held) : PassThroughFileSystem(inner)
-    {
-        public override Stream OpenRead(string path)
-            => string.Equals(Path.GetFullPath(path), Path.GetFullPath(held), StringComparison.OrdinalIgnoreCase)
-                ? throw new IOException($"The process cannot access the file '{path}' because it is being used by another process.")
-                : base.OpenRead(path);
     }
 
     /// <summary>The real file system, except that one file's kind cannot be told, as while another program holds it without sharing.</summary>

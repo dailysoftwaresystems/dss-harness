@@ -10,6 +10,11 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class PlatformPathsTests
 {
+    /// <summary>
+    /// A path is absolute only where its platform reads it so: on Windows a drive, a share or a device by two separators,
+    /// and the object manager's own names by a separator and a <c>?</c> (<c>\??\</c>), as .NET reads a fully qualified path
+    /// there - never a root with no drive before it.
+    /// </summary>
     [Theory]
     [InlineData("/opt/homebrew/bin/cmake", "macos", true)]
     [InlineData("/usr/bin/gcc-13", "linux", true)]
@@ -17,6 +22,11 @@ public sealed class PlatformPathsTests
     [InlineData("C:/tools/cmake.exe", "windows", true)]
     [InlineData(@"\\server\share\cmake.exe", "windows", true)]
     [InlineData("//server/share/cmake.exe", "windows", true)]
+    [InlineData(@"\\?\C:\tools\cmake.exe", "windows", true)]
+    [InlineData(@"\??\C:\tools\cmake.exe", "windows", true)]
+    [InlineData("/??/C:/tools/cmake.exe", "windows", true)]
+    [InlineData(@"\??\C:\tools\cmake.exe", "linux", false)]
+    [InlineData(@"\tools\cmake.exe", "windows", false)]
     [InlineData(@"C:\tools\cmake.exe", "linux", false)]
     [InlineData("/opt/tools/cmake", "windows", false)]
     [InlineData("C:tools", "windows", false)]
@@ -24,6 +34,423 @@ public sealed class PlatformPathsTests
     [InlineData("./cmake", "macos", false)]
     public void APath_IsAbsoluteOnlyWhereItsPlatformReadsItSo(string path, string platform, bool absolute)
         => Assert.Equal(absolute, PlatformPaths.IsAbsoluteOn(path, platform));
+
+    /// <summary>
+    /// A Windows path's root is one reading of its text, in every spelling Windows reads as whole and by either separator:
+    /// a drive's, a share's, either of them by a device's or the object manager's prefix, and a volume by its number by such
+    /// a prefix; a separator alone where no drive is named, and none where it is relative. A prefix naming any other
+    /// device, or none, and a separator and a '?' that begin no prefix, start from a root the text cannot place, which is
+    /// not known. A path may name a root alone where nothing follows it but separators, '.' parts and '..' parts that take
+    /// back what came before them, or where its root is not known.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\", @"C:\", true)]
+    [InlineData("C:", "C:", true)]
+    [InlineData("c:/x", "c:/", false)]
+    [InlineData("C:x", "C:", false)]
+    [InlineData(@"\\server\share", @"\\server\share", true)]
+    [InlineData(@"\\server\share\\", @"\\server\share", true)]
+    [InlineData("//server/share/x", "//server/share", false)]
+    [InlineData(@"\\server", @"\\server", true)]
+    [InlineData(@"\\?\C:\", @"\\?\C:\", true)]
+    [InlineData(@"\\?\C:", @"\\?\C:", true)]
+    [InlineData(@"\\.\C:\x", @"\\.\C:\", false)]
+    [InlineData(@"\??\C:\", @"\??\C:\", true)]
+    [InlineData(@"\??\C:", @"\??\C:", true)]
+    [InlineData("/??/C:/", "/??/C:/", true)]
+    [InlineData("//?/C:/x", "//?/C:/", false)]
+    [InlineData(@"\\?\UNC\server\share", @"\\?\UNC\server\share", true)]
+    [InlineData(@"\??\unc\server\share\x", @"\??\unc\server\share", false)]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\", @"\\?\Volume{00000000-0000-0000-0000-000000000000}\", true)]
+    [InlineData(@"\??\Volume{00000000-0000-0000-0000-000000000000}\x", @"\??\Volume{00000000-0000-0000-0000-000000000000}\", false)]
+    [InlineData(@"\\?\volume{0C1D3A5E-0000-0000-0000-100000000000}", @"\\?\volume{0C1D3A5E-0000-0000-0000-100000000000}", true)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, true)]
+    [InlineData(@"\??\GLOBALROOT\Device\HarddiskVolume3", null, true)]
+    [InlineData("//?/GLOBALROOT/Device/HarddiskVolume3/x", null, true)]
+    [InlineData(@"\\.\pipe\x", null, true)]
+    [InlineData(@"\\.\PhysicalDrive0", null, true)]
+    [InlineData(@"\\?\Volume{x}\", null, true)]
+    [InlineData(@"\\?\C:x", null, true)]
+    [InlineData(@"\\?\UNC", null, true)]
+    [InlineData(@"\\?\", null, true)]
+    [InlineData(@"\?x", null, true)]
+    [InlineData("/??", null, true)]
+    [InlineData(@"\", @"\", true)]
+    [InlineData(@"\x", @"\", false)]
+    [InlineData("x", "", false)]
+    [InlineData("", "", false)]
+    [InlineData(@"C:\.", @"C:\", true)]
+    [InlineData(@"C:\x\..\", @"C:\", true)]
+    [InlineData(@"C:\..", @"C:\", true)]
+    [InlineData(@"C:\x\.", @"C:\", false)]
+    [InlineData("C:.", "C:", true)]
+    [InlineData("/.", "/", true)]
+    [InlineData(@"\\server\share\.\", @"\\server\share", true)]
+    [InlineData(@"\\.\C:\.", @"\\.\C:\", true)]
+    [InlineData(@"C:\ ", @"C:\", true)]
+    [InlineData(@"C:\...", @"C:\", true)]
+    [InlineData(@"C:\x\..\ ", @"C:\", true)]
+    [InlineData(@"C:\.../", @"C:\", false)]
+    [InlineData(@"\\server\share\ ", @"\\server\share", true)]
+    [InlineData(@"\\.\C:\...", @"\\.\C:\", true)]
+    public void AWindowsPathsRoot_IsOneReading_InEverySpellingWindowsReadsAsWhole(string path, string? root, bool alone)
+    {
+        Assert.Equal(root, PlatformPaths.WindowsRoot(path));
+        Assert.Equal(alone, PlatformPaths.MayNameAWindowsRoot(path));
+    }
+
+    /// <summary>
+    /// A path by a device's or the object manager's prefix, either separator, is the place on a drive or a share it names
+    /// - a drive's path after the prefix, a share's after its <c>UNC</c> in any case, by the two separators that name a
+    /// share - and a path with no such prefix is itself, the very string; a prefix naming no drive and no share names a
+    /// place the text cannot tell, which is none.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\?\C:\x", @"C:\x")]
+    [InlineData("//?/C:/x", "C:/x")]
+    [InlineData(@"\??\C:", "C:")]
+    [InlineData(@"\\.\C:\x", @"C:\x")]
+    [InlineData(@"\??\UNC\server\share\x", @"\\server\share\x")]
+    [InlineData(@"\\.\unc\server\share", @"\\server\share")]
+    [InlineData(@"C:\x", @"C:\x")]
+    [InlineData(@"\\server\share\x", @"\\server\share\x")]
+    [InlineData("/home/x", "/home/x")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x", null)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null)]
+    [InlineData(@"\\.\pipe\x", null)]
+    [InlineData(@"\\?\C:x", null)]
+    [InlineData(@"\\?\", null)]
+    public void APathByADevicesPrefix_IsThePlaceItNames_WhereThatIsADriveOrAShare(string path, string? undeviced)
+    {
+        var read = PlatformPaths.WindowsUndeviced(path);
+
+        Assert.Equal(undeviced, read);
+        Assert.Equal(string.Equals(undeviced, path, StringComparison.Ordinal), ReferenceEquals(read, path));
+    }
+
+    /// <summary>
+    /// A path's root on this machine is one reading of its text: on Windows its Windows root - a share by a device's prefix
+    /// and UNC in any case, and none known where its text cannot place one - and elsewhere '/' where it begins with one,
+    /// and none where it does not.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x", @"C:\", "")]
+    [InlineData("/x/y", "/", "/")]
+    [InlineData("//machine/share/x", "//machine/share", "/")]
+    [InlineData(@"\\?\unc\machine\share\x", @"\\?\unc\machine\share", "")]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, "")]
+    [InlineData(@"\\.\pipe\x", null, "")]
+    [InlineData("x/y", "", "")]
+    [InlineData("", "", "")]
+    public void APathsRootHere_IsTheOneReadingOfItsText_OnThisMachinesSystem(string path, string? windows, string elsewhere)
+        => Assert.Equal(OperatingSystem.IsWindows() ? windows : elsewhere, PlatformPaths.Root(path));
+
+    /// <summary>
+    /// A device's prefix is its four characters by either separator: two separators and a '?' or a '.', or a separator and
+    /// two '?' - then a separator; nothing shorter, and no share by two separators alone.
+    /// </summary>
+    [Theory]
+    [InlineData(@"\\?\x", true)]
+    [InlineData(@"\\.\x", true)]
+    [InlineData(@"\??\x", true)]
+    [InlineData("//./x", true)]
+    [InlineData("/??/", true)]
+    [InlineData(@"\??", false)]
+    [InlineData(@"\?\x", false)]
+    [InlineData(@"\\?x", false)]
+    [InlineData(@"\\server\share", false)]
+    [InlineData(@"C:\x", false)]
+    public void ADevicesPrefix_IsReadByItsFourCharacters_EitherSeparator(string path, bool prefixed)
+        => Assert.Equal(prefixed, PlatformPaths.HasWindowsDevicePrefix(path));
+
+    /// <summary>
+    /// A path read from where it starts names that place itself where its parts, as a system takes them making a whole path,
+    /// leave none: '.' parts dropped and each '..' taking the part before it away, none where there is none, as at a root -
+    /// as Windows reads it at either separator, and its last part trimmed of its dots and spaces where no separator ends it,
+    /// none left where that is all it is; as Linux and macOS read it at '/' alone, and nothing trimmed.
+    /// </summary>
+    [Theory]
+    [InlineData("", true, true)]
+    [InlineData("", false, true)]
+    [InlineData(".", true, true)]
+    [InlineData(".", false, true)]
+    [InlineData("./", false, true)]
+    [InlineData(@"x\..\.", true, true)]
+    [InlineData(@"x\..\.", false, false)]
+    [InlineData("x/y/../..", true, true)]
+    [InlineData("x/y/../..", false, true)]
+    [InlineData("..", true, true)]
+    [InlineData("x", true, false)]
+    [InlineData("./x", false, false)]
+    [InlineData("x/../y", true, false)]
+    [InlineData(@"x\y\..", true, false)]
+    [InlineData("...", true, true)]
+    [InlineData("...", false, false)]
+    [InlineData(". ", true, true)]
+    [InlineData(". ", false, false)]
+    [InlineData(" ", true, true)]
+    [InlineData(" ", false, false)]
+    [InlineData("x/../ ", true, true)]
+    [InlineData("x/../ ", false, false)]
+    [InlineData("x./..", true, true)]
+    [InlineData(".../", true, false)]
+    [InlineData(" /", true, false)]
+    public void APath_StaysWhereItStarts_WhereItsPartsAsItsSystemTakesThemLeaveNone(string path, bool windows, bool stays)
+        => Assert.Equal(stays, PlatformPaths.StaysWhereItStarts(path, windows));
+
+    /// <summary>
+    /// A path is made whole as its system makes a whole path of its text: on Windows from a drive's root or a share's, a
+    /// device's prefix naming either read as the place it names, each separator a backslash, its parts walked, a part a
+    /// separator follows that ends in one dot after anything but another losing that dot, and its last part trimmed of its
+    /// dots and spaces where no separator ends it, a drive by a device's prefix read from its root; on Linux and macOS from
+    /// '/', its parts walked and nothing trimmed. No separator at its end but a drive's root's; none where it is not whole in
+    /// that form, names a device that is no drive and no share, or is a form Windows reads as another place - one whose
+    /// last name ends in a dot or a space that a separator after it kept, or by '\\?\' or '\??\' one a name of which Windows
+    /// reads otherwise without that - which no reader is handed.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\. ", true, @"C:\x")]
+    [InlineData(@"C:\a.\b\..", true, @"C:\a")]
+    [InlineData(@"C:\...", true, @"C:\")]
+    [InlineData(@"C:\ ", true, @"C:\")]
+    [InlineData(@"c:/x/", true, @"c:\x")]
+    [InlineData(@"C:\x\...\", true, null)]
+    [InlineData(@"C:\ \", true, null)]
+    [InlineData(@"C:\x\gh \", true, null)]
+    [InlineData(@"C:\x\gh \hosts.yml", true, @"C:\x\gh \hosts.yml")]
+    [InlineData(@"C:\a..\b", true, @"C:\a..\b")]
+    [InlineData(@"C:\a. .\b", true, @"C:\a. \b")]
+    [InlineData(@"\\server\share\ ", true, @"\\server\share")]
+    [InlineData("//server/share/x/", true, @"\\server\share\x")]
+    [InlineData(@"\\?\C:\x", true, @"C:\x")]
+    [InlineData(@"\\?\C:\x\", true, @"C:\x")]
+    [InlineData(@"\\?\C:\x.", true, null)]
+    [InlineData(@"\\.\C:\x.", true, @"C:\x")]
+    [InlineData(@"\\.\C:\...", true, @"C:\")]
+    [InlineData(@"\\.\C:", true, @"C:\")]
+    [InlineData("//./c:", true, @"c:\")]
+    [InlineData(@"\??\UNC\server\share\x.", true, null)]
+    [InlineData(@"\??\UNC\server\share\x", true, @"\\server\share\x")]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x", true, null)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", true, null)]
+    [InlineData("C:x", true, null)]
+    [InlineData("C:", true, null)]
+    [InlineData(@"\x", true, null)]
+    [InlineData("/home/u/x", true, null)]
+    [InlineData("x", true, null)]
+    [InlineData("/home/u/./x/../y/", false, "/home/u/y")]
+    [InlineData("/home/u/x. ", false, "/home/u/x. ")]
+    [InlineData("/..", false, "/")]
+    [InlineData("/", false, "/")]
+    [InlineData("~/x", false, null)]
+    [InlineData(@"C:\x", false, null)]
+    [InlineData("x", false, null)]
+    public void APathMadeWhole_IsAsItsSystemMakesAWholePathOfItsText(string path, bool windows, string? whole)
+        => Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows, directory: false));
+
+    /// <summary>
+    /// What a path on a drive or a share is made whole as is what Windows itself makes of it, its separator at the end left
+    /// off but a drive's root's: its dots and spaces trimmed, its '.' and '..' parts walked, each spelling alike - where
+    /// Windows, reading that again, leaves it as it is; where it does not (a last name ending in a dot or a space, which
+    /// only the separator after it kept), the path is one Windows reads as another place, and none is made of it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\. ")]
+    [InlineData(@"C:\a.\b\..")]
+    [InlineData(@"C:\x\a. .")]
+    [InlineData(@"\\machine.invalid\share\ ")]
+    [InlineData(@"C:\...\x")]
+    [InlineData(@"C:\x.\ ")]
+    [InlineData(@"C:\x\.. ")]
+    [InlineData("//machine.invalid/share/x")]
+    [InlineData(@"C:\x\...\")]
+    [InlineData(@"C:\a.\b")]
+    [InlineData(@"C:\a \b")]
+    [InlineData(@"C:\a...\b")]
+    [InlineData(@"C:\x. \")]
+    [InlineData(@"C:\x\y.\ .")]
+    [InlineData(@"C:\x.")]
+    [InlineData(@"C:\x.\..\y")]
+    [InlineData(@"C:\ ")]
+    [InlineData(@"C:\...")]
+    [InlineData(@"\\machine.invalid\share\...")]
+    [InlineData(@"\\machine.invalid\share.\x")]
+    [InlineData(@"C:\x\. \y")]
+    [InlineData(@"C:\...\ ")]
+    [InlineData(@"C:\ \ ")]
+    [InlineData(@"C:\x\ .\ ")]
+    [InlineData(@"C:\a..\b")]
+    [InlineData(@"C:\a. .\b")]
+    [InlineData(@"C:\a .\b")]
+    [InlineData(@"C:\x\. .")]
+    [InlineData(@"C:\x\..\ ")]
+    [InlineData(@"C:\x\a.\. ")]
+    [InlineData(@"C:\a \b\..")]
+    [InlineData(@"C:\x\...\.")]
+    [InlineData(@"C:\x\a .\..")]
+    [InlineData(@"C:\x\a \.")]
+    [InlineData(@"C:\x\a..")]
+    [InlineData(@"C:\x\a..\")]
+    [InlineData(@"C:\x\.a.\b")]
+    [InlineData(@"C:\x\a \")]
+    [InlineData(@"C:\x\.\.")]
+    [InlineData(@"C:\x\.. \y")]
+    [InlineData(@"C:\ \")]
+    [InlineData(@"C:\x\gh \")]
+    [InlineData(@"C:\x\gh \hosts.yml")]
+    [InlineData(@"\\machine.invalid\share\ \")]
+    [InlineData(@"C:\x\a. \")]
+    public void APathMadeWhole_IsWhatWindowsMakesOfIt(string path)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows makes a whole path of its own by these rules.");
+
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var again = Path.TrimEndingDirectorySeparator(Path.GetFullPath(whole));
+        var another = !string.Equals(whole, again, StringComparison.Ordinal);
+
+        Assert.Equal(another ? null : whole, PlatformPaths.MadeWhole(path, windows: true, directory: false));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows: true, directory: false));
+    }
+
+    /// <summary>
+    /// A directory is made whole as every program that reads what it holds reaches it - a name joined after its last, as
+    /// gh joins hosts.yml to GH_CONFIG_DIR - and so as Windows reads that path, which keeps a last name ending in a space or
+    /// in two dots ('gh ', 'gh..') and reads one ending in one dot after anything else without it ('gh.' is 'gh'): where
+    /// Windows, reading that again whole, leaves it as it is, it is the place; where it does not, the directory is one
+    /// Windows reads as another place, and none is made of it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\gh ")]
+    [InlineData(@"C:\x\gh..")]
+    [InlineData(@"C:\x\gh. ")]
+    [InlineData(@"C:\x\gh.")]
+    [InlineData(@"C:\x\gh")]
+    [InlineData(@"C:\x\gh\")]
+    [InlineData(@"C:\x\gh \")]
+    [InlineData(@"C:\x\...")]
+    [InlineData(@"C:\x\a .")]
+    [InlineData(@"C:\x\a. .")]
+    [InlineData(@"C:\a \b")]
+    [InlineData(@"C:\a..\b")]
+    [InlineData(@"C:\")]
+    [InlineData("C:/x/gh /")]
+    public void ADirectoryMadeWhole_IsWhatWindowsMakesOfANameJoinedAfterIt(string path)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows makes a whole path of its own by these rules.");
+
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path + @"\"));
+        var again = Path.TrimEndingDirectorySeparator(Path.GetFullPath(whole));
+        var another = !string.Equals(whole, again, StringComparison.Ordinal);
+
+        Assert.Equal(another ? null : whole, PlatformPaths.MadeWhole(path, windows: true, directory: true));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows: true, directory: true));
+    }
+
+    /// <summary>
+    /// A directory is judged as every program reading what it holds reaches it, its last name read as an inner one, before
+    /// the separator that program joins a name with: on Windows 'C:\x\gh ', 'C:\x\gh..' and 'C:\x\gh. ' are read as another
+    /// place and made into none, 'C:\x\gh.' is 'C:\x\gh', from a drive, a device's prefix, the home or the root of whichever
+    /// drive reads it alike; a drive with no separator stays read from a current directory, whole in no form; Linux and
+    /// macOS keep every name as spelt.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\gh ", true, null, true)]
+    [InlineData(@"C:\x\gh..", true, null, true)]
+    [InlineData(@"C:\x\gh. ", true, null, true)]
+    [InlineData(@"C:\x\gh.", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh\", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh \", true, null, true)]
+    [InlineData(@"C:\x\...", true, null, true)]
+    [InlineData(@"C:\", true, @"C:\", false)]
+    [InlineData("C:", true, null, false)]
+    [InlineData(@"\\.\C:", true, @"C:\", false)]
+    [InlineData(@"\\.\C:\x.", true, @"C:\x", false)]
+    [InlineData(@"\\?\C:\x", true, @"C:\x", false)]
+    [InlineData(@"\\?\C:\x.", true, null, true)]
+    [InlineData("~/x ", true, null, true)]
+    [InlineData("~/x.", true, null, false)]
+    [InlineData("/srv/repo..", true, null, true)]
+    [InlineData("/srv/repo.", true, null, false)]
+    [InlineData("/home/u/x ", false, "/home/u/x ", false)]
+    [InlineData("/home/u/x..", false, "/home/u/x..", false)]
+    public void ADirectory_IsJudgedAsEveryProgramReadingItReachesIt(string path, bool windows, string? whole, bool another)
+    {
+        Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows, directory: true));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows, directory: true));
+    }
+
+    /// <summary>
+    /// A path is read by Windows as another place than the one it names wherever a reader is handed it made whole: where its
+    /// last name made whole ends in a dot or a space, kept by a separator after it, from a drive, a share, the home or the
+    /// root of whichever drive reads it ('/ /' that root); or by
+    /// '\\?\' or '\??\', by which Windows reads every name as spelt, where a name is one Windows reads otherwise without it -
+    /// trimmed, a '.', or holding a '/'. Never one Linux or macOS reads, nor one Windows reads whole in no form, nor one
+    /// whose names Windows keeps - a last name trimmed alike by every reading, a device's '\\.\' or a '/' prefix tidied as a
+    /// path with none, an inner name ending in a space.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\...\", true, true)]
+    [InlineData(@"C:\ \", true, true)]
+    [InlineData("~/.../", true, true)]
+    [InlineData("~/ /", true, true)]
+    [InlineData(@"~/x\a. \", true, true)]
+    [InlineData(@"\\machine.invalid\share\ \", true, true)]
+    [InlineData(@"C:\x\gh \", true, true)]
+    [InlineData(@"\\?\C:\x.", true, true)]
+    [InlineData(@"\??\C:\x.", true, true)]
+    [InlineData(@"\\?\C:\x.\credentials.toml", true, true)]
+    [InlineData(@"\\?\C:\x\.\y", true, true)]
+    [InlineData(@"\\?\C:/x", true, true)]
+    [InlineData(@"\\?\UNC\machine.invalid\share\x ", true, true)]
+    [InlineData(@"\\?\C:\x \", true, true)]
+    [InlineData(@"C:\x\...", true, false)]
+    [InlineData(@"C:\x.", true, false)]
+    [InlineData(@"C:\a.\b", true, false)]
+    [InlineData(@"C:\x\gh \hosts.yml", true, false)]
+    [InlineData(@"\\.\C:\x.", true, false)]
+    [InlineData("//?/C:/x.", true, false)]
+    [InlineData(@"\\?\C:\x\", true, false)]
+    [InlineData(@"\\?\C:\x", true, false)]
+    [InlineData(@"\\?\C:", true, false)]
+    [InlineData(@"\\?\UNC\machine.invalid\share\x", true, false)]
+    [InlineData("~/...", true, false)]
+    [InlineData("~/x/", true, false)]
+    [InlineData("~/", true, false)]
+    [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x.", true, false)]
+    [InlineData("/home/u/.../", true, true)]
+    [InlineData("/ /", true, true)]
+    [InlineData(@"\x \", true, true)]
+    [InlineData("/home/u/x.", true, false)]
+    [InlineData("/home/u/x/", true, false)]
+    [InlineData("x/.../", true, false)]
+    [InlineData("~/.../", false, false)]
+    [InlineData("/home/u/x. /", false, false)]
+    public void APath_IsReadAsAnother_WhereWindowsReadsItsWholeFormAsAnotherPlace(string path, bool windows, bool another)
+        => Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows, directory: false));
+
+    /// <summary>
+    /// The directory a path is in is read from its root as this machine reads it: up to its last separator, never shorter
+    /// than its root, a drive's keeping its separator; none at a root itself - a share's by a device's prefix and 'unc' in
+    /// lower case among them, which .NET's own reading takes for the directory a machine's name is in - nor where the text
+    /// cannot place its root. A relative name is in the directory it is relative to, spelt by nothing.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x", @"C:\", "")]
+    [InlineData(@"C:\a\b", @"C:\a", "")]
+    [InlineData(@"C:\", null, "")]
+    [InlineData("/a", "/", "/")]
+    [InlineData("/a/b/", "/a/b", "/a/b")]
+    [InlineData("/", null, null)]
+    [InlineData(@"\\machine\share", null, "")]
+    [InlineData(@"\\?\unc\machine\share", null, "")]
+    [InlineData(@"\\?\unc\machine\share\", null, "")]
+    [InlineData(@"\\?\unc\machine\share\x", @"\\?\unc\machine\share", "")]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\x", null, "")]
+    [InlineData("x/y", "x", "x")]
+    [InlineData("x", "", "")]
+    public void TheDirectoryAbove_IsReadFromThePathsRoot_AndNoneAboveARoot(string path, string? windows, string? elsewhere)
+        => Assert.Equal(OperatingSystem.IsWindows() ? windows : elsewhere, PlatformPaths.DirectoryAbove(path));
 
     /// <summary>
     /// Absolute somewhere is absolute on one platform or the other: what a setting read on any
@@ -82,6 +509,10 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\work\tree", "file:///C:/work/tree/src/a%20b.cs", true)]
     [InlineData(@"\\server\share\tree", "//server/share/tree/a.cs", true)]
     [InlineData(@"\\server\share\tree", @"\\server\share\..\tree\a.cs", true)]
+    [InlineData(@"\\?\UNC\server\share\tree", @"\\?\UNC\server\share\..\..\tree\a.cs", true)]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\src\a.cs", true)]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\..\other\a.cs", false)]
+    [InlineData(@"\\?\GLOBALROOT\Device\HarddiskVolume3\tree", @"\\?\GLOBALROOT\Device\HarddiskVolume3\tree\a.cs", false)]
     [InlineData("/home/u/tree", "/home/u/tree/src/a.c", true)]
     [InlineData("/home/u/tree", "/home/u/Tree/src/a.c", false)]
     [InlineData("/home/u/tree", "/home/u/tree/../other/a.c", false)]
@@ -103,7 +534,8 @@ public sealed class PlatformPathsTests
 
     /// <summary>
     /// A path inside a tree is named below its root by '/' on every machine, whichever form and separators it was written
-    /// in, '.' and '..' resolved by the text, a file URI as the path it names; a relative path is read from the directory
+    /// in, '.' and '..' resolved by the text and never above a root, a device's prefix and all, a file URI as the path it
+    /// names; a relative path is read from the directory
     /// the tool that wrote it ran in - a compiler in the build directory writing <c>../../src/a.c</c> names the tree's
     /// <c>src/a.c</c> - and from the root where none is given; where no rooted place is known to be the tree's, only a
     /// relative path is inside it; a path not strictly inside is named nothing.
@@ -114,6 +546,7 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\work\tree", @"..\..\src\a.cs", @"C:\work\tree\build\debug", "src/a.cs")]
     [InlineData(@"C:\work\tree", @"..\..\..\a.cs", @"C:\work\tree\build\debug", null)]
     [InlineData(@"C:\work\tree", @"src\a.cs", null, "src/a.cs")]
+    [InlineData(@"\\.\C:\tree", @"\\.\C:\tree\..\..\tree\a.cs", null, "a.cs")]
     [InlineData("/home/u/tree", @"src\a.cs", null, "src/a.cs")]
     [InlineData("/home/u/tree", "../../src/a.c", "/home/u/tree/build/debug", "src/a.c")]
     [InlineData("/home/u/tree", "a.c", "/home/u/elsewhere", null)]

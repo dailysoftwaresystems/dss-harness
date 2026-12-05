@@ -88,9 +88,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
             }
         }
 
-        var named = files.Where(GlobPattern.Reads).Order(StringComparer.Ordinal).ToList();
-
-        return new AgentListing(named, files.Count - named.Count, unread, firstUnread);
+        return AgentListing.Named(files, unnamed: 0, unread, firstUnread);
     }
 
     /// <summary>
@@ -158,12 +156,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
         ArgumentNullException.ThrowIfNull(found);
         ArgumentOutOfRangeException.ThrowIfNegative(context);
 
-        long given = 0;
-        var refused = 0;
-        var passed = 0;
-        var searched = 0;
-        var unread = 0;
-        AgentSearchUnread? firstUnread = null;
+        var count = new AgentSearchCount();
         var listing = await ListAsync(directory, cancellationToken).ConfigureAwait(false);
 
         foreach (var path in listing.Files)
@@ -179,11 +172,9 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
             if (!mayRead(file))
             {
-                refused++;
+                count.Refused();
                 continue;
             }
-
-            long ofFile = 0;
 
             try
             {
@@ -199,51 +190,25 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
                 if (stream is null)
                 {
-                    refused++;
+                    count.Refused();
                     continue;
                 }
 
                 await using (stream.ConfigureAwait(false))
                 {
-                    using var text = await StreamedText.OpenAsync(stream, file, null, cancellationToken).ConfigureAwait(false);
-
-                    await foreach (var hit in HitsAsync(text.LinesAsync(cancellationToken), path, holds, context, cancellationToken).ConfigureAwait(false))
+                    if (await count.ReadAsync(stream, file, path, holds, context, found, cancellationToken).ConfigureAwait(false))
                     {
-                        await found(hit, cancellationToken).ConfigureAwait(false);
-                        ofFile++;
+                        read?.Invoke(path);
                     }
-                }
-
-                searched++;
-                given += ofFile;
-                read?.Invoke(path);
-            }
-            catch (StreamedTextUnreadException ex)
-            {
-                given += ofFile;
-
-                // A file that is no text from its first lines is passed over; one that stopped being text after it gave
-                // hits gave them, and is said as a file not read to its end, with why.
-                if (ofFile == 0)
-                {
-                    passed++;
-                }
-                else
-                {
-                    unread++;
-                    firstUnread ??= new AgentSearchUnread(path, $"it stopped reading as text after its first hits, which are given: {ex.Why}");
                 }
             }
             catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
             {
-                // Said apart from what was passed over by choice: a file not read may hold what was searched for.
-                given += ofFile;
-                unread++;
-                firstUnread ??= new AgentSearchUnread(path, ex.Message);
+                count.NotRead(path, ex.Message);
             }
         }
 
-        return new AgentSearch([], 0, refused, passed, searched, listing, unread, firstUnread) { Found = given };
+        return count.Search(listing);
     }
 
     /// <summary>
@@ -251,7 +216,7 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
     /// <paramref name="context"/> lines before it and after it - the lines before held as they pass, a hit's lines after it
     /// taken as they come, and the hit given once it has them, or at the file's end.
     /// </summary>
-    private static async IAsyncEnumerable<AgentSearchHit> HitsAsync(
+    internal static async IAsyncEnumerable<AgentSearchHit> HitsAsync(
         IAsyncEnumerable<string> lines,
         string path,
         Func<string, bool> holds,
@@ -470,7 +435,8 @@ public sealed class AgentFiles(IGitClient git, IFileSystem fileSystem)
 
         try
         {
-            held = _fileSystem.Hold(root, Path.GetDirectoryName(Path.GetFullPath(file))!, make: true, file);
+            // Made whole by what it says alone, as the hold takes it: what is below the root is the agent's to name.
+            held = _fileSystem.Hold(root, Path.GetDirectoryName(Execution.SpeltPath.ByName(file))!, make: true, file);
         }
         catch (LinkOnTheWayException link)
         {
@@ -522,9 +488,28 @@ public sealed record AgentFileRead(byte[]? Bytes, AgentPolicyAnswer.Denied? Deni
 /// <param name="FirstUnread">The first of them and why; <see langword="null"/> where every place was read.</param>
 public sealed record AgentListing(IReadOnlyList<string> Files, int Unnamed, int Unread, AgentSearchUnread? FirstUnread)
 {
-    /// <summary>The note that <paramref name="count"/> files the reader may not read were left out.</summary>
+    /// <summary>
+    /// The listing of <paramref name="files"/>: each whose name a pattern reads (<see cref="GlobPattern.Reads"/>), in ordinal
+    /// order, the others counted with <paramref name="unnamed"/> - names the lister could not give as text - as left out by
+    /// their names. The one rule a listing's files are named by, a directory's and a commit's alike.
+    /// </summary>
+    /// <param name="files">Every file listed, relative to what was listed with forward separators.</param>
+    /// <param name="unnamed">How many files more the lister left out by their names.</param>
+    /// <param name="unread">How many places could not be read.</param>
+    /// <param name="firstUnread">The first of them and why; <see langword="null"/> where every place was read.</param>
+    public static AgentListing Named(IReadOnlyCollection<string> files, int unnamed, int unread, AgentSearchUnread? firstUnread)
+    {
+        ArgumentNullException.ThrowIfNull(files);
+
+        var named = files.Where(GlobPattern.Reads).Order(StringComparer.Ordinal).ToList();
+
+        return new AgentListing(named, files.Count - named.Count + unnamed, unread, firstUnread);
+    }
+
+    /// <summary>The note that <paramref name="count"/> <paramref name="kind"/>s the reader may not read were left out.</summary>
     /// <param name="count">How many.</param>
-    public static string Refused(int count) => $"[{ReportText.Counted(count, "file")} you may not read were left out]";
+    /// <param name="kind">What they are: a file, or a path a call named.</param>
+    public static string Refused(int count, string kind = "file") => $"[{ReportText.Counted(count, kind)} you may not read were left out]";
 
     /// <summary>
     /// What the listing left out, a note each: the files whose names no pattern reads, and the places it could not read,
@@ -568,6 +553,9 @@ public sealed record AgentSearch(
 {
     /// <summary>How many hits the search found, every one counted: those held and those past them, or those handed on.</summary>
     public long Found { get; init; }
+
+    /// <summary>What an answer that found no hit says: no line matched, in how many files read.</summary>
+    public string NoneMatched => $"no line matches, in {ReportText.Counted(Searched, "file")} read";
 
     /// <summary>
     /// What the search did not read, a note each: the files the reader may not read, those passed over, what its listing
@@ -623,7 +611,133 @@ public sealed record AgentSearchUnread(string Path, string Reason)
 /// <param name="Text">The line.</param>
 /// <param name="Before">The lines before it given as context.</param>
 /// <param name="After">The lines after it given as context.</param>
-public sealed record AgentSearchHit(string Path, long Line, string Text, IReadOnlyList<AgentSearchLine> Before, IReadOnlyList<AgentSearchLine> After);
+public sealed record AgentSearchHit(string Path, long Line, string Text, IReadOnlyList<AgentSearchLine> Before, IReadOnlyList<AgentSearchLine> After)
+{
+    /// <summary>
+    /// The hit's lines as an answer gives them, in order, its file said as <paramref name="said"/>: each line before it as
+    /// <c>path-line- text</c>, its own as <c>path:line: text</c>, each after it as those before it. The one form a search's hit
+    /// is given in, a directory's and a commit's alike.
+    /// </summary>
+    /// <param name="said">Its file, as the answer says it.</param>
+    public IEnumerable<string> Lines(string said)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+
+        foreach (var line in Before)
+        {
+            yield return $"{said}-{Number(line.Line)}- {line.Text}";
+        }
+
+        yield return $"{said}:{Number(Line)}: {Text}";
+
+        foreach (var line in After)
+        {
+            yield return $"{said}-{Number(line.Line)}- {line.Text}";
+        }
+    }
+
+    private static string Number(long line) => line.ToString(System.Globalization.CultureInfo.InvariantCulture);
+}
+
+/// <summary>
+/// The count a search keeps as it reads its files, and the one reading of a file's text for hits (<see cref="ReadAsync"/>):
+/// what each file came to - read to its end, passed over as no text from its first lines, given its first hits and then not
+/// read to its end, not read, or left out as one the reader may not read - and what the search came to once every file is
+/// read (<see cref="Search"/>). A search of a directory's files and one of a commit's keep it alike.
+/// </summary>
+public sealed class AgentSearchCount
+{
+    private long _found;
+    private int _refused;
+    private int _passed;
+    private int _searched;
+    private int _unread;
+    private AgentSearchUnread? _firstUnread;
+
+    /// <summary>Counts a file left out as one the reader may not read.</summary>
+    public void Refused() => _refused++;
+
+    /// <summary>Counts a file that could not be read, keeping why where it is the first.</summary>
+    /// <param name="path">The file, as its listing names it.</param>
+    /// <param name="reason">Why it could not be read.</param>
+    public void NotRead(string path, string reason)
+    {
+        _unread++;
+        _firstUnread ??= new AgentSearchUnread(path, reason);
+    }
+
+    /// <summary>
+    /// Reads <paramref name="stream"/> as text a line at a time, whatever its size, and hands each line
+    /// <paramref name="holds"/> takes to <paramref name="found"/> as it is found, with <paramref name="context"/> lines on
+    /// either side; and counts what the file came to. A file that is no text from its first lines is passed over; one that
+    /// stops being text after it gave hits gave them, and is counted as not read to its end, with why; one that could not be
+    /// read is counted apart, with why - a file not read may hold what was searched for.
+    /// </summary>
+    /// <param name="stream">The file's bytes, which the caller closes.</param>
+    /// <param name="file">The file as a reason names it.</param>
+    /// <param name="path">The file as its listing names it, each hit's path.</param>
+    /// <param name="holds">Whether a line is a hit, asked of each line.</param>
+    /// <param name="context">How many lines before and after each hit are given, any number.</param>
+    /// <param name="found">Takes each hit, as it is found.</param>
+    /// <param name="cancellationToken">Stops the reading.</param>
+    /// <returns>Whether the file was read to its end.</returns>
+    public async Task<bool> ReadAsync(
+        Stream stream,
+        string file,
+        string path,
+        Func<string, bool> holds,
+        int context,
+        Func<AgentSearchHit, CancellationToken, ValueTask> found,
+        CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(stream);
+        ArgumentNullException.ThrowIfNull(holds);
+        ArgumentNullException.ThrowIfNull(found);
+        ArgumentOutOfRangeException.ThrowIfNegative(context);
+
+        long ofFile = 0;
+
+        try
+        {
+            using var text = await StreamedText.OpenAsync(stream, file, null, cancellationToken).ConfigureAwait(false);
+
+            await foreach (var hit in AgentFiles.HitsAsync(text.LinesAsync(cancellationToken), path, holds, context, cancellationToken).ConfigureAwait(false))
+            {
+                await found(hit, cancellationToken).ConfigureAwait(false);
+                ofFile++;
+            }
+
+            _searched++;
+            return true;
+        }
+        catch (StreamedTextUnreadException ex)
+        {
+            if (ofFile == 0)
+            {
+                _passed++;
+            }
+            else
+            {
+                NotRead(path, $"it stopped reading as text after its first hits, which are given: {ex.Why}");
+            }
+
+            return false;
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            NotRead(path, ex.Message);
+            return false;
+        }
+        finally
+        {
+            _found += ofFile;
+        }
+    }
+
+    /// <summary>What the search came to, every file read: the hits handed on, counted, and what it did not read of <paramref name="listing"/>.</summary>
+    /// <param name="listing">The listing searched.</param>
+    public AgentSearch Search(AgentListing listing) => new([], 0, _refused, _passed, _searched, listing, _unread, _firstUnread) { Found = _found };
+}
 
 /// <summary>A line given around a hit.</summary>
 /// <param name="Line">Its line number, from 1.</param>

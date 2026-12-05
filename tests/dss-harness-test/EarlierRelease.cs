@@ -127,6 +127,29 @@ internal static class EarlierRelease
     }
 
     /// <summary>
+    /// <paramref name="frozen"/> with <paramref name="rule"/>, a <c>Run(...)</c> rule, second among the restrictions of every
+    /// step that holds any, as release 0.7.2 wrote a step's rules in the order its file gave them - where this build refuses
+    /// a file that declares one.
+    /// </summary>
+    /// <param name="frozen">The definition as this build froze it.</param>
+    /// <param name="rule">The rule.</param>
+    public static JsonObject WithRunRule(JsonObject frozen, string rule)
+    {
+        var earlier = frozen.DeepClone().AsObject();
+        var ruled = 0;
+
+        foreach (var restrictions in Steps(earlier).Select(step => step["restrictions"]).OfType<JsonArray>().Where(rules => rules.Count > 0).ToList())
+        {
+            restrictions.Insert(1, JsonValue.Create(rule));
+            ruled++;
+        }
+
+        // A form that changed nothing would let a test pass over the definition it meant to change.
+        Assert.NotEqual(0, ruled);
+        return earlier;
+    }
+
+    /// <summary>
     /// Writes <paramref name="earlier"/> as the run's <c>definition.json</c>, and in its <c>flow.json</c> the digest the
     /// earlier release recorded of it - the SHA-256 of the definition as that release wrote it, its path left empty.
     /// </summary>
@@ -146,6 +169,84 @@ internal static class EarlierRelease
         File.WriteAllText(run.FlowFile, flow.ToJsonString(JsonStateFile.Options) + "\n");
 
         return digest;
+    }
+
+    /// <summary>
+    /// Rewrites the run's steps as an earlier release wrote them - the index (<c>flow.json</c>) and each step's own record
+    /// under the run's <c>steps</c> and each agent's, which a resume reads as the truth over the index: saying neither
+    /// whose work item an item carries on, nor whose place a visit took, nor which instance it visits again, nor which
+    /// attempt of its source a raise answered. Everything else stays as this build wrote it.
+    /// </summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <returns>How many members it took out, for a test to hold that the records held any.</returns>
+    public static int Steps(OrchestratorLayout run) => Steps(run, UnwrittenEarlier);
+
+    /// <summary>
+    /// Rewrites the run's steps as release 0.7.2 wrote them, as <see cref="Steps(OrchestratorLayout)"/> does: saying neither
+    /// whose work item an item carries on nor whose place a visit took, which that release never wrote - and keeping
+    /// which instance a visit visits again and which attempt of its source a raise answered, which it wrote.
+    /// </summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <returns>How many members it took out, each record's own and the index's alike, for a test to hold what it took.</returns>
+    public static int StepsOf072(OrchestratorLayout run) => Steps(run, UnwrittenBy072);
+
+    /// <summary>What an earlier release wrote no record of: whose work item an item carries on, whose place a visit took, which instance it visits again, and which attempt of its source a raise answered.</summary>
+    private static readonly string[] UnwrittenEarlier = ["carriesOn", "inPlaceOf", "againOf", "raisedByAttempt"];
+
+    /// <summary>What release 0.7.2 wrote no record of: whose work item an item carries on, and whose place a visit took.</summary>
+    private static readonly string[] UnwrittenBy072 = ["carriesOn", "inPlaceOf"];
+
+    /// <summary>Takes <paramref name="unwritten"/> out of every record of the run's steps, the index's and each step's own.</summary>
+    /// <param name="run">The run, whose steps this build recorded.</param>
+    /// <param name="unwritten">The members the release never wrote.</param>
+    /// <returns>How many members it took out.</returns>
+    private static int Steps(OrchestratorLayout run, string[] unwritten)
+    {
+        var taken = 0;
+        var index = JsonNode.Parse(File.ReadAllText(run.FlowFile))!.AsObject();
+
+        foreach (var step in index["steps"]!.AsArray().OfType<JsonObject>())
+        {
+            taken += AsEarlier(step, unwritten);
+        }
+
+        File.WriteAllText(run.FlowFile, index.ToJsonString(JsonStateFile.Options) + "\n");
+
+        var roots = new List<string> { run.StepsDirectory };
+
+        if (Directory.Exists(run.AgentsDirectory))
+        {
+            roots.AddRange(Directory.EnumerateDirectories(run.AgentsDirectory).Select(agent => Path.Combine(agent, OrchestratorLayout.StepsDirectoryName)));
+        }
+
+        foreach (var file in roots.Where(Directory.Exists).SelectMany(root => Directory.EnumerateFiles(root, OrchestratorLayout.StepRecordFileName, SearchOption.AllDirectories)))
+        {
+            var own = JsonNode.Parse(File.ReadAllText(file))!.AsObject();
+            var removed = AsEarlier(own, unwritten);
+            File.WriteAllText(file, own.ToJsonString(JsonStateFile.Options) + "\n");
+            taken += removed;
+        }
+
+        return taken;
+    }
+
+    /// <summary>Takes out of <paramref name="step"/> what an earlier release wrote no record of.</summary>
+    /// <param name="step">A step's record, as this build wrote it.</param>
+    /// <param name="unwritten">The members that release never wrote.</param>
+    /// <returns>How many members it took out.</returns>
+    private static int AsEarlier(JsonObject step, string[] unwritten)
+    {
+        var taken = 0;
+
+        foreach (var member in unwritten)
+        {
+            if (step.Remove(member))
+            {
+                taken++;
+            }
+        }
+
+        return taken;
     }
 
     /// <summary>

@@ -153,6 +153,42 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
+    /// A conversation a release that gave run_command began goes on with the tools it began with, byte for byte -
+    /// run_command among them, as every request of it sends them - and a call of it is refused with what the retired table
+    /// says: no agent runs a command, and those of the step's own tools that do its work now, never one the step is not
+    /// given though the stored tools still declare it.
+    /// </summary>
+    [Fact]
+    public async Task AConversationBegunWithRunCommand_GoesOnWithItsTools_AndACallOfItIsAnsweredRetired()
+    {
+        _chat.Answer(FakeChat.Said("first"));
+
+        var first = await Ran(Run());
+
+        // The tools as that release wrote them as the conversation began: its run_command among them.
+        var given = Path.Combine(_sessions, first.Session!, StoredConversation.ToolsFileName);
+        var earlier = JsonNode.Parse(File.ReadAllText(given))!.AsArray();
+        earlier.Add(new JsonObject { ["name"] = "run_command" });
+        File.WriteAllText(given, earlier.ToJsonString());
+
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", "run_command", ("program", "git"), ("args", new JsonArray("status"))))).Answer(FakeChat.Said("second"));
+
+        var second = await Ran(Run(userPrompt: "the next task", conversation: new AgentSessionRef("claude-api", "anthropic", first.Session!)));
+
+        Assert.Equal((AgentRunStatus.Completed, "second"), (second.Status, second.FinalText));
+        Assert.Equal(3, _chat.Requests.Count);
+        Assert.All(_chat.Requests.Skip(1), request => Assert.Equal(earlier.ToJsonString(), request.Tools));
+        // Answered by the tools the step is given - those the conversation's first request carried - never one it is not.
+        var offered = JsonNode.Parse(_chat.Requests[0].Tools)!.AsArray().Select(tool => tool!["name"]!.GetValue<string>()).ToList();
+
+        Assert.Equal((false, AgentTools.Retired("run_command")!.Refusal(offered)), Answer(_chat.Requests[2].Messages, "c1"));
+        Assert.StartsWith("run_command is retired: no agent runs a command; ", Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal);
+        Assert.All(
+            AgentTools.Retired("run_command")!.DoneBy.Where(job => !offered.Contains(job.Tool, StringComparer.Ordinal)),
+            job => Assert.DoesNotContain(job.Tool, Answer(_chat.Requests[2].Messages, "c1").Text, StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Every request sends the conversation whole - the one asked again after a failure, and a later step's that goes on
     /// in it, among them, each holding the last one's messages first - and carries the context of the model asked, for a
     /// provider that keeps its own count of the conversation to send none past it.
@@ -501,9 +537,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task ARequestSilentPastItsBound_IsAskedAgain_ThenTheRunIsStalled()
     {
-        _chat.Hang().Hang();
+        var clock = new TimerClock();
+        _chat.Hang(whenHanging: () => clock.Advance(TimeSpan.FromSeconds(1))).Hang(whenHanging: () => clock.Advance(TimeSpan.FromSeconds(1)));
 
-        var result = await Ran(Run(limits: Limits(stallSeconds: 1)), Terms(maxRetries: 1));
+        var result = await Ran(Run(limits: Limits(stallSeconds: 1)), Terms(maxRetries: 1), loop: Loop(clock: clock));
 
         Assert.Equal(AgentRunStatus.Stalled, result.Status);
         Assert.Equal("the provider's answer went silent past its 1 tries: nothing of the answer came for 1 s", result.Error);
@@ -514,9 +551,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AStepPastItsTime_EndsTimedOut()
     {
-        _chat.Hang("half");
+        var clock = new TimerClock();
+        _chat.Hang("half", () => clock.Advance(TimeSpan.FromMilliseconds(300)));
 
-        var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300))));
+        var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300))), loop: Loop(clock: clock));
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
         Assert.Equal(ToolLoop.PastItsTime, Assert.Single(_events.All.OfType<TurnRestarted>()).Why);
@@ -604,16 +642,15 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// A handoff asked while a turn's calls run cuts them: a command in flight is ended and answered as interrupted, a call
-    /// queued behind it answered as not run - each counted and finished as every call is - the turn stored with those
-    /// answers, and the handoff asked next.
+    /// A handoff asked while a turn's calls run cuts them: a child in flight - a verb harness_read runs - is ended and
+    /// answered as interrupted, a write queued behind it answered as not run - each counted and finished as every call is -
+    /// the turn stored with those answers, and the handoff asked next.
     /// </summary>
     [Fact]
     public async Task AHandoffAskedWhileCallsRun_CutsThem_AndStoresTheTurnWhole()
     {
-        Write("a.txt", "alpha");
         var run = Run();
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))), View("c2", "a.txt"))).Answer(FakeChat.Said("left it running"));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")), Made("c2"))).Answer(FakeChat.Said("left it running"));
 
         var result = await Ran(run, loop: Loop(processes: new Blocking(() =>
         {
@@ -631,6 +668,7 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Equal((false, AgentToolRuntime.Interrupted(ToolLoop.Pausing)), Answer(messages, "c1"));
         Assert.Equal((false, AgentToolRuntime.NotRun(ToolLoop.Pausing)), Answer(messages, "c2"));
         Assert.Equal(["user", "assistant"], Roles(stored[1]));
+        Assert.False(File.Exists(Path.Combine(_worktree, "made.txt")));
     }
 
     /// <summary>
@@ -679,16 +717,15 @@ public sealed class ToolLoopTests : IDisposable
     }
 
     /// <summary>
-    /// The person's interrupt while a turn's calls run cuts them as a handoff does - a command in flight answered as
-    /// interrupted, a call queued behind it as not run, each saying the turn was cut - the turn stored whole with those
+    /// The person's interrupt while a turn's calls run cuts them as a handoff does - a child in flight answered as
+    /// interrupted, a write queued behind it as not run, each saying the turn was cut - the turn stored whole with those
     /// answers, and the run ends Cancelled with no request sent after it.
     /// </summary>
     [Fact]
     public async Task ThePersonsInterrupt_WhileCallsRun_CutsThem_StoresTheTurnWhole_AndEndsCancelled()
     {
-        Write("a.txt", "alpha");
         var run = Run() with { Interrupt = new AgentTurnInterrupt() };
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))), View("c2", "a.txt")));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")), Made("c2")));
 
         var result = await Ran(run, loop: Loop(processes: new Blocking(() => run.Interrupt!.Interrupt()))).WaitAsync(TimeSpan.FromSeconds(30), Token);
 
@@ -699,6 +736,7 @@ public sealed class ToolLoopTests : IDisposable
         var messages = JsonNode.Parse(Assert.Single(stored))!.AsArray().Select(message => message!.ToJsonString()).ToList();
         Assert.Equal((false, AgentToolRuntime.Interrupted(AgentTurnInterrupt.Cut)), Answer(messages, "c1"));
         Assert.Equal((false, AgentToolRuntime.NotRun(AgentTurnInterrupt.Cut)), Answer(messages, "c2"));
+        Assert.False(File.Exists(Path.Combine(_worktree, "made.txt")));
     }
 
     /// <summary>
@@ -759,11 +797,12 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AHandoffNotAnsweredWithinItsBound_HandsOffWithNone()
     {
+        var clock = new TimerClock();
         var run = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(100))) with { Handoff = new AgentHandoffSignal(TimeSpan.FromMilliseconds(400)) };
         run.Handoff.Ask();
-        _chat.Hang("half");
+        _chat.Hang("half", () => clock.Advance(TimeSpan.FromMilliseconds(400)));
 
-        var result = await Ran(run);
+        var result = await Ran(run, loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.HandedOff, "the bound passed before the agent answered"), (result.Status, result.Handoff!.WhyNone));
         Assert.Equal(AgentHandoffSignal.BoundPassed, Assert.Single(_events.All.OfType<TurnRestarted>()).Why);
@@ -1362,9 +1401,10 @@ public sealed class ToolLoopTests : IDisposable
         Assert.Empty(_events.All.OfType<TurnRestarted>());
 
         var silent = new FakeChat();
-        silent.Reply((_, cancellationToken) => Silent(null, cancellationToken)).Answer(FakeChat.Said("done"));
+        var clock = new TimerClock();
+        silent.Reply((_, cancellationToken) => Silent(() => clock.Advance(TimeSpan.FromSeconds(1)), cancellationToken)).Answer(FakeChat.Said("done"));
 
-        var stalled = await Ran(Run(limits: Limits(stallSeconds: 1)), chat: silent);
+        var stalled = await Ran(Run(limits: Limits(stallSeconds: 1)), loop: Loop(clock: clock), chat: silent);
 
         Assert.Equal((AgentRunStatus.Completed, 1100), (stalled.Status, stalled.Usage!.Total.InputTokens));
 
@@ -1493,9 +1533,12 @@ public sealed class ToolLoopTests : IDisposable
         _chat.Answer(FakeChat.Calling(FakeChat.Used(input: 1000), View("c1", "a.txt")));
         Write("a.txt", "alpha");
 
+        var clock = new LateTimers();
+
         var result = await Ran(
             Run(limits: Limits(budget: 0.001m, maxDuration: TimeSpan.FromMilliseconds(200))),
-            sink: new Reacting(_events, @event => @event is UsageReported, () => Thread.Sleep(600)));
+            loop: Loop(clock: clock),
+            sink: new Reacting(_events, @event => @event is UsageReported, () => clock.Advance(TimeSpan.FromMilliseconds(600))));
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
         Assert.Single(_chat.Requests);
@@ -1514,21 +1557,24 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AnAnswerHeardOf_IsNeverStalled()
     {
-        _chat.Reply((_, cancellationToken) => Heard(FakeChat.Said("done"), cancellationToken));
+        var clock = new TimerClock();
+        _chat.Reply((_, cancellationToken) => Heard(FakeChat.Said("done"), clock, cancellationToken));
 
-        var result = await Ran(Run(limits: Limits(stallSeconds: 1)));
+        var result = await Ran(Run(limits: Limits(stallSeconds: 1)), loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.Completed, "done"), (result.Status, result.FinalText));
         Assert.Single(_chat.Requests);
         Assert.Empty(_events.All.OfType<WaitingToRetry>());
 
-        static async IAsyncEnumerable<ChatPart> Heard(ChatTurn turn, [EnumeratorCancellation] CancellationToken cancellationToken)
+        // Heard of after each 400 ms of the clock, five times: two seconds in all, never one without a part.
+        static async IAsyncEnumerable<ChatPart> Heard(ChatTurn turn, TimerClock clock, [EnumeratorCancellation] CancellationToken cancellationToken)
         {
             yield return new ChatPart.Began(turn.Model);
 
             for (var at = 0; at < 5; at++)
             {
-                await Task.Delay(TimeSpan.FromMilliseconds(400), cancellationToken);
+                await clock.AdvanceAsync(TimeSpan.FromMilliseconds(400));
+                cancellationToken.ThrowIfCancellationRequested();
                 yield return new ChatPart.Heard();
             }
 
@@ -1629,11 +1675,12 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AHandoffTurn_IsHeldToItsBoundAlone()
     {
+        var clock = new TimerClock();
         var run = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200)));
         run.Handoff.Ask();
-        _chat.Reply((_, cancellationToken) => Late(FakeChat.Said("handed"), TimeSpan.FromMilliseconds(600), cancellationToken));
+        _chat.Reply((_, cancellationToken) => Late(FakeChat.Said("handed"), clock, TimeSpan.FromMilliseconds(600), cancellationToken));
 
-        var result = await Ran(run);
+        var result = await Ran(run, loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.HandedOff, "handed"), (result.Status, result.Handoff!.Answer));
     }
@@ -1730,9 +1777,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task TheBoundOnSilence_RunsFromEachPart()
     {
-        _chat.Reply((_, cancellationToken) => Slowly(FakeChat.Said("abcd"), TimeSpan.FromMilliseconds(400), cancellationToken));
+        var clock = new TimerClock();
+        _chat.Reply((_, cancellationToken) => Slowly(FakeChat.Said("abcd"), clock, TimeSpan.FromMilliseconds(400), cancellationToken));
 
-        var result = await Ran(Run(limits: Limits(stallSeconds: 1)));
+        var result = await Ran(Run(limits: Limits(stallSeconds: 1)), loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.Completed, "abcd", 0), (result.Status, result.FinalText, result.Retries));
     }
@@ -2044,10 +2092,11 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task APauseAsked_OutranksTheStepsTimeAndBudget()
     {
+        var clock = new TimerClock();
         var late = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200)));
-        _chat.Reply((_, cancellationToken) => AskingLate(late, cancellationToken)).Answer(FakeChat.Said("handed"));
+        _chat.Reply((_, cancellationToken) => AskingLate(late, clock, cancellationToken)).Answer(FakeChat.Said("handed"));
 
-        var handed = await Ran(late);
+        var handed = await Ran(late, loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.HandedOff, "handed"), (handed.Status, handed.Handoff!.Answer));
 
@@ -2067,9 +2116,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AStepPastItsTimeWhileCallsRun_CutsThem_AndEndsTimedOut()
     {
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go")))));
+        var clock = new TimerClock();
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help"))));
 
-        var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300))), loop: Loop(processes: new Blocking(() => { })));
+        var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300))), loop: Loop(processes: new Blocking(() => clock.Advance(TimeSpan.FromMilliseconds(300))), clock: clock));
 
         Assert.Equal(AgentRunStatus.TimedOut, result.Status);
         var stored = JsonNode.Parse(Assert.Single(File.ReadAllLines(Path.Combine(_sessions, result.Session!, StoredConversation.ConversationFileName))))!.AsArray().Select(message => message!.ToJsonString()).ToList();
@@ -2373,9 +2423,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AStepPastItsTimeBetweenRequests_AsksNothingMore()
     {
-        _chat.Reply((_, _) => Unheeding(FakeChat.Said("not json"), TimeSpan.FromMilliseconds(400)));
+        var clock = new TimerClock();
+        _chat.Reply((_, _) => Unheeding(FakeChat.Said("not json"), clock, TimeSpan.FromMilliseconds(400)));
 
-        var result = await Ran(Run(output: Schema, limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200))));
+        var result = await Ran(Run(output: Schema, limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200))), loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.TimedOut, 1), (result.Status, result.Turns));
         Assert.Single(_chat.Requests);
@@ -2385,11 +2436,12 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AHandoffsBoundPassingBetweenItsRequests_AsksNothingMore()
     {
+        var clock = new TimerClock();
         var run = Run() with { Handoff = new AgentHandoffSignal(TimeSpan.FromMilliseconds(200)) };
         run.Handoff.Ask();
-        _chat.Reply((_, _) => Unheeding(FakeChat.Said(" "), TimeSpan.FromMilliseconds(400)));
+        _chat.Reply((_, _) => Unheeding(FakeChat.Said(" "), clock, TimeSpan.FromMilliseconds(400)));
 
-        var result = await Ran(run);
+        var result = await Ran(run, loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.HandedOff, AgentHandoffSignal.BoundPassed), (result.Status, result.Handoff!.WhyNone));
         Assert.Single(_chat.Requests);
@@ -2402,9 +2454,10 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AStepPastItsTimeByTheClock_ItsTimerLate_AsksNothingMore()
     {
-        _chat.Reply((_, _) => Unheeding(FakeChat.Said("not json"), TimeSpan.FromMilliseconds(400)));
+        var clock = new LateTimers();
+        _chat.Reply((_, _) => Unheeding(FakeChat.Said("not json"), clock, TimeSpan.FromMilliseconds(400)));
 
-        var result = await Ran(Run(output: Schema, limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200))), loop: Loop(clock: new LateTimers()));
+        var result = await Ran(Run(output: Schema, limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200))), loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.TimedOut, 1), (result.Status, result.Turns));
         Assert.Single(_chat.Requests);
@@ -2414,11 +2467,12 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AHandoffsBoundPassedByTheClock_ItsTimerLate_AsksNothingMore()
     {
+        var clock = new LateTimers();
         var run = Run() with { Handoff = new AgentHandoffSignal(TimeSpan.FromMilliseconds(200)) };
         run.Handoff.Ask();
-        _chat.Reply((_, _) => Unheeding(FakeChat.Said(" "), TimeSpan.FromMilliseconds(400)));
+        _chat.Reply((_, _) => Unheeding(FakeChat.Said(" "), clock, TimeSpan.FromMilliseconds(400)));
 
-        var result = await Ran(run, loop: Loop(clock: new LateTimers()));
+        var result = await Ran(run, loop: Loop(clock: clock));
 
         Assert.Equal((AgentRunStatus.HandedOff, AgentHandoffSignal.BoundPassed), (result.Status, result.Handoff!.WhyNone));
         Assert.Single(_chat.Requests);
@@ -2429,7 +2483,8 @@ public sealed class ToolLoopTests : IDisposable
     public async Task AWaitToAskAgainOutlastingTheStepsTime_ItsTimerLate_SendsNothingMore()
     {
         _chat.Fail(new ChatFailure(ChatFailureKind.Transient, "busy")).Answer(FakeChat.Said("ok"));
-        var loop = Loop(clock: new LateTimers(), wait: (_, _) => Task.Delay(TimeSpan.FromMilliseconds(400), CancellationToken.None));
+        var clock = new LateTimers();
+        var loop = Loop(clock: clock, wait: (_, _) => clock.AdvanceAsync(TimeSpan.FromMilliseconds(400)));
 
         var result = await Ran(Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200))), loop: loop);
 
@@ -2455,10 +2510,11 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task AHandoffAskedAsTheCallsAreCutForTime_HandsOff()
     {
+        var clock = new TimerClock();
         var run = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(300)));
-        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.RunCommand, ("program", "tool"), ("args", new JsonArray("go"))))).Answer(FakeChat.Said("handed"));
+        _chat.Answer(FakeChat.Calling(FakeChat.Call("c1", AgentTools.HarnessRead, ("verb", "help")))).Answer(FakeChat.Said("handed"));
 
-        var result = await Ran(run, loop: Loop(processes: new Blocking(() => { })), sink: new Reacting(_events, @event => @event is ToolCallFinished, () => run.Handoff.Ask()));
+        var result = await Ran(run, loop: Loop(processes: new Blocking(() => clock.Advance(TimeSpan.FromMilliseconds(300))), clock: clock), sink: new Reacting(_events, @event => @event is ToolCallFinished, () => run.Handoff.Ask()));
 
         Assert.Equal((AgentRunStatus.HandedOff, "handed"), (result.Status, result.Handoff!.Answer));
         Assert.Equal((false, AgentToolRuntime.Interrupted(ToolLoop.PastItsTime)), Answer(_chat.Requests[1].Messages, "c1"));
@@ -2468,10 +2524,11 @@ public sealed class ToolLoopTests : IDisposable
     [Fact]
     public async Task CallsBegunPausingAndPastTheStepsTime_AreCutForThePause()
     {
+        var clock = new TimerClock();
         var run = Run(limits: Limits(maxDuration: TimeSpan.FromMilliseconds(200)));
-        _chat.Reply((_, _) => Unheeding(FakeChat.Calling(FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"))), TimeSpan.FromMilliseconds(400))).Answer(FakeChat.Said("handed"));
+        _chat.Reply((_, _) => Unheeding(FakeChat.Calling(FakeChat.Call("c1", AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"))), clock, TimeSpan.FromMilliseconds(400))).Answer(FakeChat.Said("handed"));
 
-        var result = await Ran(run, sink: new Reacting(_events, @event => @event is AssistantMessage { Calls.Count: > 0 }, () => run.Handoff.Ask()));
+        var result = await Ran(run, loop: Loop(clock: clock), sink: new Reacting(_events, @event => @event is AssistantMessage { Calls.Count: > 0 }, () => run.Handoff.Ask()));
 
         Assert.Equal((AgentRunStatus.HandedOff, "handed"), (result.Status, result.Handoff!.Answer));
         Assert.Equal((false, AgentToolRuntime.NotRun(ToolLoop.Pausing)), Answer(_chat.Requests[1].Messages, "c1"));
@@ -2481,10 +2538,13 @@ public sealed class ToolLoopTests : IDisposable
     /// <summary>When a limit lifts, where the provider names it.</summary>
     private static readonly DateTimeOffset Lifts = new(2026, 10, 26, 12, 0, 0, TimeSpan.Zero);
 
-    /// <summary>An answer that comes after <paramref name="after"/> whatever the run asks: a provider slower than the bound it is held to.</summary>
-    private static async IAsyncEnumerable<ChatPart> Unheeding(ChatTurn turn, TimeSpan after)
+    /// <summary>
+    /// An answer that comes once <paramref name="clock"/> has moved <paramref name="after"/>, whatever the run asks: a
+    /// provider slower than the bound it is held to. What the move fires has run before it answers.
+    /// </summary>
+    private static async IAsyncEnumerable<ChatPart> Unheeding(ChatTurn turn, ManualClock clock, TimeSpan after)
     {
-        await Task.Delay(after, CancellationToken.None);
+        await clock.AdvanceAsync(after);
 
         yield return new ChatPart.Began(turn.Model);
         yield return new ChatPart.Answered(turn);
@@ -2494,32 +2554,39 @@ public sealed class ToolLoopTests : IDisposable
 
     private static ChatCall View(string id, string path) => FakeChat.Call(id, AgentTools.ViewFile, ("path", path));
 
-    private static async IAsyncEnumerable<ChatPart> Slowly(ChatTurn turn, TimeSpan each, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    /// <summary>A call that writes <c>made.txt</c> in the worktree: one that stands alone in its turn, after the calls before it.</summary>
+    private static ChatCall Made(string id) => FakeChat.Call(id, AgentTools.CreateFile, ("path", "made.txt"), ("content", "x"));
+
+    /// <summary>An answer whose each letter comes once <paramref name="clock"/> has moved <paramref name="each"/> more, unless the run left it meanwhile.</summary>
+    private static async IAsyncEnumerable<ChatPart> Slowly(ChatTurn turn, TimerClock clock, TimeSpan each, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
         yield return new ChatPart.Began(turn.Model);
 
         foreach (var letter in turn.Text)
         {
-            await Task.Delay(each, cancellationToken);
+            await clock.AdvanceAsync(each);
+            cancellationToken.ThrowIfCancellationRequested();
             yield return new ChatPart.Text(letter.ToString());
         }
 
         yield return new ChatPart.Answered(turn);
     }
 
-    /// <summary>A request that asks the run's handoff only after the step's time has run out, then is abandoned.</summary>
-    private static async IAsyncEnumerable<ChatPart> AskingLate(AgentRun run, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    /// <summary>A request that asks the run's handoff only once <paramref name="clock"/> has moved past the step's time, then is abandoned.</summary>
+    private static async IAsyncEnumerable<ChatPart> AskingLate(AgentRun run, TimerClock clock, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        await Task.Delay(TimeSpan.FromMilliseconds(500), CancellationToken.None);
+        await clock.AdvanceAsync(TimeSpan.FromMilliseconds(500));
         run.Handoff.Ask();
         cancellationToken.ThrowIfCancellationRequested();
 
         yield break;
     }
 
-    private static async IAsyncEnumerable<ChatPart> Late(ChatTurn turn, TimeSpan after, [EnumeratorCancellation] CancellationToken cancellationToken = default)
+    /// <summary>An answer that comes once <paramref name="clock"/> has moved <paramref name="after"/>, unless the run left it meanwhile.</summary>
+    private static async IAsyncEnumerable<ChatPart> Late(ChatTurn turn, TimerClock clock, TimeSpan after, [EnumeratorCancellation] CancellationToken cancellationToken = default)
     {
-        await Task.Delay(after, cancellationToken);
+        await clock.AdvanceAsync(after);
+        cancellationToken.ThrowIfCancellationRequested();
         yield return new ChatPart.Began(turn.Model);
         yield return new ChatPart.Answered(turn);
     }

@@ -15,13 +15,13 @@ namespace DssHarness.Core.Processes;
 /// system's settings by the names a build asks (never another process's arguments or environment), a terminal, the
 /// network by address, the services that resolve names and trust certificates, every file read - and writes nowhere but
 /// the devices a shell writes to; then lays the profile's own rules after, for the last rule an operation meets is the one
-/// that holds: the launch's temporary directory written, each write rule in the profile's order, parent first (written
+/// that holds: the child's temporary directory written, each write rule in the profile's order, parent first (written
 /// at a writable root, denied where a place inside it is written by nobody), each hidden place neither read nor written,
 /// each place it reopens read again, each anchor neither renamed nor removed, and last the two file controls that change
 /// a file through a descriptor opened only to read it, past every write rule.
 /// </para>
 /// <para>
-/// No Unix socket is reached but the system's name resolver, those under the launch's temporary directory and the
+/// No Unix socket is reached but the system's name resolver, those under the child's temporary directory and the
 /// profile's own (<see cref="IsolationProfile.Sockets"/>: a commit's or a push's SSH agent's), so no command reaches a
 /// terminal multiplexer, an editor's server or a container engine that runs what it is asked outside.
 /// The sandbox judges the place the file system names, every link followed - the profile's places come at their real
@@ -159,17 +159,8 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     /// <summary>The sandbox denies every write at the path a rule stands at, there or not, so a file that is not there is held against its creation.</summary>
     public bool HoldsAnAbsentFile => true;
 
-    /// <summary>The launch's own temporary directory is written and named to the child; the system's stays read-only.</summary>
+    /// <summary>The child's own temporary directory is written and named to it; the system's stays read-only.</summary>
     public bool OwnTemp => false;
-
-    /// <summary>The isolated shell becomes the sandbox in a command's place.</summary>
-    public bool TakesHandedCommands => true;
-
-    /// <summary>What a record says of why a program that hands its commands to the sandbox runs outside it.</summary>
-    public const string NoSandboxInside = "macOS starts no sandbox inside another";
-
-    /// <summary>macOS starts no sandbox inside another, so a program that hands its commands over runs outside every one.</summary>
-    public string? Unnested => NoSandboxInside;
 
     /// <inheritdoc/>
     public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)

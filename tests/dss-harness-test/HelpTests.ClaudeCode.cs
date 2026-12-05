@@ -47,12 +47,13 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "the tools of the agent's capabilities and no other, each served by the engine's tool server - read: mcp__dssharness__view_file, "
-                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result; write: mcp__dssharness__create_file, "
+                + "mcp__dssharness__find_files, mcp__dssharness__search_files, mcp__dssharness__read_result, mcp__dssharness__git_history, mcp__dssharness__harness_read; write: mcp__dssharness__create_file, "
                 + "mcp__dssharness__replace_in_file, mcp__dssharness__insert_in_file, mcp__dssharness__create_directory, mcp__dssharness__delete_file, "
-                + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; run: mcp__dssharness__run_command; web: mcp__dssharness__web_fetch, "
+                + "mcp__dssharness__delete_directory, mcp__dssharness__move_path; web: mcp__dssharness__web_fetch, "
                 + "mcp__dssharness__web_search; and a step that has a codebase graph (graph: tools) takes mcp__dssharness__graph, only where its "
-                + "step is given one, and a step whose agent runs commands, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
-                + "a class of the item names on one of the run's legs "
+                + "step is given one, and a step or a side-task whose agent runs, of a repository that declares legs, takes mcp__dssharness__measure, which measures one cell of the universe "
+                + "a class of the item names on one of the run's legs, mcp__dssharness__build_leg, which builds legs, and where the repository declares runners "
+                + "mcp__dssharness__run_runner, which runs one of them "
                 + "- and never Agent, Task, Skill, AskUserQuestion, EnterPlanMode, ExitPlanMode.",
             prose,
             StringComparison.Ordinal);
@@ -67,8 +68,8 @@ public sealed partial class HelpTests
         Assert.Contains(
             "None of Claude Code's own tools is given: --tools names none (--tools \"\"), so its shell and its file tools (Read, Grep, Glob, "
                 + "Write, Edit, NotebookEdit, Bash) reach no launch, and a side-task alone keeps Claude Code's own WebFetch and WebSearch beside the "
-                + "engine's; each call is asked of the engine and run by the tool runtime below as on the API clients - a command by run_command, "
-                + "under the isolation of the agent's commands, its output kept whole and paged - and every launch is given "
+                + "engine's; each call is asked of the engine and run by the tool runtime below as on the API clients - an answer longer than a "
+                + "page kept whole and paged - and every launch is given "
                 + "MAX_MCP_OUTPUT_TOKENS=98304, three times the 32768 characters of a page of a tool's answer: a page reaches Claude Code as JSON, "
                 + "escaped, inside its answer's envelope, and a token is never less than one character, so Claude Code never cuts an answer the "
                 + "engine paged.",
@@ -80,10 +81,9 @@ public sealed partial class HelpTests
                 + "step's claude-mcp.json), served in the engine's own process over the launch's control channel - its initialize, its tool list "
                 + "and its calls, our own code with no MCP library; each call of it is asked of the engine first, by its ask rule, and run by the "
                 + "tool runtime below as on the API clients, each address decided and recorded, the graph's calls answered by the same owner that "
-                + "answers them on the API clients - its edit operation among them - and each recorded as a line of the step's graph - a step whose "
-                + "agent runs commands, of a repository that "
-                + "declares legs, takes the measure tool from the same server, by the one rule the tool runtime offers it by, its calls answered and "
-                + "recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's "
+                + "answers them on the API clients - its edit operation among them - and each recorded as a line of the step's graph - a step or a "
+                + "side-task whose agent runs, of a repository that declares legs, takes the leg tools - measure, build_leg and run_runner - from the "
+                + "same server, by the one rule the tool runtime offers them by, their calls answered and recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's "
                 + "repository map first, then its context pack, a step at graph: map both and one with the tool neither, unless its graphPromptTokens pushes its pack - "
                 + "then its task - every launch a conversation of its own, it is given them as every "
                 + "launch is, and the order puts them at the head of the message so every turn after the first reads them from Claude Code's own "
@@ -204,9 +204,9 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "the tools of the agent's capabilities and no other, each served by the engine's tool server (`read`: `mcp__dssharness__view_file`, "
-                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`; `write`: `mcp__dssharness__create_file`, "
+                + "`mcp__dssharness__find_files`, `mcp__dssharness__search_files`, `mcp__dssharness__read_result`, `mcp__dssharness__git_history`, `mcp__dssharness__harness_read`; `write`: `mcp__dssharness__create_file`, "
                 + "`mcp__dssharness__replace_in_file`, `mcp__dssharness__insert_in_file`, `mcp__dssharness__create_directory`, `mcp__dssharness__delete_file`, "
-                + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `run`: `mcp__dssharness__run_command`; `web`: `mcp__dssharness__web_fetch`, "
+                + "`mcp__dssharness__delete_directory`, `mcp__dssharness__move_path`; `web`: `mcp__dssharness__web_fetch`, "
                 + "`mcp__dssharness__web_search`), never one that starts agents, loads skills, asks a person or plans.",
             readme,
             StringComparison.Ordinal);
@@ -221,35 +221,37 @@ public sealed partial class HelpTests
         Assert.Contains(
             "None of Claude Code's own tools is given: `--tools` names none (`--tools \"\"`), so its shell and its file tools reach no launch, and a "
                 + "side-task alone keeps Claude Code's own `WebFetch` and `WebSearch` beside the engine's; each call is asked of the engine and run by the tool "
-                + "runtime below as on the API clients - a command by `run_command`, under the isolation of the agent's commands, its output kept whole and "
+                + "runtime below as on the API clients - an answer longer than a page kept whole and "
                 + "paged - and every launch is given `MAX_MCP_OUTPUT_TOKENS=98304`, three times the 32768 characters of a page of a tool's answer, so Claude "
                 + "Code never cuts an answer the engine paged.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Linux and macOS a `claude-code` launch's own process runs apart from its agent's commands, reading its login and the key it is handed "
-                + "there, and runs none of them: it is given no shell and no file tool of its own - `--tools` names none (`--tools \"\"`), a side-task's own "
-                + "`WebFetch` and `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, each command started by "
-                + "`run_command` inside a layer of its own, as on the API clients, so no command reaches Claude Code's directories, its login or its environment.",
+            "On every system a `claude-code` launch's own process runs apart from the agents' work, reading its login and the key it is handed "
+                + "there: it is given no shell and no file tool of its own - `--tools` names none (`--tools \"\"`), a side-task's own "
+                + "`WebFetch` and `WebSearch` alone - and the engine's tool server serves the tool runtime's in their place, as on the API clients - no "
+                + "tool of which runs a command - so nothing the agent asks reaches Claude Code's directories, its login or its environment.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Linux Claude Code's own process runs inside an outer layer of bubblewrap, which holds its process alone: the machine "
-                + "read-only, every credential slot hidden, git's code-running files and the tool's state sealed as for its commands, and written "
-                + "but its writable roots, its own temporary directory beside its commands' - in the run's temp where the launch "
-                + "belongs to a run, in the launch's own records for a side-task's - named to it by `CLAUDE_CODE_TMPDIR`, so its "
-                + "temp is put away with the run and shared with no command's layer - the declared caches, Claude Code's own directories and `~/.claude.json`.",
+            "Claude Code's own process runs inside one profile on every mechanism - a layer of bubblewrap's on Linux, macOS's sandbox, MXC's "
+                + "container on Windows - which holds its process alone: the machine read-only, every credential slot hidden, git's code-running "
+                + "files and the tool's state sealed as for the agents' work, and written but its writable roots, its own temporary directory - in "
+                + "the run's temp under `.orchestrators/<run>/temp/`, one directory a launch, held for the run's life and taken away with the run's "
+                + "directory, where the launch belongs to a run, in the launch's own records for a side-task's - named to it by `TMPDIR` and "
+                + "`CLAUDE_CODE_TMPDIR`, so its temp is put away with the run - the declared caches, Claude Code's own directories and "
+                + "`~/.claude.json`; nothing of the agents' work runs inside, so nothing there plants what Claude Code runs later.",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On macOS, whose sandbox starts none inside another, Claude Code's own process runs outside every layer, and runs nothing of the "
-                + "agent's there. In or out of a layer, Claude Code opens no file of the agent's in its own process:",
+            "A launch's records name a mechanism only where Claude Code's process ran inside it. Isolated or not, Claude Code opens no file of "
+                + "the agent's in its own process:",
             readme,
             StringComparison.Ordinal);
         Assert.Contains(
-            "On Windows the launch runs whole inside MXC's container with its directories read alone: a login whose token has run out is not renewed "
-                + "inside until a `claude` run outside renews it - written, they would let a command plant what Claude Code runs outside later. Where there "
-                + "is no isolation at all - `preferred`, on a machine with none - the runtime's tools run outside, the words policy alone between them.",
+            "Claude Code's own sandbox is turned off in its settings, for none nests in this tool's. "
+                + "Where there is no isolation at all - on a machine with none, under either mode - the tool runtime serves the launch all the same, its "
+                + "decisions alone between the agent and the machine.",
             readme,
             StringComparison.Ordinal);
 

@@ -14,7 +14,7 @@ namespace DssHarness.Tests;
 /// <c>up &lt;name&gt;</c> and <c>down &lt;name&gt;</c>: the line for this machine's platform, run at the root of the tree as
 /// a program and its arguments, and every refusal met before anything runs.
 /// </summary>
-public sealed class SetUpServiceTests
+public sealed partial class SetUpServiceTests
 {
     private static CancellationToken Token => TestContext.Current.CancellationToken;
 
@@ -47,7 +47,8 @@ public sealed class SetUpServiceTests
                         new ActionToolPolicy(harness.Platform),
                         HostDoubles.Floors(harness.Platform, runner),
                         new SetUpHolds(harness.FileSystem, harness.Output, harness.Identity, harness.Platform, () => Path.Combine(temp.Path, ".holds", "setups.json")),
-                        harness.Output)
+                        harness.Output,
+                        AdmissionKit.ForCommands(harness, temp.Combine(".state", "admission.json")))
                     .RunAsync(temp.Path, SetUpDirection.Up, "db", NoInputs, token);
             });
 
@@ -116,7 +117,8 @@ public sealed class SetUpServiceTests
             new ActionToolPolicy(platform),
             new ProgramFloors(new LocalProgramResolver(platform, permissions, () => string.Join(Path.PathSeparator, first, second)), processes, platform),
             Holds(harness, temp),
-            harness.Output);
+            harness.Output,
+            AdmissionKit.ForCommands(harness, temp.Combine(".state", "admission.json")));
 
         await service.RunAsync(temp.Path, SetUpDirection.Up, "db", NoInputs, Token);
 
@@ -431,5 +433,6 @@ public sealed class SetUpServiceTests
             new ActionToolPolicy(harness.Platform),
             HostDoubles.Floors(harness.Platform, harness.ProcessRunner),
             holds ?? new SetUpHolds(harness.FileSystem, harness.Output, harness.Identity, harness.Platform, () => Path.Combine(temp.Path, ".holds", "setups.json")),
-            harness.Output);
+            harness.Output,
+            AdmissionKit.ForCommands(harness, temp.Combine(".state", "admission.json")));
 }

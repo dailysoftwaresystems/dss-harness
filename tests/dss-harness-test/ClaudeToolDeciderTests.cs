@@ -9,10 +9,11 @@ using DssHarness.Core.Platform;
 namespace DssHarness.Tests;
 
 /// <summary>
-/// What the engine answers a call Claude Code asks it about: each tool's call read as the action it is and decided by the
-/// agent's policy - the very answer the policy gives, never one of the decider's own - a tool the launch was not given or
-/// whose calls the engine cannot read refused by name, and a call that does not name what its action needs refused; the
-/// one table that reads what a call of Claude Code's own tools is of; and which tools a launch is given.
+/// What the engine answers a call Claude Code asks it about: a call of Claude Code's own web tools read as the web action
+/// it is and decided by the agent's policy - the very answer the policy gives, never one of the decider's own - one of its
+/// own file and shell tools refused even where given, a tool the launch was not given or whose calls the engine cannot
+/// read refused by name, and a call that does not name what its action needs refused; the one table that reads what a
+/// call of Claude Code's own tools is of; and which tools a launch is given.
 /// </summary>
 public sealed class ClaudeToolDeciderTests : IDisposable
 {
@@ -26,8 +27,6 @@ public sealed class ClaudeToolDeciderTests : IDisposable
 
     private readonly string _worktree;
 
-    private readonly string _outside;
-
     private readonly string _slot;
 
     private readonly AgentPolicy _policy;
@@ -35,7 +34,6 @@ public sealed class ClaudeToolDeciderTests : IDisposable
     public ClaudeToolDeciderTests()
     {
         _worktree = Directory.CreateDirectory(_temp.Combine("tree")).FullName;
-        _outside = Directory.CreateDirectory(_temp.Combine("outside")).FullName;
         _slot = Directory.CreateDirectory(_temp.Combine("slot")).FullName;
         _policy = new AgentPolicy(
             new PassThroughFileSystem(new PhysicalFileSystem(FilePermissionsFactory.Create())),
@@ -46,58 +44,38 @@ public sealed class ClaudeToolDeciderTests : IDisposable
     public void Dispose() => _temp.Dispose();
 
     /// <summary>
-    /// Each tool's call is the action its input names, and its answer is the policy's own for that action: a read's
-    /// file, a search's path (the working directory where it names none), a write's and an edit's file, a notebook's,
-    /// and a command whole.
+    /// A call of Claude Code's own web tools is the web action its input names, and its answer is the policy's own for
+    /// that action; one of its own file and shell tools is refused whatever its input names, even where the launch was
+    /// given it - no launch runs one, the engine's tool server serving its own in their place.
     /// </summary>
     [Fact]
-    public void EachToolsCall_IsTheActionItsInputNames_AndItsAnswerIsThePolicys()
+    public void AWebToolsCall_IsThePolicysAnswer_AFileOrShellToolsIsRefusedEvenGiven()
     {
-        var inside = Path.Combine(_worktree, "a.txt");
-        var away = Path.Combine(_outside, "b.txt");
+        var web = ClaudeCodeTools.OwnWeb.Select(tool => tool.Name).ToList();
 
-        foreach (var (tool, member, path, decide) in new (string, string, string, Func<string, AgentPolicyAnswer>)[]
+        Assert.Equal(_policy.Web("https://example.com"), ClaudeToolDecider.Decide(_policy, web, "WebFetch", new JsonObject { ["url"] = "https://example.com" }, _worktree));
+        Assert.Equal(_policy.Web("polymorphism"), ClaudeToolDecider.Decide(_policy, web, "WebSearch", new JsonObject { ["query"] = "polymorphism" }, _worktree));
+
+        foreach (var (tool, member, subject) in new[]
         {
-            ("Read", "file_path", inside, _policy.Read),
-            ("Read", "file_path", away, _policy.Read),
-            ("Read", "file_path", Path.Combine(_slot, "API_KEY"), _policy.Read),
-            ("Grep", "path", _slot, _policy.Search),
-            ("Glob", "path", inside, _policy.Search),
-            ("Write", "file_path", away, _policy.Write),
-            ("Edit", "file_path", inside, _policy.Write),
-            ("NotebookEdit", "notebook_path", away, _policy.Write),
-            ("Bash", "command", "sudo make install", _policy.Run),
-            ("Bash", "command", "make test", _policy.Run),
+            ("Read", "file_path", Path.Combine(_worktree, "a.txt")),
+            ("Grep", "path", _worktree),
+            ("Glob", "path", _worktree),
+            ("Write", "file_path", Path.Combine(_worktree, "a.txt")),
+            ("Edit", "file_path", Path.Combine(_worktree, "a.txt")),
+            ("NotebookEdit", "notebook_path", Path.Combine(_worktree, "n.ipynb")),
+            ("Bash", "command", "make test"),
         })
         {
-            Assert.Equal(decide(path), Decide(tool, new JsonObject { [member] = path }));
+            var denied = Assert.IsType<AgentPolicyAnswer.Denied>(Decide(tool, new JsonObject { [member] = subject }));
+
+            Assert.Equal(ClaudeToolDecider.ToolsRule, denied.Rule);
+            Assert.Equal(AgentPolicySource.Builtin, denied.Source);
+            Assert.Equal($"'{tool}' is one of {ClaudeToolDecider.NoLaunchRuns}, so none of its calls runs", denied.Reason);
+            Assert.Equal(denied, Decide(tool, null));
         }
 
-        Assert.IsType<AgentPolicyAnswer.Denied>(Decide("Write", new JsonObject { ["file_path"] = away, ["content"] = "x" }));
-        Assert.Equal(AgentPolicyAnswer.Allow, Decide("Read", new JsonObject { ["file_path"] = inside }));
-    }
-
-    /// <summary>A search that names no path searches the working directory, and is decided as a search of it.</summary>
-    [Fact]
-    public void ASearchThatNamesNoPath_IsASearchOfTheWorkingDirectory()
-    {
-        Assert.Equal(AgentPolicyAnswer.Allow, Decide("Grep", new JsonObject { ["pattern"] = "x" }));
-        Assert.Equal(_policy.Search(_slot), ClaudeToolDecider.Decide(_policy, All, "Glob", new JsonObject { ["pattern"] = "*" }, _slot));
-        Assert.IsType<AgentPolicyAnswer.Denied>(ClaudeToolDecider.Decide(_policy, All, "Glob", new JsonObject { ["pattern"] = "*" }, _slot));
-    }
-
-    /// <summary>
-    /// A search over a directory a credential slot lies beneath reads the slot, so it is refused, where a read of the
-    /// directory itself names nothing in it.
-    /// </summary>
-    [Fact]
-    public void ASearchOverADirectoryHoldingASlot_IsRefused_AReadOfItIsNot()
-    {
-        var denied = Assert.IsType<AgentPolicyAnswer.Denied>(Decide("Grep", new JsonObject { ["path"] = _temp.Path, ["pattern"] = "KEY" }));
-
-        Assert.Equal("the credential slots", denied.Rule);
-        Assert.IsType<AgentPolicyAnswer.Denied>(Decide("Glob", new JsonObject { ["path"] = _temp.Path, ["pattern"] = "**" }));
-        Assert.Equal(AgentPolicyAnswer.Allow, _policy.Read(_temp.Path));
+        Assert.Equal(All, ClaudeCodeTools.Table.Where(row => row.Capability is not AgentCapability.Web).SelectMany(row => row.Tools).Select(tool => tool.Name));
     }
 
     /// <summary>A tool the launch was not given is refused by name, naming what it was given, whatever its input.</summary>
@@ -141,25 +119,27 @@ public sealed class ClaudeToolDeciderTests : IDisposable
     [Fact]
     public void ACallThatDoesNotNameWhatItsActionNeeds_IsRefused()
     {
+        IReadOnlyList<string> web = [.. ClaudeCodeTools.OwnWeb.Select(tool => tool.Name)];
+
         foreach (var input in new JsonNode?[]
         {
             null,
             new JsonObject(),
-            new JsonObject { ["command"] = "" },
-            new JsonObject { ["command"] = 3 },
-            new JsonObject { ["command"] = new JsonArray("make") },
-            new JsonArray("make"),
+            new JsonObject { ["url"] = "" },
+            new JsonObject { ["url"] = 3 },
+            new JsonObject { ["url"] = new JsonArray("https://example.com") },
+            new JsonArray("https://example.com"),
         })
         {
-            var denied = Assert.IsType<AgentPolicyAnswer.Denied>(Decide("Bash", input));
+            var denied = Assert.IsType<AgentPolicyAnswer.Denied>(ClaudeToolDecider.Decide(_policy, web, "WebFetch", input, _worktree));
 
-            Assert.Equal("a call of 'Bash' that names no command cannot be decided, so it does not run", denied.Reason);
+            Assert.Equal("a call of 'WebFetch' that names no url cannot be decided, so it does not run", denied.Reason);
             Assert.Equal(AgentPolicySource.Builtin, denied.Source);
         }
 
         Assert.Equal(
-            "a call of 'NotebookEdit' that names no notebook_path cannot be decided, so it does not run",
-            Assert.IsType<AgentPolicyAnswer.Denied>(Decide("NotebookEdit", new JsonObject { ["file_path"] = "a" })).Reason);
+            "a call of 'WebSearch' that names no query cannot be decided, so it does not run",
+            Assert.IsType<AgentPolicyAnswer.Denied>(ClaudeToolDecider.Decide(_policy, web, "WebSearch", new JsonObject { ["url"] = "a" }, _worktree)).Reason);
     }
 
     /// <summary>
@@ -191,7 +171,7 @@ public sealed class ClaudeToolDeciderTests : IDisposable
     /// The one table: each capability names its own tools, each once; no tool that starts agents, loads skills, asks a
     /// person or plans is in it, nor the tool an answer arrives by; and the web names none of Claude Code's. No launch is
     /// given a tool of the table: <c>--tools</c> names a side-task's own web tools alone, or none; and the reporter is given
-    /// the engine's tool server's tools that read.
+    /// the engine's tool server's tools that read inside its one root.
     /// </summary>
     [Fact]
     public void TheTable_GivesEachCapabilityItsOwnTools_AndNoLaunchIsGivenOne()
@@ -215,17 +195,23 @@ public sealed class ClaudeToolDeciderTests : IDisposable
 
     /// <summary>
     /// The engine's tool server's tools, as Claude Code names them: every tool of the tool runtime - its file tools, its
-    /// command tool and the web's - and the run's graph and measure tools, each the runtime's name behind the server's
-    /// prefix; a step's are every one the runtime offers it - its search where it has a source, its command tool where it
-    /// runs commands, the file tools of its read and write.
+    /// reads and the web's - and the run's graph and leg tools, each the runtime's name behind the server's prefix; a
+    /// step's are every one the runtime offers it - its search where it has a source, the file tools of its read and write,
+    /// and no tool by run alone, which gives the leg tools where the repository declares legs. A retired tool's served
+    /// name is still read as the runtime's name of it, for an earlier release's streams hold it.
     /// </summary>
     [Fact]
     public void TheServersTools_AreEveryToolOfTheRuntime_ByTheServersNames()
     {
         Assert.Equal(
-            [.. AgentTools.All(AgentCommandSettings.Default).Select(tool => tool.Name), AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName],
+            [
+                AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile,
+                AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath,
+                AgentTools.WebFetch, AgentTools.WebSearch, AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName,
+                AgentLegCalls.BuildToolName, AgentLegCalls.RunRunnerToolName,
+            ],
             ClaudeCodeTools.ServerTools);
-        Assert.Contains(AgentTools.RunCommand, ClaudeCodeTools.ServerTools);
+        Assert.DoesNotContain("run_command", ClaudeCodeTools.ServerTools);
         Assert.Contains(AgentTools.ViewFile, ClaudeCodeTools.ServerTools);
         Assert.Contains(AgentTools.WebFetch, ClaudeCodeTools.ServerTools);
         Assert.Equal("mcp__dssharness__web_search", ClaudeCodeTools.ServedName(AgentTools.WebSearch));
@@ -235,32 +221,32 @@ public sealed class ClaudeToolDeciderTests : IDisposable
         Assert.Equal(AgentGraphSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__graph"));
         Assert.Equal(AgentMeasureSupport.ToolName, ClaudeCodeTools.ServedAs("mcp__dssharness__measure"));
         Assert.Equal(AgentTools.ViewFile, ClaudeCodeTools.ServedAs("mcp__dssharness__view_file"));
-        Assert.Equal(AgentTools.RunCommand, ClaudeCodeTools.ServedAs("mcp__dssharness__run_command"));
+        Assert.Equal("run_command", ClaudeCodeTools.ServedAs("mcp__dssharness__run_command"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__dssharness__no_such_tool"));
         Assert.Null(ClaudeCodeTools.ServedAs("mcp__other__web_fetch"));
         Assert.Null(ClaudeCodeTools.ServedAs("web_fetch"));
         Assert.Null(ClaudeCodeTools.ServedAs("WebFetch"));
 
-        Assert.Equal(["mcp__dssharness__view_file", "mcp__dssharness__find_files", "mcp__dssharness__search_files", "mcp__dssharness__read_result"], ClaudeCodeTools.ServedOf(AgentCapability.Read));
-        Assert.Equal(["mcp__dssharness__run_command"], ClaudeCodeTools.ServedOf(AgentCapability.Run));
+        Assert.Equal(["mcp__dssharness__view_file", "mcp__dssharness__find_files", "mcp__dssharness__search_files", "mcp__dssharness__read_result", "mcp__dssharness__git_history", "mcp__dssharness__harness_read"], ClaudeCodeTools.ServedOf(AgentCapability.Read));
+        Assert.Empty(ClaudeCodeTools.ServedOf(AgentCapability.Run));
         Assert.Equal(
-            [AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.CreateFile, AgentTools.ReplaceInFile, AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath],
+            [AgentTools.ViewFile, AgentTools.FindFiles, AgentTools.SearchFiles, AgentTools.ReadResult, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.CreateFile, AgentTools.ReplaceInFile, AgentTools.InsertInFile, AgentTools.CreateDirectory, AgentTools.DeleteFile, AgentTools.DeleteDirectory, AgentTools.MovePath],
             ClaudeCodeTools.FileTools);
 
         var ground = PolicyGrounds.Of(_worktree, [_worktree], [_worktree], [], [], []);
         var search = new AgentWebSearch([WebSearchFixtures.Source("alpha", """{ "kind": "json-api", "url": "https://alpha.example.test/?q={query}", "items": "$.items", "title": "{@.title}", "link": "{@.link}" }""")], 60, new Dictionary<string, DssHarness.Core.Web.Search.WebSearchKey>());
         Assert.Equal(
-            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
-            ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentCommandSettings.Default)));
+            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch],
+            ClaudeCodeTools.Served(AgentTools.Offered(ground, new AgentToolOffer())));
         Assert.Equal(
-            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch, AgentTools.WebSearch],
-            ClaudeCodeTools.Served(AgentTools.Offered(ground, AgentCommandSettings.Default, search)));
+            [AgentTools.CreateDirectory, AgentTools.CreateFile, AgentTools.DeleteDirectory, AgentTools.DeleteFile, AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.InsertInFile, AgentTools.MovePath, AgentTools.ReadResult, AgentTools.ReplaceInFile, AgentTools.SearchFiles, AgentTools.ViewFile, AgentTools.WebFetch, AgentTools.WebSearch],
+            ClaudeCodeTools.Served(AgentTools.Offered(ground, new AgentToolOffer { WebSearch = search })));
         Assert.Equal(
-            [AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
-            ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read] }, AgentCommandSettings.Default, search)));
+            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
+            ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read] }, new AgentToolOffer { WebSearch = search })));
         Assert.Equal(
-            [AgentTools.FindFiles, AgentTools.ReadResult, AgentTools.RunCommand, AgentTools.SearchFiles, AgentTools.ViewFile],
-            ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read, AgentCapability.Run] }, AgentCommandSettings.Default)));
+            [AgentTools.FindFiles, AgentTools.GitHistory, AgentTools.HarnessRead, AgentTools.ReadResult, AgentTools.SearchFiles, AgentTools.ViewFile],
+            ClaudeCodeTools.Served(AgentTools.Offered(ground with { Capabilities = [AgentCapability.Read, AgentCapability.Run] }, new AgentToolOffer())));
     }
 
     /// <summary>

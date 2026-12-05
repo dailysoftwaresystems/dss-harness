@@ -63,6 +63,7 @@ public static partial class HelpTopics
         new("legs", ["hosts", "emulators"], "Hosts, emulators, and how a leg finds where it runs", RenderLegs),
         new("space", ["disk", "clean"], "Freeing a full disk, and the room a build needs", RenderSpace),
         new("admission", ["heavy"], "How heavy legs share a machine: its slots, its memory and its room", RenderAdmission),
+        new("shards", ["shard"], "A leg's tests in several processes at once: how they are split and what they come to", RenderShards),
         new("worktrees", ["worktree"], "Naming rules, the path budget, and when deleting refuses", RenderWorktrees),
         new("orchestrators", ["orchestrator", "agents", "agent"], "Orchestrators, their agents, and folding an agent's work", RenderOrchestrators),
         new("workflows", ["workflow"], "Workflow definitions: what config.json declares and the yml file defines", RenderWorkflows),
@@ -80,7 +81,7 @@ public static partial class HelpTopics
         new("runners", ["runner", "actions"], "Predefined runners, action files and excused failures", RenderRunners),
         new("setups", ["setup", "set-up", "set-ups", "up", "down"], "Set-ups a run brings up around its work, and down after", RenderSetUps),
         new("verdicts", ["verdict"], "What each leg verdict means, and what to do about it", RenderVerdicts),
-        new("mutations", ["mutation", "check-mutations", "arms", "self-test"], "Mutation testing: the registry, its workers, and the self-test", RenderMutations),
+        new("mutations", ["mutation", "check-mutations", "arms", "self-test", "prove-affected-tests"], "Mutation testing: the registry, its workers, the self-test, and the proof of affected tests", RenderMutations),
         new("ci", ["check-ci-legs"], "How check-ci-legs finds a workflow's legs and budgets", RenderCi),
     ];
 
@@ -161,18 +162,6 @@ public static partial class HelpTopics
 
         builder.AppendLine(line.ToString());
     }
-
-    /// <summary>
-    /// How the forms of git's commands that write its state (<see cref="Agents.Policy.AgentPolicy.GitStateForms"/>) are met
-    /// among a command's words, said once for the worktree rules and the hold a run puts on a side-task.
-    /// </summary>
-    private const string GitStateFormsMet =
-        "the option met wherever it stands among the command's words, by any cluster that holds its letter or any start "
-        + "of its name git takes, and a word the shell expands held as one that may be it where its expansion may give "
-        + "it - a word it begins, quoted or not, one after a start the option's own may have (-f$X), or one the shell "
-        + "splits into words of their own where it stands unquoted (--depth=$n), the refusal saying that quoting it "
-        + "lets it through - never a quoted one inside a word that begins otherwise (--depth=\"$n\", "
-        + "\"refs/heads/$b:refs/remotes/o/$b\"), nor a pattern whose every match begins so (refs/heads/*)";
 
     /// <summary>One reference topic.</summary>
     /// <param name="Name">The name it is asked for by, and advertised under.</param>

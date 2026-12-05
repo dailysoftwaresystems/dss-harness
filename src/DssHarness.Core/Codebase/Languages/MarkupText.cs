@@ -155,7 +155,7 @@ internal sealed class MarkupText
         ArgumentNullException.ThrowIfNull(text);
 
         return text.Length > MostCharacters
-            ? new FileExtract([]) { Dynamic = [new ExtractDynamic(text.LineIndex.LineAt(MostCharacters), string.Create(CultureInfo.InvariantCulture, $"the file holds {text.Length:N0} characters, past the {MostCharacters:N0} the HTML tokenizer (AngleSharp) counts a position in, so it is not read"), HugeFile)] }
+            ? new FileExtract([]) { Dynamic = [new ExtractDynamic(text.LineIndex.LineAt(MostCharacters), string.Create(CultureInfo.InvariantCulture, $"the file holds {text.Length:N0} characters, past the {MostCharacters:N0} the HTML tokenizer (AngleSharp) counts a position in, so it is not read"), HugeFile) { Unread = true }] }
             : null;
     }
 

@@ -140,10 +140,10 @@ public sealed class FlowInstanceIdTests
         => Assert.Equal(precedes, FlowInstanceId.Precedes(earlier, later));
 
     /// <summary>
-    /// The work item an id is a step of is the id through its last item segment - every step of one item's use, its folds
-    /// and checkpoints among them, is of that item - and the whole id where no item is marked, for no forEach holds it: a
-    /// step outside every forEach is an item of itself, never of the empty name every other such step would share, which
-    /// would make every fold outside a forEach one item's own commit.
+    /// The item an id is a step of is the id through its last item segment - every step of one item's use, its folds and
+    /// checkpoints among them, is of that item - and the whole id where no item is marked, for no forEach holds it: a step
+    /// outside every forEach is a step of itself, never of the empty name every other such step would share, which would
+    /// make every fold outside a forEach one item's own commit.
     /// </summary>
     [Theory]
     [InlineData("rounds#2.items[2].fix#3.review.correctness", "rounds#2.items[2]")]
@@ -152,5 +152,42 @@ public sealed class FlowInstanceIdTests
     [InlineData("notes-fold", "notes-fold")]
     [InlineData("fix#2.revise.refold+2", "fix#2.revise.refold+2")]
     public void AnIdsItem_IsTheIdThroughItsLastItem_OrTheWholeIdWhereNoneIsMarked(string id, string item)
-        => Assert.Equal(item, FlowInstanceId.ItemOf(id));
+        => Assert.Equal(item, FlowItems.Of(null).KnownItemOf(id));
+
+    /// <summary>A step of no item is of none, where the one above answers its whole id: no step takes itself for a work item.</summary>
+    [Theory]
+    [InlineData("rounds#1.items[0]", "rounds#1.items[0]")]
+    [InlineData("rounds#1.items[0].fix#2.revise.refold+2", "rounds#1.items[0]")]
+    [InlineData("rounds#1.items[0].remedies[1].fold", "rounds#1.items[0].remedies[1]")]
+    [InlineData("rounds#1.audit", null)]
+    [InlineData("notes-fold", null)]
+    public void AnIdWithNoItemMarked_IsOfNoItem(string id, string? item)
+        => Assert.Equal(item, FlowInstanceId.ItemOrNone(id));
+
+    /// <summary>
+    /// A later visit is one of the same member in the same scope, counted higher - never an item or an iteration a loop
+    /// opened, on either side, though its loop's own visit is counted higher.
+    /// </summary>
+    [Theory]
+    [InlineData("rounds#1.items+3", "rounds#1.items", true)]
+    [InlineData("rounds#1.items+3", "rounds#1.items+2", true)]
+    [InlineData("rounds#1.items+3", "rounds#1.items+3", false)]
+    [InlineData("rounds#1.items+2", "rounds#1.items+3", false)]
+    [InlineData("rounds#1.items+3", "rounds#2.items", false)]
+    [InlineData("rounds#1.items+3", "rounds#1.other", false)]
+    [InlineData("rounds#1.items+3[0]", "rounds#1.items", false)]
+    [InlineData("rounds#1.items+3", "rounds#1.items[0]", false)]
+    public void ALaterVisit_IsOfTheSameMemberInTheSameScope_NeverWhatALoopOpened(string id, string earlier, bool later)
+        => Assert.Equal(later, FlowInstanceId.IsLaterVisit(id, earlier));
+
+    /// <summary>The loop's own visit that opened an item or an iteration is the id up to the item's or the iteration's mark; none opened any other.</summary>
+    [Theory]
+    [InlineData("rounds#2.items+2[0]", "rounds#2.items+2")]
+    [InlineData("rounds+2#1", "rounds+2")]
+    [InlineData("rounds#2", "rounds")]
+    [InlineData("rounds#2.items+2", null)]
+    [InlineData("rounds#2.items[1].fold", null)]
+    [InlineData("prep", null)]
+    public void TheLoopThatOpenedAnId_IsItsOwnVisit_UpToTheMark(string id, string? loop)
+        => Assert.Equal(loop, FlowInstanceId.LoopOf(id));
 }

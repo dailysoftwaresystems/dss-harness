@@ -21,8 +21,8 @@ public interface IFlowStepTypeRunner
 
 /// <summary>
 /// The runner of a step type whose steps judge a reason step's answer - a <c>validate-plan</c> step a plan's work items, a
-/// <c>class-closure</c> step a builder's closing record (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so
-/// can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
+/// <c>class-closure</c> step a builder's closing record, a <c>shard-form</c> step the form it would keep
+/// (<see cref="WorkflowStepTypes.StepType.JudgesAnswer"/>) - and so can say, at the answer itself, what such a step will find wrong with it: the agent is handed each problem in its own
 /// conversation, as a schema's is, and puts it right before anything after the answer is paid for
 /// (<see cref="FlowStepRun.AnswerChecks"/>). The step itself still runs at its own moment, records what it finds and gates
 /// as it always did.
@@ -51,14 +51,22 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 {
     /// <summary>The step types this build serves, in the order help says them: the tool registers a runner for each, and none other.</summary>
     public static IReadOnlyList<string> Served { get; } =
-        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
+        ["orient", "graphify-codebase", "validate-plan", "create-agent", "reason", "build", "test", "run", "check-mutations", WorkflowStepTypes.ShardForm, "anchor-balance", "anchor-citations", "class-closure", "route-findings", "ci-read", "ci-wait", "fold", "delete-agent", "refresh", "rebase", "commit", "push", "pull-request"];
 
     /// <summary>
-    /// The step types whose view of the run's codebase graph is synced where they start, before their runner is asked: a
-    /// reason step, served the graph as it works, and a class-closure check, which reads what the agent's worktree still
-    /// declares from its view after the work its builder did since that view was last synced.
+    /// Whether <paramref name="step"/>'s view of the run's codebase graph is synced where it starts, before its runner is
+    /// asked: a reason step's, served the graph as it works; a class-closure check's, which reads what the agent's worktree
+    /// still declares from its view after the work its builder did since that view was last synced; and a test step's whose
+    /// units are its work item's changes' (<c>filterFrom: changes</c> or <c>both</c>), which asks what they affect of the
+    /// view of the tree its tests run in.
     /// </summary>
-    public static IReadOnlyList<string> ReadsViewAtStart { get; } = ["reason", "class-closure"];
+    /// <param name="step">The step, its templates filled.</param>
+    public static bool ReadsViewAtStart(WorkflowStep step)
+    {
+        ArgumentNullException.ThrowIfNull(step);
+
+        return step.Type is "reason" or "class-closure" || step is { Type: "test", FiltersByChanges: true };
+    }
 
     private readonly IReadOnlyDictionary<string, IFlowStepTypeRunner> _byType;
     private readonly FlowGraphSyncs _graph;
@@ -95,7 +103,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
 
         // A person may have changed the main tree by hand, and an agent its own since its last step: a step that reads the
         // graph's view is served it as it stands where it starts.
-        if (run.Step.Type is { } reading && ReadsViewAtStart.Contains(reading, StringComparer.Ordinal))
+        if (ReadsViewAtStart(run.Step))
         {
             await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
         }
@@ -144,7 +152,7 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
             {
                 var run = check.Run with { Read = check.ReadOf(output) };
 
-                if (ReadsViewAtStart.Contains(run.Step.Type, StringComparer.Ordinal))
+                if (ReadsViewAtStart(run.Step))
                 {
                     await _graph.AtStartAsync(run, cancellationToken).ConfigureAwait(false);
                 }

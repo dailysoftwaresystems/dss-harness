@@ -260,7 +260,7 @@ public sealed class WorkflowCache
     /// <summary>
     /// The newest resolution the cache recorded of <paramref name="ref"/> for the directory <paramref name="path"/> of
     /// the repository, where it recorded one; null where it recorded none. What an offline <c>last-resolved</c> stands
-    /// at, and what an agent's command, which never reaches the forge, resolves a ref by.
+    /// at, and what a command run under an agent, which never reaches the forge, resolves a ref by.
     /// </summary>
     /// <param name="host">The repository's host.</param>
     /// <param name="owner">The repository's owner.</param>

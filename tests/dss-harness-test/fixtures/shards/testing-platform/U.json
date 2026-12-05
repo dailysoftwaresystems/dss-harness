@@ -1,0 +1,42 @@
+
+{
+  "schemaVersion": 1,
+  "tests": [
+    {
+      "uid": "03f54c9c2bb60d33f44e9ca7eb771e0c3b7bfe776cb9dfd8d33501bf7f970a92",
+      "displayName": "Gamma.Only.InU",
+      "type": {
+        "assemblyFullName": "U, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Gamma",
+        "typeName": "Only",
+        "methodName": "InU",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\U\\U.cs",
+        "lineStart": 3,
+        "lineEnd": 3
+      }
+    },
+    {
+      "uid": "0a0d2359061ae5eee1fa6a1b8d94397d2fba9cbff4fc882883ed89409b366eec",
+      "displayName": "Alpha.Plain.Four",
+      "type": {
+        "assemblyFullName": "U, Version=1.0.0.0, Culture=neutral, PublicKeyToken=null",
+        "namespace": "Alpha",
+        "typeName": "Plain",
+        "methodName": "Four",
+        "methodArity": 0,
+        "returnTypeFullName": "System.Void",
+        "parameterTypeFullNames": []
+      },
+      "location": {
+        "file": "C:\\work\\U\\U.cs",
+        "lineStart": 2,
+        "lineEnd": 2
+      }
+    }
+  ]
+}

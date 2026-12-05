@@ -7,6 +7,8 @@ using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing.Affected;
+using ChangeAsked = DssHarness.Core.Testing.Affected.AffectedChange;
 
 namespace DssHarness.Tests;
 
@@ -510,6 +512,82 @@ public sealed class FlowRunReportTests
         Assert.Equal(IdsOf(report["signals"]!).Length, IdsOf(report["signals"]!).Distinct(StringComparer.Ordinal).Count());
     }
 
+    /// <summary>
+    /// The run's record of affected tests is a section of its own, alike in every form: each entry as it reads, each of
+    /// its legs' choice counted by what chose each unit, each unit a check named of which a leg's runner lists a unit no
+    /// change and no doubt chose - what the graph missed, said only where every leg chose, and never of a name its runner
+    /// lists nothing for, which ran nowhere - the units named and run nowhere, and the run's totals of each. A run that
+    /// keeps no record says nothing of it, and one whose record does not read says so in its notes, never refusing the
+    /// whole report.
+    /// </summary>
+    [Fact]
+    public void TheAffectedTests_AreToldEntryByEntry_WithWhatTheGraphMissed_AndTheRunsTotals()
+    {
+        var chose = new AffectedLeg(
+            "wsl",
+            3,
+            [
+                new AffectedUnit("A.1", AffectedSources.Changes, ["t:A"], [new ChangeAsked("src/a.cs")], []),
+                new AffectedUnit("B.1", AffectedSources.Doubt, [], [], []),
+                new AffectedUnit("Check.1", AffectedSources.Named, [], [], []),
+            ],
+            [new AffectedDoubt(AffectedDoubtKinds.Match, string.Empty, "the runner listed a unit that no test the codebase graph knows is held by") { Units = ["B.1"] }],
+            false,
+            [])
+        {
+            NamedUnits = [new AffectedNamedUnits("Check.1", ["Check.1"]), new AffectedNamedUnits("Gone", [])],
+        };
+        var whole = new AffectedLeg("native", 0, [], [], true, []) { WholeBecause = "noGraph: the run graphs no codebase" };
+        var untested = new AffectedUntested(new ChangeAsked("docs/a.md"), [new AffectedStep("md:docs/a.md", "a.md", "was changed")]);
+        var a = new FlowAffectedTests("items[0]", [], "items[0].verify", Began)
+        {
+            Item = "items[0]",
+            Name = "a",
+            Named = [new AffectedNamed("Check.1", AffectedNamers.Check), new AffectedNamed("Gone", AffectedNamers.Check), new AffectedNamed("Plan.1", AffectedNamers.Plan)],
+            Legs = [chose],
+            Untested = [untested],
+            Nowhere = ["Gone"],
+        };
+        var b = new FlowAffectedTests("items[1]", [], "items[1].verify", Began) { Item = "items[1]", Name = "b", Named = [new AffectedNamed("Other.1", AffectedNamers.Check)], Legs = [chose with { Units = [] }, whole] };
+        var step = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+        var source = Source() with { Affected = new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "r1", Began, [a, b, step]) };
+
+        var report = FlowRunReport.Of(source);
+        var affected = report["affectedTests"]!;
+
+        Assert.Equal(["items[0]", "items[1]", "verify"], affected["entries"]!.AsArray().Select(entry => entry!["id"]!.GetValue<string>()));
+        Assert.Equal([a.Told(), b.Told(), step.Told()], affected["entries"]!.AsArray().Select(entry => entry!["said"]!.GetValue<string>()));
+        Assert.Equal(
+            """[{"id":"wsl","listed":3,"changes":1,"doubt":1,"named":1,"whole":null}]""",
+            affected["entries"]![0]!["legs"]!.ToJsonString());
+        Assert.Equal(["Check.1"], affected["entries"]![0]!["missed"]!.AsArray().Select(unit => unit!.GetValue<string>()));
+        Assert.Empty(affected["entries"]![1]!["missed"]!.AsArray());
+        Assert.Equal(
+            """{"entries":3,"changes":1,"doubt":1,"named":1,"wholeLegs":1,"untested":1,"nowhere":1,"missed":1}""",
+            affected["totals"]!.ToJsonString());
+
+        string[] lines =
+        [
+            a.Told(),
+            "the graph missed 'Check.1' of 'items[0]': a check named it, and a unit a leg's runner lists for it was chosen for no change and no doubt",
+            b.Told(),
+            step.Told(),
+            "in all, 3 entr(ies): unit(s) chosen for the changes 1, for a doubt 1, named 1; leg(s) run whole 1; change(s) that reach no test 1; unit(s) named and run nowhere 1; unit(s) the graph missed 1",
+        ];
+
+        Assert.Contains($"affected tests:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
+        Assert.Contains($"## Affected tests\n\n{string.Join("\n", lines.Select(line => $"- {line}"))}\n", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+
+        Assert.Null(FlowRunReport.Of(Source())["affectedTests"]);
+        Assert.DoesNotContain("affected tests", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
+
+        var unread = FlowRunReport.Of(source with { Affected = null, AffectedWhy = "its schema is 3, and this build reads 1 and 2" });
+
+        Assert.Contains(
+            $"'{source.Layout.AffectedTestsFile}' does not read: its schema is 3, and this build reads 1 and 2 - so the report says nothing of the tests the run's work items affected",
+            unread["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+    }
+
     /// <summary>A run still going is said so at the time of its last record, marked partial.</summary>
     [Fact]
     public void ARunStillGoing_IsSaidSoAtItsLastRecord_MarkedPartial()
@@ -596,6 +674,135 @@ public sealed class FlowRunReportTests
 
         Assert.Equal(HarnessExit.Refused, analysed.ExitCode);
         Assert.Contains($"'{layout.DefinitionFile}' does not read: it holds null, so run 'o1' holds no definition to analyse", analysed.StandardOutput + analysed.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The verb reads the run's record of affected tests from disk into its report; a record that is there and does not read
+    /// is a note in the report, which answers 0 all the same, never a refusal of the whole read.
+    /// </summary>
+    [Fact]
+    public async Task TheRunsRecordOfAffectedTests_IsReadIntoItsReport_AndOneThatDoesNotReadIsANote()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var entry = new FlowAffectedTests("verify", ["Plan.1"], "verify", Began);
+
+        kit.Harness.OrchestrationStore.WriteFlow(layout, Source().Flow with { Run = "o1" });
+        kit.Harness.OrchestrationStore.WriteAffectedTests(layout, new FlowAffectedTestsFile(FlowAffectedTestsFile.CurrentSchema, "o1", Began, [entry]));
+
+        var read = await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken);
+
+        Assert.Equal(
+            [entry.Told()],
+            JsonNode.Parse(read.StandardOutput)!["report"]!["affectedTests"]!["entries"]!.AsArray().Select(each => each!["said"]!.GetValue<string>()));
+
+        File.WriteAllText(layout.AffectedTestsFile, "null");
+
+        var unread = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(0, unread["exitCode"]!.GetValue<int>());
+        Assert.Null(unread["report"]!["affectedTests"]);
+        Assert.Contains(
+            $"'{layout.AffectedTestsFile}' does not read: it holds null - so the report says nothing of the tests the run's work items affected",
+            unread["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// Who broke it: each red test a test step proved, with what the run's red results say of it, its owner or not known,
+    /// and how it came out in each run of its proof; each proof with how many red tests each verdict holds, its runs, the
+    /// views of a copy it made and whether it ended; and the run's totals - the same in text, Markdown and JSON. A run that
+    /// proved nothing says nothing of it, and a proof that does not read is a note.
+    /// </summary>
+    [Fact]
+    public void WhoBrokeEachRedTest_IsToldTestByTest_WithEachProofsCounts_AndTheRunsTotals()
+    {
+        var own = new FlowProofTest("Shop.RateTests.Holds", "Shop.RateTests", FlowProofVerdicts.Own, "items[0]", "it passed without its changes, twice", new FlowProofRuns("red", "red", "passed", "passed"));
+        var item = new FlowProof(FlowProof.CurrentSchema, "items[0].verify", 2, "items[0]", [new FlowProofLeg("linux", [own], null)])
+        {
+            ItemSaid = "work item 'a' (items[0])",
+            Ended = true,
+            Runs = [new FlowProofRun(1, "/w/a1", "again", ["linux"], false, true, "/r/1"), new FlowProofRun(2, "/c", "without", ["linux"], false, false, "/r/2"), new FlowProofRun(3, "/c", "once more", ["linux"], false, true, "/r/3")],
+            Views = [new FlowProofView("items[0]", "/c", ["src/rate.txt"], [], null)],
+        };
+        var red = new FlowProofTest("linux", null, FlowProofVerdicts.Red, null, "its build failed, and a build reads the same inputs in the same tree; no work item whose folded changes this tree holds selected it, so who broke it is not known", new FlowProofRuns("red", "notRun", null, null));
+        var gate = new FlowProof(FlowProof.CurrentSchema, "gate", 1, null, [new FlowProofLeg("linux", [red], "why")]) { Ended = true };
+        var cut = new FlowProofTest("T.Holds", null, FlowProofVerdicts.Untold, null, "its proof has not ended", new FlowProofRuns("red", null, null, null));
+        var stopped = new FlowProof(FlowProof.CurrentSchema, "items[1].verify", 1, "items[1]", [new FlowProofLeg("linux", [cut], null)]) { ItemSaid = "work item 'b' (items[1])" };
+
+        var report = FlowRunReport.Of(Source() with { Proofs = [item, gate, stopped] });
+        var proved = report["whoBrokeIt"]!;
+
+        Assert.Equal(
+            ["items[0].verify@2/linux/Shop.RateTests.Holds", "gate@1/linux/linux", "items[1].verify@1/linux/T.Holds"],
+            proved["tests"]!.AsArray().Select(test => test!["id"]!.GetValue<string>()));
+        Assert.Equal([own.Said(item.ItemSaid), red.Said(null), cut.Said(stopped.ItemSaid)], proved["tests"]!.AsArray().Select(test => test!["said"]!.GetValue<string>()));
+        Assert.Equal("""{"with":"red","again":"red","without":"passed","withoutAgain":"passed"}""", proved["tests"]![0]!["runs"]!.ToJsonString());
+        Assert.Equal(
+            """[{"id":"items[0].verify@2","ended":true,"own":1,"before":0,"changing":0,"untold":0,"red":0,"runs":3,"views":1},{"id":"gate@1","ended":true,"own":0,"before":0,"changing":0,"untold":0,"red":1,"runs":0,"views":0},{"id":"items[1].verify@1","ended":false,"own":0,"before":0,"changing":0,"untold":1,"red":0,"runs":0,"views":0}]""",
+            proved["proofs"]!.ToJsonString());
+        Assert.Equal("""{"tests":3,"own":1,"before":0,"changing":0,"untold":1,"red":1,"runs":3,"views":1}""", proved["totals"]!.ToJsonString());
+
+        string[] lines =
+        [
+            $"items[0].verify@2/linux/Shop.RateTests.Holds: {own.Said(item.ItemSaid)} - owner items[0]; runs: its run red, again in its tree red, without the item's changes passed, once more there passed",
+            $"gate@1/linux/linux: {red.Said(null)} - owner not known; runs: its run red, again in its tree notRun",
+            $"items[1].verify@1/linux/T.Holds: {cut.Said(stopped.ItemSaid)} - owner not known; runs: its run red",
+            "items[0].verify@2: 1 own, 0 before, 0 changing, 0 untold, 0 red; 3 run(s), 1 view(s) of a copy",
+            "gate@1: 0 own, 0 before, 0 changing, 0 untold, 1 red; 0 run(s), 0 view(s) of a copy",
+            "items[1].verify@1: 0 own, 0 before, 0 changing, 1 untold, 0 red; 0 run(s), 0 view(s) of a copy; cut off before it ended, so it names no owner",
+            "in all, 3 red test(s): 1 own, 0 before, 0 changing, 1 untold, 1 red; 3 run(s), 1 view(s) of a copy",
+        ];
+
+        Assert.Contains($"who broke it:\n{string.Join("\n", lines.Select(line => $"  {line}"))}\n", FlowRunReport.Text(report), StringComparison.Ordinal);
+        Assert.Contains($"## Who broke it\n\n{string.Join("\n", lines.Select(line => $"- {line}"))}\n", FlowRunReport.Markdown(report), StringComparison.Ordinal);
+        Assert.Null(FlowRunReport.Of(Source())["whoBrokeIt"]);
+        Assert.DoesNotContain("who broke it", FlowRunReport.Text(FlowRunReport.Of(Source())), StringComparison.Ordinal);
+        Assert.Contains(
+            "'/r/proof.json' does not read: its schema is 2, and this build reads 1 - so the report says nothing of who broke the red tests it proved",
+            FlowRunReport.Of(Source() with { ProofsUnread = [("/r/proof.json", "its schema is 2, and this build reads 1")] })["notes"]!.AsArray().Select(note => note!.GetValue<string>()));
+    }
+
+    /// <summary>
+    /// The verb reads each test step's proof from its directory into its report; a proof that is there and does not read
+    /// is a note in the report, which answers 0 all the same.
+    /// </summary>
+    [Fact]
+    public async Task EachTestStepsProof_IsReadIntoTheRunsReport_AndOneThatDoesNotReadIsANote()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var layout = OrchestratorLayout.Of(new HarnessLayout(kit.Main, kit.Main), "o1");
+        var proof = new FlowProof(FlowProof.CurrentSchema, "verify", 1, null, [new FlowProofLeg("linux", [new FlowProofTest("T.Holds", null, FlowProofVerdicts.Changing, null, "it passed when run again in the same tree", new FlowProofRuns("red", "passed", null, null))], null)]) { Ended = true };
+        var file = Path.Combine(layout.InstanceDirectory("verify", null), OrchestratorLayout.ProofFileName);
+
+        kit.Harness.OrchestrationStore.WriteFlow(layout, Source().Flow with { Run = "o1", Steps = [.. Source().Flow.Steps, Step("verify", "test", "Done", Began, Began.AddSeconds(5))] });
+        kit.Harness.FileSystem.CreateDirectory(layout.InstanceDirectory("verify", null));
+        kit.Harness.OrchestrationStore.WriteProof(file, proof);
+
+        var read = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(
+            ["changes from run to run: it passed when run again in the same tree"],
+            read["report"]!["whoBrokeIt"]!["tests"]!.AsArray().Select(test => test!["said"]!.GetValue<string>()));
+
+        File.WriteAllText(file, "null");
+
+        var unread = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Equal(0, unread["exitCode"]!.GetValue<int>());
+        Assert.Null(unread["report"]!["whoBrokeIt"]);
+        Assert.Contains(
+            $"'{file}' does not read: it holds null - so the report says nothing of who broke the red tests it proved",
+            unread["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
+
+        File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(proof with { Schema = 2 }, JsonStateFile.Options));
+
+        var later = JsonNode.Parse((await CliRunner.RunAsync([FlowService.ReadReportCommand, "o1", "--json", "-C", kit.Main], TestContext.Current.CancellationToken)).StandardOutput)!;
+
+        Assert.Contains(
+            $"'{file}' does not read: its schema is 2, and this build reads 1 - so the report says nothing of who broke the red tests it proved",
+            later["report"]!["notes"]!.AsArray().Select(each => each!.GetValue<string>()));
     }
 
     /// <summary>
@@ -884,6 +1091,59 @@ public sealed class FlowRunReportTests
         Assert.Equal(
             [FlowUnit.Seconds, FlowUnit.Minutes, FlowUnit.Dollars, FlowUnit.Percent, FlowUnit.Tokens, FlowUnit.Of("graph call", "graph calls"), FlowUnit.Tokens, FlowUnit.Of("search", "searches"), FlowUnit.Seconds, FlowUnit.Of("touch", "touches"), FlowUnit.ByItsPath, FlowUnit.Of("cell pinned", "cells pinned")],
             pinned.Select(FlowRunReport.UnitOf));
+    }
+
+    /// <summary>
+    /// A work item opened again in the place of its group's earlier visit is told once, by the instance that first carried
+    /// it: by the newest check that judged it, its rounds of review counted over both. One that may be doing another's work
+    /// again is told by its own, so neither hides the other's record.
+    /// </summary>
+    [Fact]
+    public void AnItemOpenedAgain_IsToldOnce_AndOneThatMayBeAnothersIsToldByItsOwn()
+    {
+        static JsonNode Checked(string named) => JsonNode.Parse($$"""
+            {"passed":true,"problems":[],"hotspots":[{"class":"{{named}}","path":"src/Home.cs","touches":6}],"touches":[],
+             "record":[{"class":"{{named}}","claim":"it holds","sites":[{"path":"src/Home.cs","after":"home"}],"universe":{"axes":[],"cellsPinned":1,"cellsArmed":0},"neighbours":[]}]}
+            """)!;
+
+        FlowStepRecord Check(string item, string named)
+            => Step($"{item}.check", FlowClosureRecords.CheckType, "Done", Began, Began.AddSeconds(1), output: Checked(named));
+
+        FlowStepRecord Route(string item)
+            => Step($"{item}.route", FlowClosureRecords.RouteType, "Done", Began, Began.AddSeconds(1), output: JsonNode.Parse("""{"reopened":[]}"""));
+
+        var source = Source();
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with
+            {
+                Steps =
+                [
+                    .. source.Flow.Steps,
+                    ItemSteps.Group("items[0]", "one"),
+                    Route("items[0]"),
+                    Check("items[0]", "c-first"),
+                    ItemSteps.Group("items[1]", "two"),
+                    Route("items[1]"),
+                    Check("items[1]", "c-two"),
+                    new FlowStepRecord("items+2", "items", Group: true, nameof(FlowInstanceState.Done), 1, 2, [], [], InPlaceOf: "items"),
+                    ItemSteps.Group("items+2[0]", "one", carriesOn: "items[0]"),
+                    Route("items+2[0]"),
+                    Check("items+2[0]", "c-again"),
+                    ItemSteps.Group("items+2[1]", "three"),
+                    Check("items+2[1]", "c-three"),
+                ],
+            },
+        });
+
+        Assert.Equal(
+            [("items[0]", 2, "c-again"), ("items[1]", 1, "c-two"), ("items+2[1]", 0, "c-three")],
+            report["convergence"]!["items"]!.AsArray()
+                .Select(FlowClosureItem.In)
+                .Select(item => (item.Item, item.ReviewRounds, string.Join(", ", item.Classes.Select(found => found.Class)))));
+        Assert.Equal(
+            ["c-again", "c-two", "c-three"],
+            report["convergence"]!["hotspots"]!.AsArray().Select(hotspot => hotspot!["class"]!.GetValue<string>()));
     }
 
     /// <summary>

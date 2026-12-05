@@ -1919,6 +1919,33 @@ public sealed class LegAdmissionTests
         Assert.Null(refused.Fact.Reclaimed);
     }
 
+    /// <summary>
+    /// A room read short, made, and then not read again decides nothing: the leg waits, saying what it read before the room
+    /// was made, though that was its one reading and of the same look, and is not admitted at the end of its wait.
+    /// </summary>
+    [Fact]
+    public async Task ARoomNotReadAgainOnceItWasMade_DecidesNothing_AndTheLegWaits()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var room = new ScriptedRoom(harness.FileSystem, 4 * AdmissionKit.Gibibyte) { Unreadable = "the volume went away", ReadsBeforeUnreadable = 1 };
+        var said = new List<string>();
+
+        using var asked = await AdmissionKit.Admission(harness, temp.Combine("admission.json"), new ScriptedGauge(30), new ManualClock(), fileSystem: room)
+            .AdmitAsync(
+                AdmissionKit.Request(AdmissionKit.Rule(settleLeast: 0, settleMost: 0, pollSeconds: 30, maxWaitMinutes: 2), said, room: AdmissionKit.Room(10)) with
+                {
+                    MakeRoom = (_, _, _) => Task.FromResult<MadeRoom?>(new MadeRoom(6 * AdmissionKit.Gibibyte, "removed ~6 GiB")),
+                },
+                TestContext.Current.CancellationToken);
+
+        const string Last = "the volume went away; it last read: this leg needs ~10 GiB, as the test says; 4 GiB free on '/data'";
+
+        Assert.Equal($"not admitted after 2m00s: it held a heavy-leg slot, and the room could not be read again: {Last}", asked.Refusal);
+        Assert.Equal(["removed ~6 GiB", $"holds a heavy-leg slot, and could not read the room again: {Last}"], said);
+        Assert.Equal(["removed ~6 GiB"], asked.Fact.Reclaimed!);
+    }
+
     /// <summary>This process as a test's holders see it: each id it names alive until the test ends it.</summary>
     /// <param name="real">This process.</param>
     /// <param name="alive">The ids of the other commands' processes, alive until ended.</param>

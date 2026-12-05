@@ -119,33 +119,15 @@ public static class WorkflowRemote
 
     /// <summary>
     /// Why <paramref name="ref"/> is no name git takes for a tag or a branch, by git's own rules for a ref's name
-    /// (<c>git check-ref-format</c>): no part empty or beginning with <c>.</c> or ending with <c>.lock</c>, no <c>..</c>,
-    /// no <c>@{</c>, not <c>@</c> alone, no end in <c>.</c> or <c>/</c>, and none of the control characters, the space,
-    /// <c>~ ^ : ? * [ \</c>; null where it is one - a full commit SHA among them. The ref is put into the forge's
-    /// addresses as it is spelled, so one these rules refuse is refused before anything is asked.
+    /// (<see cref="Core.Git.GitRefName.Problem"/>), said whole; null where it is one - a full commit SHA among them. The ref is
+    /// put into the forge's addresses as it is spelled, so one these rules refuse is refused before anything is asked.
     /// </summary>
     /// <param name="ref">A ref as written after <c>@</c>.</param>
     public static string? RefProblem(string @ref)
     {
         ArgumentNullException.ThrowIfNull(@ref);
 
-        var problem = @ref switch
-        {
-            "" => "it is empty",
-            "@" => "it is '@' alone",
-            _ when @ref.StartsWith('/') || @ref.EndsWith('/') => "it begins or ends with '/'",
-            _ when @ref.EndsWith('.') => "it ends with '.'",
-            _ when @ref.Contains("..", StringComparison.Ordinal) => "it holds '..'",
-            _ when @ref.Contains("@{", StringComparison.Ordinal) => "it holds '@{'",
-            _ when @ref.Any(character => character < ' ' || character == '\u007f') => "it holds a control character",
-            _ when @ref.IndexOfAny([' ', '~', '^', ':', '?', '*', '[', '\\']) is var at and >= 0 => $"it holds '{@ref[at]}'",
-            _ when @ref.Split('/').Any(part => part.Length == 0) => "one of its parts is empty",
-            _ when @ref.Split('/').Any(part => part.StartsWith('.')) => "one of its parts begins with '.'",
-            _ when @ref.Split('/').Any(part => part.EndsWith(".lock", StringComparison.Ordinal)) => "one of its parts ends with '.lock'",
-            _ => null,
-        };
-
-        return problem is null ? null : $"'{@ref}' is no ref git takes: {problem}";
+        return Core.Git.GitRefName.Problem(@ref) is { } problem ? $"'{@ref}' is no ref git takes: {problem}" : null;
     }
 
     /// <summary>

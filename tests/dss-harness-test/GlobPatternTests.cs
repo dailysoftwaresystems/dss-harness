@@ -59,31 +59,36 @@ public sealed class GlobPatternTests
         Assert.False(pattern.Matches("b"));
     }
 
-    /// <summary>A path of many segments is matched in time: every depth it could be covered at is decided in one pass.</summary>
+    /// <summary>A path of many segments is matched in work linear in them: every depth it could be covered at is decided in one pass.</summary>
     [Fact]
-    public void APathOfManySegments_IsMatchedInTime()
+    public void APathOfManySegments_IsMatchedInLinearWork()
     {
-        var path = string.Join('/', Enumerable.Repeat("a", 64_000));
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        static string Path(int segments) => string.Join('/', Enumerable.Repeat("a", segments));
 
-        Assert.False(GlobPattern.Parse("**/private/**").Matches(path));
-        Assert.True(GlobPattern.Parse("**/a/**").Matches(path));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        var outside = GlobPattern.Parse("**/private/**");
+        var inside = GlobPattern.Parse("**/a/**");
+
+        LinearWork.Holds(segments => () => outside.Matches(Path(segments)), 1_000);
+        LinearWork.Holds(segments => () => inside.Matches(Path(segments)), 1_000);
+        Assert.False(outside.Matches(Path(1_000)));
+        Assert.True(inside.Matches(Path(1_000)));
     }
 
     /// <summary>
-    /// A pattern of many <c>**</c> is matched in time however many ways it could split a path among them - each place in
-    /// the pattern against each in the path decided once - and a run of <c>**</c> is one, a trailing run one or more still.
+    /// A pattern of many <c>**</c> is matched in work linear in its places however many ways it could split a path among
+    /// them - each place in the pattern against each in the path decided once - and a run of <c>**</c> is one, a trailing
+    /// run one or more still.
     /// </summary>
     [Fact]
-    public void APatternOfManyDoubleStars_IsMatchedInTime()
+    public void APatternOfManyDoubleStars_IsMatchedInLinearWork()
     {
-        var spread = GlobPattern.Parse(string.Concat(Enumerable.Repeat("**/a/", 15)) + "zzz");
-        var clock = System.Diagnostics.Stopwatch.StartNew();
+        static GlobPattern Spread(int stars) => GlobPattern.Parse(string.Concat(Enumerable.Repeat("**/a/", stars)) + "zzz");
 
-        Assert.False(spread.Matches(string.Join('/', Enumerable.Repeat("a", 30))));
-        Assert.True(spread.Matches(string.Join('/', Enumerable.Repeat("a", 30)) + "/zzz"));
-        Assert.True(clock.Elapsed < TimeSpan.FromSeconds(5), $"took {clock.Elapsed}");
+        var path = string.Join('/', Enumerable.Repeat("a", 30));
+        LinearWork.Holds(stars => () => Spread(stars).Matches(path), 15);
+        LinearWork.Holds(segments => () => Spread(15).Matches(string.Join('/', Enumerable.Repeat("a", segments))), 30);
+        Assert.False(Spread(15).Matches(path));
+        Assert.True(Spread(15).Matches(path + "/zzz"));
 
         Assert.Equal("a/**/b", GlobPattern.Parse("a/**/**/**/b").ToString());
         Assert.Equal("a/**", GlobPattern.Parse("a/**/**").ToString());
@@ -515,6 +520,39 @@ public sealed class GlobPatternTests
 
     /// <summary>A tree laid out as the live runs' were: files at its root - a C program's and a Python package's - and a package beneath.</summary>
     private static readonly TreeDirectories LiveTree = TreeDirectories.Of("live", ["src", "src/click"]);
+
+    /// <summary>
+    /// A pattern of files' own paths is matched against the whole of a path from where the paths begin, in its own case:
+    /// never by a folder above a file, nor by its name alone, and by everything below a folder only where it says so. One
+    /// no pattern is read from is refused.
+    /// </summary>
+    /// <param name="pattern">The pattern.</param>
+    /// <param name="path">A file's path.</param>
+    /// <param name="matches">Whether it is matched.</param>
+    [Theory]
+    [InlineData("data/*.json", "data/a.json", true)]
+    [InlineData("data/*.json", "data/in/a.json", false)]
+    [InlineData("data/*.json", "data/in.json/a.txt", false)]
+    [InlineData("data/*.json", "Data/a.json", false)]
+    [InlineData(@"data\*.json", "data/a.json", true)]
+    [InlineData("data/?.json", "data/ab.json", false)]
+    [InlineData("*.json", "a.json", true)]
+    [InlineData("*.json", "data/a.json", false)]
+    [InlineData("a.json", "data/a.json", false)]
+    [InlineData("data", "data", true)]
+    [InlineData("data", "data/a.json", false)]
+    [InlineData("data/**", "data/in/a.json", true)]
+    [InlineData("data/**", "data", false)]
+    [InlineData("data/**", "other/data/a.json", false)]
+    [InlineData("data/**/a.json", "data/a.json", true)]
+    [InlineData("data/**/a.json", "data/in/in/a.json", true)]
+    [InlineData("**/a.json", "a.json", true)]
+    [InlineData("**/a.json", "a.json/b", false)]
+    public void APatternOfFiles_MatchesWholePathsAlone(string pattern, string path, bool matches)
+    {
+        Assert.Equal(matches, GlobPattern.OfFiles(pattern).Matches(path));
+        Assert.Equal(HarnessExit.ConfigInvalid, Assert.Throws<HarnessException>(() => GlobPattern.OfFiles($"../{pattern}")).ExitCode);
+    }
 
     /// <summary>
     /// The one wording of a changed meaning: a path beneath an entry that names a file is told a directory to be made is

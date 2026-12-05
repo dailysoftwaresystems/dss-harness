@@ -1508,6 +1508,30 @@ public sealed class AgentFoldTests
     }
 
     /// <summary>
+    /// A deletion that folds, of an agent whose every change a fold took already, folds nothing and is refused for no
+    /// conflict, however the main tree changed those paths since: they are shared, the agent's copy is no change of its
+    /// own, and a path only the main tree changed after the fold has nothing to merge. So the shipped item pipeline's
+    /// release, which answers a conflict fail and has the item's builder settle it, raises that only for work no fold took.
+    /// </summary>
+    [Fact]
+    public async Task ADeletionThatFoldsNothing_IsRefusedForNoConflict_WhateverTheMainTreeChangedSinceTheFold()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "b.txt", "two\nagent edit\n");
+        Assert.True((await kit.FoldAsync("ag", apply: true)).Succeeded);
+
+        // The main tree changes the very line the fold wrote: a merge of the agent's copy with it would conflict.
+        OrchestrationKit.Write(kit.Main, "b.txt", "two\nmain edit\n");
+
+        var deleted = await kit.DeleteAsync("ag", apply: true);
+
+        Assert.True(deleted.Succeeded, OrchestrationKit.Describe(deleted));
+        Assert.Equal("two\nmain edit\n", OrchestrationKit.Read(kit.Main, "b.txt"));
+    }
+
+    /// <summary>
     /// A change the main tree already holds as the agent does - made there by hand, or by a fold that stopped before it
     /// could record it - is neither written nor refused, and is recorded as shared from then on.
     /// </summary>
@@ -1674,6 +1698,35 @@ public sealed class AgentFoldTests
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.Contains(refused.Details!, line => line.StartsWith("  'link.txt' is reached through a symbolic link or junction in the agent's worktree", StringComparison.Ordinal));
         Assert.False(File.Exists(Path.Combine(kit.Main, "link.txt")));
+    }
+
+    /// <summary>
+    /// A path below a link the agent made of its directory is refused, the link named where it stands: what it leads to is
+    /// never looked at, not even to say where that is, and is never folded.
+    /// </summary>
+    [Fact]
+    public async Task APathBelowALinkTheAgentMade_IsRefused_NamingTheLink_AndNothingLooksThroughIt()
+    {
+        using var temp = new TempDirectory();
+        using var elsewhere = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        OrchestrationKit.Write(kit.Main, "docs/y.md", "y\nhanded\n");
+        var worktree = await kit.CreateAgentAsync("ag");
+        Directory.Delete(Path.Combine(worktree, "docs"), recursive: true);
+        OrchestrationKit.Write(elsewhere.Path, "x.md", "x\nanother's\n");
+        OrchestrationKit.Write(elsewhere.Path, "y.md", "y\nanother's\n");
+        TestLinks.OrSkip(() => TestLinks.DirectoryLink(Path.Combine(worktree, "docs"), elsewhere.Path));
+        var files = new LooksThrough(kit.Harness.FileSystem, Path.Combine(worktree, "docs"));
+
+        var refused = await kit.Harness.Agents(files, kit.Harness.AnchorRegistryService)
+            .FoldAsync(kit.Main, OrchestrationKit.Orchestrator, "ag", new FoldAllowances(), apply: true, TestContext.Current.CancellationToken);
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.All(
+            new[] { "docs/x.md", "docs/y.md" },
+            path => Assert.Contains(refused.Details!, line => line.StartsWith($"  '{path}' is reached through a symbolic link or junction in the agent's worktree, at 'docs'", StringComparison.Ordinal)));
+        Assert.Empty(files.Looked);
+        Assert.Equal("x\n", OrchestrationKit.Read(kit.Main, "docs/x.md"));
     }
 
     /// <summary>An execute bit the agent set is its change, though the content is unchanged, and the fold writes it.</summary>
@@ -2198,6 +2251,32 @@ public sealed class AgentFoldTests
         }
     }
 
+    /// <summary>
+    /// A link put on the way to a file as it is weighed, once it was looked at, leads the weighing to nothing: the file it
+    /// leads to is never read as either tree's, though it holds the very same bytes.
+    /// </summary>
+    /// <param name="agents">Whether it is put in the agent's worktree, rather than the main tree.</param>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task ALinkPutOnTheWayToAFileAsItIsWeighed_LeadsToNothing(bool agents)
+    {
+        using var temp = new TempDirectory();
+        using var outside = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var worktree = await kit.CreateAgentAsync("ag");
+        OrchestrationKit.Write(worktree, "docs/x.md", "mine\n");
+        OrchestrationKit.Write(outside.Path, "x.md", agents ? "mine\n" : "x\n");
+        var linking = new LinkedAtOpen(kit.Harness.FileSystem, Path.Combine(agents ? worktree : kit.Main, "docs"), outside.Path);
+
+        var weighed = await kit.Harness.Agents(linking, kit.Harness.AnchorRegistryService).FoldAsync(
+            new FoldAgentRequest(kit.Main, OrchestrationKit.Orchestrator, "ag", new FoldAllowances(), Apply: false),
+            TestContext.Current.CancellationToken);
+
+        Assert.False(weighed.Outcome.Succeeded, OrchestrationKit.Describe(weighed.Outcome));
+        Assert.Contains("link", OrchestrationKit.Describe(weighed.Outcome), StringComparison.Ordinal);
+    }
+
     /// <summary>Removes <paramref name="directory"/> and everything in it, git's read-only objects among them.</summary>
     internal static void RemoveTree(string directory)
     {
@@ -2210,33 +2289,31 @@ public sealed class AgentFoldTests
     }
 
     /// <summary>
-    /// The real file system, except that one file's content is replaced just before it is reached a second time by its
-    /// path, or the first time relative to a directory held - the fold reading it to copy or to write it - as an agent
-    /// still at work changing it.
+    /// The real file system, except that one file's content is replaced just before it is opened a second time, or the
+    /// first time it is written - the fold reading it once it was weighed, to measure or to copy it, or writing it - as an
+    /// agent still at work changing it.
     /// </summary>
-    private sealed class ShiftingFileSystem(IFileSystem inner, string file, string later) : PassThroughFileSystem(inner)
+    private sealed class ShiftingFileSystem(IFileSystem inner, string file, string later) : OpeningFileSystem(inner)
     {
         private int _reads;
         private bool _shifted;
 
-        public override Stream OpenRead(string path)
-        {
-            if (IsTheFile(path) && Interlocked.Increment(ref _reads) == 2)
-            {
-                Shift();
-            }
-
-            return base.OpenRead(path);
-        }
-
         public override HeldDirectory Hold(string anchor, string directory, bool make, string? asked = null)
         {
-            if (IsTheFile(asked ?? directory))
+            if (make && IsTheFile(asked ?? directory))
             {
                 Shift();
             }
 
             return base.Hold(anchor, directory, make, asked);
+        }
+
+        protected override void Opening(string path)
+        {
+            if (IsTheFile(path) && Interlocked.Increment(ref _reads) == 2)
+            {
+                Shift();
+            }
         }
 
         private void Shift()

@@ -159,6 +159,71 @@ public sealed class FlowRecoverTests
         Assert.Equal(FlowRunStatus.Done, end.Status);
     }
 
+    /// <summary>
+    /// A refresh of the recovery's source is raised as the visit sends the run back to the failed step, and takes what the
+    /// visit put right into the tree that step works in before it runs again: its own agent - one turn, never another open
+    /// agent's. Where the failed step works in the main tree none is raised.
+    /// </summary>
+    [Fact]
+    public async Task ARefreshOfTheSource_TakesTheFixIntoTheTreeOfTheStepThatRunsAgain_AndNothingWhereItWorksInTheMainTree()
+    {
+        var definition = Parse("""
+            name: flow
+            maxOpenAgents: 3
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+            steps:
+              - name: one
+                type: create-agent
+                agent: worker.md
+              - name: two
+                type: create-agent
+                agent: worker.md
+                dependsOn: [one]
+              - name: check
+                type: build
+                in: two
+                dependsOn: [two]
+                onFailure: recover
+              - name: gate
+                type: build
+                dependsOn: [check]
+                onFailure: recover
+            """);
+        var failed = FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, error: "leg 'windows' ended Red (20)");
+        var targets = new List<(string Instance, string? Target, string? WorksIn)>();
+        var runner = new FakeRunner()
+            .On("check", (FlowStepRun run) => run.Visit == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("gate", (FlowStepRun run) => run.Visit == 1 ? failed : FlowStepResult.Ended(passed: true, HarnessExit.Success))
+            .On("take-in", (FlowStepRun run) =>
+            {
+                targets.Add((run.Instance, run.Target, run.WorksIn));
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success);
+            });
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+
+        var end = await coordinator.RunAsync(TestContext.Current.CancellationToken);
+
+        Assert.Equal(FlowRunStatus.Done, end.Status);
+
+        // The check's agent took the fix in before the check ran again; the gate's visit raised no take-in.
+        Assert.Equal(
+            ["check", "recover.mend", "recover.take-in", "check+2", "gate", "recover+2.mend", "gate+2"],
+            runner.Started.Where(instance => instance is not ("one" or "two")));
+        Assert.Equal([("recover.take-in", "a2", null)], targets);
+        Assert.Equal([new FlowTargetRecord("a2", FlowTargetRecord.Done, 1, HarnessExit.Success)], coordinator.Instances["recover.take-in"].Targets);
+        Assert.Same(coordinator.Instances["check"], coordinator.Instances["recover.take-in"].RaisedBy);
+        Assert.DoesNotContain("recover+2.take-in", coordinator.Instances.Keys);
+    }
+
     /// <summary>The recovery reads the step whose failure it took as source: its code, its error, and the fix a person gave.</summary>
     [Fact]
     public async Task TheRecoveryReadsItsSource_CodeErrorAndThePersonsFix()

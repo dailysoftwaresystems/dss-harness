@@ -122,6 +122,34 @@ public sealed record AgentPlanned(
     public IReadOnlyList<string> OverCells { get; init; } = [];
 
     /// <summary>
+    /// The agent's own change of every path the fold weighed, with the sides it is told from (<see cref="FoldPlan.Own"/>):
+    /// what a step of a run records of it before the fold writes, and what its <c>--apply</c> is held to
+    /// (<see cref="DifferenceFrom"/>). Null for a refresh and a move of its base, which weigh none; no answer says it.
+    /// </summary>
+    internal IReadOnlyList<AgentOwnPath>? Own { get; init; }
+
+    /// <summary>
+    /// Each registry of <see cref="Registries"/> a fold's rows change, with both sides of that change: recorded, and held
+    /// to, as <see cref="Own"/> is. Empty for a refresh and a move of its base; no answer says it.
+    /// </summary>
+    internal IReadOnlyList<AgentOwnRegistry> OwnRegistries { get; init; } = [];
+
+    /// <summary>
+    /// Why what the agent's rows change is not all in <see cref="OwnRegistries"/> (<see cref="AgentRowsPlan.Untold"/>); null
+    /// where it is. No answer says it.
+    /// </summary>
+    internal string? RowsUntold { get; init; }
+
+    /// <summary>
+    /// The paths whose change a refresh or a move of its base takes in, in order: what the main tree holds alike, or the
+    /// new base does, and what it merges or its base's move keeps as settled - none is told from what both held before from
+    /// then on. What a step of a run told of them first is what its <c>--apply</c> is held to (<see cref="AgentOwnTold"/>).
+    /// Empty for a fold, which takes <see cref="Own"/>, and for a move being finished, which recorded them as it began; no
+    /// answer says it.
+    /// </summary>
+    internal IReadOnlyList<string> TakenIn { get; init; } = [];
+
+    /// <summary>
     /// Every path a fold would write or remove in the main tree, those it would merge were it asked among them: what its
     /// <c>within</c> is held against - never the registry files its rows change, nor a path handed to the agent.
     /// </summary>
@@ -142,8 +170,10 @@ public sealed record AgentPlanned(
 
     /// <summary>
     /// How what this plan writes differs from what <paramref name="named"/> - a dry run's - named: each member of what it
-    /// writes, merges, hands, removes or applies, with what it adds and what it drops, compared as sets; or null where it
-    /// writes exactly that.
+    /// writes, merges, hands, removes or applies, with what it adds and what it drops, compared as sets - and, where both
+    /// weighed them, each other path and registry the agent's own change of which is not the one named, by what each side
+    /// holds there (<see cref="Own"/>, <see cref="OwnRegistries"/>); or null where it writes exactly that. So what a step of
+    /// a run told of the agent's change from the plan named is the change the fold writes, and never another of the same paths.
     /// </summary>
     /// <param name="named">The plan its dry run named.</param>
     public string? DifferenceFrom(AgentPlanned named)
@@ -151,11 +181,13 @@ public sealed record AgentPlanned(
         ArgumentNullException.ThrowIfNull(named);
 
         List<string> said = [];
+        var names = new HashSet<string>(StringComparer.Ordinal);
 
         void Compare(string member, IReadOnlyList<string> was, IReadOnlyList<string> now)
         {
             var added = now.Except(was, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
             var dropped = was.Except(now, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList();
+            names.UnionWith(added.Concat(dropped));
 
             if (added.Count + dropped.Count > 0)
             {
@@ -169,6 +201,21 @@ public sealed record AgentPlanned(
         Compare("handed", named.Handed, Handed);
         Compare("registries", named.Registries, Registries);
         Compare("rows", named.Rows, Rows);
+
+        if (Own is { } own && named.Own is { } namedOwn)
+        {
+            // One that is said above, as what only one of them does, is not said again.
+            void Moved(string what, IEnumerable<string> paths)
+            {
+                if (paths.Except(names, StringComparer.Ordinal).Order(StringComparer.Ordinal).ToList() is { Count: > 0 } moved)
+                {
+                    said.Add($"{what} {string.Join(", ", moved.Select(path => $"'{path}'"))}");
+                }
+            }
+
+            Moved("its own change is another at", own.Except(namedOwn).Concat(namedOwn.Except(own)).Select(path => path.Path));
+            Moved("its rows make another change of", OwnRegistries.Except(named.OwnRegistries).Concat(named.OwnRegistries.Except(OwnRegistries)).Select(registry => registry.Path));
+        }
 
         return said.Count == 0 ? null : string.Join("; ", said);
     }
@@ -213,7 +260,7 @@ public sealed record AgentPlanned(
 /// the fold it makes; null where no plan was measured, and for a deletion that folds nothing.
 /// </param>
 /// <param name="Waited">
-/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or command; zero where
+/// How long the apply waited for the main tree's lock before it wrote, held by a side-task's write or leg; zero where
 /// it did not wait, and for every dry run, which writes nothing.
 /// </param>
 public sealed record AgentVerbFacts(

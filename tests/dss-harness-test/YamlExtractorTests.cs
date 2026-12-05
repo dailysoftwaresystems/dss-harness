@@ -1,5 +1,6 @@
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.Yaml;
 
 namespace DssHarness.Tests;
 
@@ -42,6 +43,14 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         name: deploy
         runs:
           using: node20
+        """;
+
+    private const string Compose = """
+        services:
+          web:
+            extends: { file: base.yaml, service: web }
+            volumes:
+              - ./conf.d:/etc/conf.d
         """;
 
     /// <inheritdoc/>
@@ -99,6 +108,20 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
                 new("yaml:deploy/ingress.yml#job", "yaml:deploy/ingress.yml#[\".defaults\"]", CodeEdgeKinds.Uses, 8, CodeConfidences.Exact),
             ],
         },
+        new("deploy/compose.yaml", Compose)
+        {
+            Edges =
+            [
+                new("file:deploy/compose.yaml", "file:deploy/base.yaml", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact),
+                new("file:deploy/compose.yaml", "files:deploy/conf.d/**", CodeEdgeKinds.Reads, 5, CodeConfidences.Exact),
+            ],
+        },
+        new("deploy/base.yaml", "services:\n  web:\n    image: nginx\n"),
+        new("deploy/conf.d/site.yml", "host: shop\n"),
+
+        // A runner's configuration the reader stops in, so a change of what it says of such a stop is a change of its stored
+        // extract.
+        new("api/.mocharc.yml", "require:\n  - ./test/setup.js\nfile: [./test/first.js\n"),
     ];
 
     /// <summary>A deployment file whose keys are written by whatever scalar names them - a dotted annotation, a hidden job, an environment variable, a float.</summary>
@@ -215,7 +238,7 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
         var placeless = Read("tag.yml", "x: 1\ny: !<> b\nz: 3\n");
 
         Assert.Equal(["yaml:tag.yml#x"], placeless.Nodes.Select(node => node.Id.Whole()));
-        Assert.Equal([new ExtractDynamic(2, "the file stops reading as YAML past here (Tag value must not be empty. (Parameter 'value')), and nothing after it is read", DataNodes.Stop)], placeless.Dynamic);
+        Assert.Equal([new ExtractDynamic(2, "the file stops reading as YAML past here (Tag value must not be empty. (Parameter 'value')), and nothing after it is read", DataNodes.Stop) { Unread = true }], placeless.Dynamic);
 
         foreach (var text in new[] { string.Empty, "# a file of comments\n\n# and more\n", "---\n...\n" })
         {
@@ -232,21 +255,29 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     /// <summary>
     /// Aliases that repeat one another - a few hundred bytes standing for ten million keys - are each a reference to the
     /// node their anchor names: what each anchor names is read once, where it is written, so the file is as many nodes as it
-    /// writes, read in a moment, and marked nowhere.
+    /// writes, in work linear in them - each node known, read and walked a counted step (<see cref="LinearWork.Holds"/>),
+    /// never by a clock - and marked nowhere.
     /// </summary>
     [Fact]
     public void AliasesThatRepeatEachOther_AreEachAReferenceToTheirAnchor_ReadOnce()
     {
-        var text = new System.Text.StringBuilder("a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n");
-        var names = new[] { "a", "b", "c", "d", "e", "f", "g" };
-
-        for (var at = 1; at < names.Length; at++)
+        static string Bomb(int levels)
         {
-            text.Append($"{names[at]}: &{names[at]} [{string.Join(", ", Enumerable.Repeat($"*{names[at - 1]}", 10))}]\n");
+            var text = new System.Text.StringBuilder("a: &a [1, 1, 1, 1, 1, 1, 1, 1, 1, 1]\n");
+            var names = Enumerable.Range(0, levels).Select(at => ((char)('a' + at)).ToString()).ToArray();
+
+            for (var at = 1; at < names.Length; at++)
+            {
+                text.Append($"{names[at]}: &{names[at]} [{string.Join(", ", Enumerable.Repeat($"*{names[at - 1]}", 10))}]\n");
+            }
+
+            return text.ToString();
         }
 
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("bomb.yml", text.ToString());
+        LinearWork.Holds(levels => () => Read("bomb.yml", Bomb(levels)), 3, "aliases that repeat one another");
+
+        var names = new[] { "a", "b", "c", "d", "e", "f", "g" };
+        var extract = Read("bomb.yml", Bomb(names.Length));
 
         // Each list a section and each of its ten items a key: the first's of 1, every other's an alias of the list before.
         Assert.Equal(
@@ -256,32 +287,45 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             [.. names.Skip(1).SelectMany((name, at) => Enumerable.Range(0, 10).Select(item => ($"yaml:bomb.yml#{name}[{item}]", names[at], at + 2, $"yaml:bomb.yml#{names[at]}")))],
             References(extract));
         Assert.Empty(extract.Dynamic);
-
-        // As below: the bound is the matrix's slowest runner, and what a wrong read takes is far past it.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
-    /// An alias of one wide anchor written again and again is a reference each time, the anchor's fifty thousand items
-    /// never read again: a list of a hundred thousand aliases of it is a key and a reference each, read in a moment.
+    /// What a runner's configuration has it load, given one anchor many keys alias, is read once, where the anchor writes it:
+    /// imported once at each of its lines however many keys reach it, in work linear in what is written
+    /// (<see cref="LinearWork.Holds"/>), never a walk of the anchor for each key.
+    /// </summary>
+    [Fact]
+    public void WhatManyKeysLoadByOneAnchor_IsReadOnce()
+    {
+        static string Config(int paths, int keys)
+            => "x-setup: &setup\n" + string.Concat(Enumerable.Range(0, paths).Select(at => $"  - ./t/s{at}.js\n"))
+                + string.Concat(Enumerable.Range(0, keys).Select(at => $"k{at}:\n  require: *setup\n"));
+
+        Assert.Equal(Read(".mocharc.yml", Config(3, 1)).Imports, Read(".mocharc.yml", Config(3, 4)).Imports);
+        Assert.Equal(3, Read(".mocharc.yml", Config(3, 4)).Imports.Count(import => !import.Fallback));
+        LinearWork.Holds(count => () => Read(".mocharc.yml", Config(count, count)), 200, "keys that load one anchor");
+    }
+
+    /// <summary>
+    /// An alias of one wide anchor written again and again is a reference each time, the anchor's items never read again: a
+    /// list of aliases of it is a key and a reference each, in work linear in what is written (<see cref="LinearWork.Holds"/>),
+    /// never by a clock.
     /// </summary>
     [Fact]
     public void AnAliasOfAWideAnchorWrittenAgainAndAgain_IsAReferenceEachTime()
     {
-        const int Wide = 50_001;
-        const int Aliases = 100_000;
-        var text = $"a: &a [{string.Join(", ", Enumerable.Repeat("[]", Wide))}]\nb: [{string.Join(", ", Enumerable.Repeat("*a", Aliases))}]\n";
-        var watch = System.Diagnostics.Stopwatch.StartNew();
-        var extract = Read("wide.yml", text);
+        static string Wide(int lists, int aliases) => $"a: &a [{string.Join(", ", Enumerable.Repeat("[]", lists))}]\nb: [{string.Join(", ", Enumerable.Repeat("*a", aliases))}]\n";
 
-        Assert.Equal((1 + Wide + 1 + Aliases, Aliases), (extract.Nodes.Count, extract.References.Count));
+        LinearWork.Holds(lists => () => Read("wide.yml", Wide(lists, 2 * lists)), 2_000, "an alias of a wide anchor written again and again");
+
+        const int Lists = 5_001;
+        const int Aliases = 10_000;
+        var extract = Read("wide.yml", Wide(Lists, Aliases));
+
+        Assert.Equal((1 + Lists + 1 + Aliases, Aliases), (extract.Nodes.Count, extract.References.Count));
         Assert.All(extract.References, reference => Assert.Equal(new ExtractQualifier(CodeQualifierKinds.Own, "yaml:wide.yml#a"), reference.Qualifier));
         Assert.Equal(("*a", "yaml:wide.yml#b"), (extract.Nodes[^1].Summary, extract.Nodes[^1].Parent));
         Assert.Empty(extract.Dynamic);
-
-        // The slowest runner of the matrix - a shared two-core macOS under the suite's own load - reads this in twenty
-        // seconds; a read that is wrong, the anchor read again for each of its aliases, is minutes past any bound here.
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(60), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
@@ -292,22 +336,30 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     [Fact]
     public void ALargeFileOfMerges_IsAReferenceToEachMappingMerged_TheTemplateReadOnce()
     {
+        static System.Text.StringBuilder Merges(int jobs)
+        {
+            var text = new System.Text.StringBuilder(".defaults: &defaults\n");
+
+            for (var at = 0; at < 25; at++)
+            {
+                text.Append($"  k{at}: v{at}\n");
+            }
+
+            text.Append(".docker: &docker\n  k23: x\n  k24: y\n  image: dotnet\n  services: db\n  tags: linux\n");
+
+            for (var at = 0; at < jobs; at++)
+            {
+                text.Append($"job{at}:\n  <<: [*defaults, *docker]\n  k0: own\n  script: run {at}\n");
+            }
+
+            return text;
+        }
+
+        LinearWork.Holds(jobs => () => Read(".gitlab-ci.yml", Merges(jobs).ToString()), 500, "a large file of merges");
+
         const int Jobs = 2500;
-        var text = new System.Text.StringBuilder(".defaults: &defaults\n");
+        var text = Merges(Jobs);
 
-        for (var at = 0; at < 25; at++)
-        {
-            text.Append($"  k{at}: v{at}\n");
-        }
-
-        text.Append(".docker: &docker\n  k23: x\n  k24: y\n  image: dotnet\n  services: db\n  tags: linux\n");
-
-        for (var at = 0; at < Jobs; at++)
-        {
-            text.Append($"job{at}:\n  <<: [*defaults, *docker]\n  k0: own\n  script: run {at}\n");
-        }
-
-        var watch = System.Diagnostics.Stopwatch.StartNew();
         var extract = Read(".gitlab-ci.yml", text.ToString());
 
         // The two templates and their keys, then each job's section and the two keys it writes itself.
@@ -316,7 +368,6 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             [.. Enumerable.Range(0, Jobs).SelectMany(at => new[] { ($"yaml:.gitlab-ci.yml#job{at}", "defaults", 34 + (at * 4), "yaml:.gitlab-ci.yml#[\".defaults\"]"), ($"yaml:.gitlab-ci.yml#job{at}", "docker", 34 + (at * 4), "yaml:.gitlab-ci.yml#[\".docker\"]") })],
             References(extract));
         Assert.Empty(extract.Dynamic);
-        Assert.True(watch.Elapsed < TimeSpan.FromSeconds(10), $"the file took {watch.Elapsed} to read");
     }
 
     /// <summary>
@@ -415,6 +466,73 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
     }
 
     /// <summary>
+    /// A list of mappings that others merge by an alias is read once, where it is written: each that merges it is one
+    /// reference to the list, and the list one to each mapping in it - one written in a merge key's place, of aliases
+    /// alone, a section there for it - so a key's path runs on through the list to what it merges. A thousand mappings that
+    /// merge a thousand are so many references, and a list that no mapping merges refers to none.
+    /// </summary>
+    [Fact]
+    public void AListMergedByAnAlias_IsOneReference_AndItselfOneToEachMappingInIt()
+    {
+        var merged = Read("merge.yml", "a: &a { timeout: 1 }\nb: &b { level: x }\nboth: &both [*a, *b, *a, { own: 1 }, [*a]]\nc: { <<: *both }\nd: { <<: [*b, *both] }\ne: { <<: &kept [*a] }\nf: { <<: *kept }\nplain: [*a]\n");
+
+        Assert.Equal(
+            [
+                ("both", "a", 3, "a"), ("both", "b", 3, "b"), ("both", "<<", 3, "both[3]"), ("c", "both", 4, "both"), ("d", "b", 5, "b"),
+                ("e", "a", 6, "a"), ("e.<<", "a", 6, "a"), ("f", "kept", 7, "e.<<"),
+            ],
+            References(merged).Where(reference => !reference.From.EndsWith(']'))
+                .Select(reference => (reference.From["yaml:merge.yml#".Length..], reference.Name, reference.Line, reference.To?["yaml:merge.yml#".Length..])));
+
+        var code = new CSharpExtractor().Extract(new CodeFileInput("Reader.cs", "class Reader { string[] Keys() => [\"c.timeout\", \"c.own\", \"f.timeout\", \"plain.timeout\"]; }"));
+        var linked = CodeGraphLinker.Link([new CodeGraphFile("merge.yml", "yaml", merged), new CodeGraphFile("Reader.cs", "csharp", code)]);
+
+        Assert.Equal(
+            ["yaml:merge.yml#a.timeout", "yaml:merge.yml#both[3].own"],
+            linked.Edges.Where(edge => edge is { Kind: CodeEdgeKinds.Uses, Confidence: CodeConfidences.Candidates }).Select(edge => edge.To).Distinct().Order(StringComparer.Ordinal));
+
+        const int Wide = 1_000;
+        var wide = Read(
+            ".github/workflows/wide.yml",
+            string.Concat(Enumerable.Range(0, Wide).Select(at => $"m{at}: &m{at} {{ k{at}: 1 }}\n")) + "last: &last { uses: ./actions/last }\n"
+                + $"all: &all [{string.Concat(Enumerable.Range(0, Wide).Select(at => $"*m{at}, "))}*last]\njobs:\n  build:\n    steps:\n"
+                + string.Concat(Enumerable.Repeat("      - <<: *all\n", Wide)));
+
+        // Each alias in the list refers to its mapping, as any does, and the list to each; each step to the list.
+        Assert.Equal((Wide + 1) + (Wide + 1) + Wide, wide.References.Count);
+        Assert.Equal([("../../actions/last/action.yml", Wide + 1), ("../../actions/last/action.yaml", Wide + 1)], wide.Imports.Select(import => (import.Target, import.Line)));
+    }
+
+    /// <summary>
+    /// A step is named by the text it writes itself as its <c>name:</c>, on one line however it is written, and by its
+    /// place where it writes none, a blank one, or one only an alias or a merge gives it, which is read where it is written.
+    /// </summary>
+    [Fact]
+    public void AStepIsNamedByTheTextItWritesItself_OnOneLine()
+    {
+        const string Text = """
+            title: &title Shared
+            base: &base { name: Merged }
+            jobs:
+              build:
+                steps:
+                  - name: *title
+                  - <<: *base
+                  - name: |
+                      Build and
+                      test
+                  - name: " "
+                  - name: own
+            """;
+        var extract = Read(".github/workflows/names.yml", Text);
+
+        Assert.Equal(
+            ["step 1", "step 2", "Build and test", "step 4", "own"],
+            extract.Nodes.Where(node => node.Parent == "yaml:.github/workflows/names.yml#jobs.build.steps").Select(node => node.Name));
+        Assert.Null(extract.WithDigests(Text).Problem("yaml", CodeFileText.Lines(Text).Count));
+    }
+
+    /// <summary>
     /// A job's <c>uses:</c> naming a reusable workflow of the repository is an import of that workflow's file - no
     /// <c>action.yml</c> - and a step's naming a local action an import of its <c>action.yml</c>; a job or a step reached
     /// through an alias or a merge is read once, on the line its <c>uses:</c> is written on, and a step is named where it is
@@ -510,6 +628,38 @@ public sealed class YamlExtractorTests : CodeGraphExtractorContractTests<YamlExt
             "(a name holding a dot or a bracket quoted in brackets, metadata.annotations[\"nginx.ingress.kubernetes.io/rewrite-target\"], [\".defaults\"])",
             new YamlExtractor().Help.Reads,
             StringComparison.Ordinal);
+    }
+
+    /// <summary>Why a data file stops being read is whole text, though its parser repeats in it a surrogate the file cuts from its pair.</summary>
+    [Fact]
+    public void WhyReadingStopped_IsWholeText()
+    {
+        var nodes = new DataNodes("yaml", "a.yml", 1);
+
+        nodes.Stopped(1, $"it holds '{(char)0xD800}'");
+
+        Assert.Equal($"it holds '{(char)0xFFFD}'", Assert.Single(nodes.Dynamic).Why);
+    }
+
+    /// <summary>
+    /// The YAML reader (YamlDotNet 18.1) stops reading at an anchored scalar written as the value of a flow mapping's entry
+    /// before another entry - <c>{ x: &amp;x w, y: z }</c>, whatever the scalar's form or the blanks after the anchor - and reads
+    /// one in the block style, one in a flow sequence, one on a key and an anchored collection in a flow mapping: what stood
+    /// before is kept, and the rest is said unread. Named where it is seen, so the limit is gone when the reader no longer has it.
+    /// </summary>
+    [Fact]
+    public void AnAnchoredScalarAsAValueOfAFlowMapping_BeforeAnotherEntry_StopsTheReading()
+    {
+        const string Why = "the file stops reading as YAML here (While parsing a flow mapping, did not find expected ',' or '}'), and nothing after it is read";
+
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x w, y: z }\n")).Stops.Select(stop => stop.Why));
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x 'w', y: z }\n")).Stops.Select(stop => stop.Why));
+        Assert.Equal([Why], YamlReading.Written(new StringReader("m: { x: &x !!str w, y: z }\n")).Stops.Select(stop => stop.Why));
+
+        foreach (var read in new[] { "m: { x: &x w }\n", "m: [&x w, z]\n", "m: { &x w: z, y: z }\n", "m: { x: &x [w], y: z }\n", "m: { x: &x { a: w }, y: z }\n", "m:\n  x: &x w\n  y: z\n" })
+        {
+            Assert.Empty(YamlReading.Written(new StringReader(read)).Stops);
+        }
     }
 
     private static FileExtract Read(string path, string text) => new YamlExtractor().Extract(new CodeFileInput(path, text));

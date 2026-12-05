@@ -41,6 +41,12 @@ namespace DssHarness.Core.Processes;
 /// program is become, the connection being one no program inherits - so a channel that said the
 /// program was placed and closed with nothing more is a program that runs.
 /// </para>
+/// <para>
+/// Asked for a UTF-8 console alone (<see cref="Utf8Option"/>, and no other of its options), on Windows, it stands inside
+/// what isolates the program, which was placed already and may have a console of its own there, that nothing outside can
+/// change: measured, MXC's container gives it one, in the system's own code page. Nothing listens there, so what fails is
+/// said on the error stream.
+/// </para>
 /// </remarks>
 public static class ContainExec
 {
@@ -55,6 +61,12 @@ public static class ContainExec
 
     /// <summary>The option asking the program become inside Landlock's scope of abstract sockets and signals, on Linux (<see cref="Landlock.Scope"/>).</summary>
     public const string ScopeOption = "--scope";
+
+    /// <summary>
+    /// The option asking that the console the program is started in be UTF-8, on Windows: the step's own too, which the
+    /// process runner gave it for the program alone (<see cref="ProcessRequest.Utf8Console"/>).
+    /// </summary>
+    public const string Utf8Option = "--utf8";
 
     /// <summary>The option naming the channel the step says whether the program started on.</summary>
     public const string StatusOption = "--status";
@@ -110,6 +122,9 @@ public static class ContainExec
         /// <summary>Entering Landlock's scope of abstract sockets and signals.</summary>
         Scope,
 
+        /// <summary>Making the program's console UTF-8.</summary>
+        Console,
+
         /// <summary>Starting, or becoming, the program.</summary>
         Start,
     }
@@ -121,6 +136,7 @@ public static class ContainExec
     /// <param name="job">The name of the Windows job object to join, for full containment there.</param>
     /// <param name="group">Whether a process group of one's own is the containment asked for, apart from the terminal alone.</param>
     /// <param name="scope">Whether the program is become inside Landlock's scope of abstract sockets and signals, on Linux.</param>
+    /// <param name="utf8">Whether the program's console is made UTF-8, on Windows.</param>
     /// <param name="status">The name of the channel the process runner reads the start from.</param>
     /// <param name="starter">The process that started the step, by its id: the process runner, which listens on the channel.</param>
     /// <param name="program">The program, by its resolved path.</param>
@@ -130,7 +146,7 @@ public static class ContainExec
     /// (<see cref="Waits.SaidEvery"/>): before the program starts, the step's streams are its own.
     /// </param>
     /// <returns>The program's own exit code, or <see cref="Failed"/> where the step did not start it.</returns>
-    public static int Run(string? job, bool group, bool scope, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
+    public static int Run(string? job, bool group, bool scope, bool utf8, string? status, int? starter, string program, IReadOnlyList<string> arguments, TextWriter error)
     {
         ArgumentNullException.ThrowIfNull(program);
         ArgumentNullException.ThrowIfNull(arguments);
@@ -148,6 +164,12 @@ public static class ContainExec
             return Failed;
         }
 
+        // The console alone: there is no channel inside what isolates the program, and nothing to place.
+        if (utf8 && !group && !scope && (job, status, starter) is (null, null, null))
+        {
+            return IsWhole(program, error) ? Containment.InUtf8Console(program, arguments, error) : Failed;
+        }
+
         if (string.IsNullOrEmpty(status))
         {
             error.WriteLine($"contain-exec was given no '{StatusOption}'; it takes the channel the process runner reads the start from.");
@@ -160,11 +182,8 @@ public static class ContainExec
             return Failed;
         }
 
-        if (!Path.IsPathFullyQualified(program))
+        if (!IsWhole(program, error))
         {
-            // Nothing is looked up here: a name would be found on a PATH the process runner never
-            // chose, and started by rules no other start follows.
-            error.WriteLine($"contain-exec was given '{program}', which is no whole path; the process runner names every program by its whole path.");
             return Failed;
         }
 
@@ -194,8 +213,24 @@ public static class ContainExec
 
         using (channel)
         {
-            return Containment.Place(job, group, scope, program, arguments, channel, error);
+            return Containment.Place(job, group, scope, utf8, program, arguments, channel, error);
         }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="program"/> is a whole path, said on <paramref name="error"/> where it is not. Nothing is
+    /// looked up here: a name would be found on a PATH the process runner never chose, and started by rules no other start
+    /// follows.
+    /// </summary>
+    private static bool IsWhole(string program, TextWriter error)
+    {
+        if (Path.IsPathFullyQualified(program))
+        {
+            return true;
+        }
+
+        error.WriteLine($"contain-exec was given '{program}', which is no whole path; the process runner names every program by its whole path.");
+        return false;
     }
 
     /// <summary>What the step says where its starter ended before the step reached the channel it listened on.</summary>
@@ -261,6 +296,7 @@ public static class ContainExec
         Stage.Group => "join a group of its own",
         Stage.Job => "join the job object that contains it",
         Stage.Scope => "enter Landlock's scope of abstract sockets and signals",
+        Stage.Console => "make its console UTF-8",
         _ => "start it",
     };
 

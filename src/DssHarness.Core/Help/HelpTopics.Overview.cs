@@ -50,6 +50,7 @@ public static partial class HelpTopics
         builder.AppendLine($"  {ToolPackage.Command} test                    Build and test every selected leg");
         builder.AppendLine($"  {ToolPackage.Command} run <runner>            Run a predefined runner across its legs");
         builder.AppendLine($"  {ToolPackage.Command} check-mutations         Prove each selected leg's tests can fail, arm by arm");
+        builder.AppendLine($"  {ToolPackage.Command} {AffectedProof.CommandName}    Prove the tests an item's changes select miss none they break");
         builder.AppendLine($"  {ToolPackage.Command} clean                   Remove legs' builds, mutation workers and copies");
         builder.AppendLine($"  {ToolPackage.Command} up <name>               Bring a set-up up; '{ToolPackage.Command} down <name>' brings it down");
         builder.AppendLine($"  {ToolPackage.Command} list-worktree           Show worktrees and the copies hosts keep of them");
@@ -135,6 +136,12 @@ public static partial class HelpTopics
         builder.AppendLine("         its report");
         builder.AppendLine($"    {MutationService.NothingRuns,3}  no selected leg can run, and no failure turned one away: incomplete, since");
         builder.AppendLine($"         {LegsExit.Unavailable} is an arm violated here");
+        builder.AppendLine();
+        builder.AppendLine($"  {AffectedProof.CommandName}");
+        builder.AppendLine($"    {HarnessExit.CommandFailed,3}  failed: an arm was missed - what its change selects did not run a test it");
+        builder.AppendLine("         reddened; fix the graph, the walk or the unit match at its cause, with a fixture");
+        builder.AppendLine($"    {LegExit.Unwitnessed,3}  unwitnessed: an arm could not be judged - it did not apply, its mutant did not");
+        builder.AppendLine("         build, a run wrote no report, or a test its C rows name did not redden");
         builder.AppendLine();
         builder.AppendLine($"  {FlowService.RunCommand}, {FlowService.ResumeCommand}, {FlowService.AnswerCommand}");
         builder.AppendLine($"    {FlowExit.Paused,3}  paused: a question waits - a step's, or the budget's at its reserve - for {FlowService.AnswerCommand}");

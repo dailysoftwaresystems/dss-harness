@@ -36,6 +36,9 @@ public sealed record FoldIntent(FoldLedger Ledger, OrchestratorLayout Layout, st
     /// <param name="tree">The hold of the main tree's lock the write is made under.</param>
     public void Writing(MachineWideHold tree) => Ledger.Writing(Layout, Id, tree);
 
+    /// <summary>Writes down what the write, once it began, leaves at each path as it goes (<see cref="FoldLedger.WritesOf"/>).</summary>
+    internal FoldWrites Writes() => Ledger.WritesOf(Layout, Id);
+
     /// <summary>Records what the write left at each path (<see cref="FoldLedger.WrittenAsync"/>).</summary>
     /// <param name="main">The main tree's root.</param>
     /// <param name="tree">The hold of the main tree's lock the write was made under, still held.</param>
@@ -51,7 +54,11 @@ public sealed record FoldIntent(FoldLedger Ledger, OrchestratorLayout Layout, st
 /// after; then what became of it once the verb answered. A crash or a throw that leaves an entry unsettled is settled by
 /// the step - from what the verb recorded, where it did; as found, where it never began to write; and only for a crash
 /// part way through the write itself, or an intent an earlier release wrote, whose verb recorded nothing of its write,
-/// from the tree, read under that lock and marked so. And a commit's staged set,
+/// from the tree, read under that lock and marked so. What each entry took of its agent's own change is kept with it,
+/// written before its intent is - and so is each time that change left the agent otherwise (<see cref="Move"/>) - for
+/// nothing can tell it once it is shared; what a fold cut off before that told and wrote, which its agent still holds as
+/// its own, is told again, and which fold's that is is recorded as the next one's write begins
+/// (<see cref="Flow.ToldAgain"/>). And a commit's staged set,
 /// written before its first <c>git add</c> and marked committed - with each fold path it took - or unstaged after, or
 /// left staged with the commit made of it where that commit was not the set's alone.
 /// </summary>
@@ -63,7 +70,9 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <summary>
     /// Appends the intent of one fold: every path <paramref name="planned"/> writes, merges, removes, and every registry
     /// file its rows change, each with the digest the main tree holds there now - written before the verb is called, and
-    /// saying that its verb records its own write (<see cref="FlowFoldEntry.RecordsWrite"/>).
+    /// saying that its verb records its own write (<see cref="FlowFoldEntry.RecordsWrite"/>). What its agent changed
+    /// itself is kept under the entry's id first (<see cref="FlowFoldEntry.Told"/>), in the same section of the run: no
+    /// entry names what is not kept.
     /// </summary>
     /// <param name="layout">The run's orchestrator.</param>
     /// <param name="main">The main tree's root.</param>
@@ -72,6 +81,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="type">The step's type: <c>fold</c> or <c>delete-agent</c>.</param>
     /// <param name="agent">The agent whose work it folds.</param>
     /// <param name="planned">What its dry run named, which its apply is held to.</param>
+    /// <param name="changes">What its agent changed itself, as <paramref name="planned"/> weighed it (<see cref="ItemChanges"/>).</param>
     /// <param name="cancellationToken">Cancels the reads before anything is written.</param>
     /// <returns>The id of the entry written.</returns>
     public async Task<string> IntendAsync(
@@ -82,10 +92,12 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         string type,
         string agent,
         AgentPlanned planned,
+        FlowOwnChanges changes,
         CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(layout);
         ArgumentNullException.ThrowIfNull(planned);
+        ArgumentNullException.ThrowIfNull(changes);
 
         var paths = new List<FlowFoldPath>();
 
@@ -94,22 +106,65 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
             paths.Add(new FlowFoldPath(path, what, await FileContentHash.OfFileAsync(fileSystem, Path.Combine(main, path), cancellationToken).ConfigureAwait(false)));
         }
 
-        var written = store.UpdateFolds(layout, ledger => ledger with
+        var written = store.UpdateFolds(layout, ledger =>
         {
-            Folds =
-            [
-                .. ledger.Folds,
-                new FlowFoldEntry(FlowFoldEntry.IdOf(ledger.Folds.Count + 1), instance, attempt, type, agent, FlowFoldEntry.Intended, clock.GetUtcNow(), paths, planned.Rows, RecordsWrite: true),
-            ],
+            var id = FlowFoldEntry.IdOf(ledger.Folds.Count + 1);
+            store.WriteOwnChanges(layout, id, changes);
+
+            return ledger with
+            {
+                Folds =
+                [
+                    .. ledger.Folds,
+                    new FlowFoldEntry(id, instance, attempt, type, agent, FlowFoldEntry.Intended, clock.GetUtcNow(), paths, planned.Rows, RecordsWrite: true, Told: true),
+                ],
+            };
         });
 
         return written.Folds[^1].Id;
     }
 
     /// <summary>
+    /// Appends that the agent's own change of each of <paramref name="paths"/> is about to leave it other than by a fold
+    /// of the run (<see cref="FlowOwnMove"/>), before whatever takes it writes anything: what it changed there kept under
+    /// the entry's id first, where a step of the run told it.
+    /// </summary>
+    /// <param name="layout">The run's orchestrator.</param>
+    /// <param name="instance">The step instance that takes it; null for a command run by hand.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="paths">The paths, at least one.</param>
+    /// <param name="told">What it changed there, as a step told it; null for a command run by hand, which told none, and where a step could not weigh it.</param>
+    /// <returns>The id of the entry written.</returns>
+    public string Move(OrchestratorLayout layout, string? instance, string agent, IReadOnlyList<string> paths, FlowOwnChanges? told)
+    {
+        ArgumentNullException.ThrowIfNull(layout);
+        ArgumentNullException.ThrowIfNull(paths);
+
+        var written = store.UpdateFolds(layout, ledger =>
+        {
+            var id = FlowOwnMove.IdOf(ledger.Moves.Count + 1);
+
+            if (told is not null)
+            {
+                store.WriteOwnChanges(layout, id, told);
+            }
+
+            return ledger with
+            {
+                Moves = [.. ledger.Moves, new FlowOwnMove(id, instance, agent, clock.GetUtcNow(), ledger.Folds.LastOrDefault()?.Id, paths, told is null ? null : true)],
+            };
+        });
+
+        return written.Moves[^1].Id;
+    }
+
+    /// <summary>
     /// Records, for the verb, that the write of the fold <paramref name="id"/> begins: written under
     /// <paramref name="tree"/>, the hold of the main tree's lock the write is made under, right before its first write - so
-    /// an intent a crash leaves without it never began to write, and is settled as it found each path.
+    /// an intent a crash leaves without it never began to write, and is settled as it found each path. That it began stands
+    /// for good (<see cref="FlowFoldEntry.Began"/>): from here what its agent changed counts as folded, whatever its write
+    /// left unwritten. With it goes what of that change a fold cut off before this one told and wrote already
+    /// (<see cref="FlowFoldEntry.Again"/>): under that lock no other fold writes, and both trees are what was weighed.
     /// </summary>
     /// <param name="layout">The run's orchestrator.</param>
     /// <param name="id">The entry's id, as <see cref="IntendAsync"/> gave it.</param>
@@ -121,8 +176,22 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(layout);
         Held(tree);
 
-        Replace(layout, Of(layout, id, FlowFoldEntry.Intended) with { State = FlowFoldEntry.Writing });
+        store.UpdateFolds(layout, ledger =>
+        {
+            var intended = Standing(ledger, id, FlowFoldEntry.Intended);
+            var again = intended.Told == true ? ToldAgain.Of(store, layout, ledger, intended.Agent, () => store.ReadOwnChanges(layout, id)) : [];
+
+            return Replaced(ledger, intended with { State = FlowFoldEntry.Writing, Began = intended.Told, Again = again.Count > 0 ? again : null });
+        });
     }
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/>, once it began (<see cref="Writing"/>), writes down of itself as it
+    /// goes: the only record, once it is cut off, of what it is certain to have written.
+    /// </summary>
+    /// <param name="layout">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    internal FoldWrites WritesOf(OrchestratorLayout layout, string id) => new(store, layout, id);
 
     /// <summary>
     /// Records, for the verb, what the write of the fold <paramref name="id"/> left at each path its intent names - read
@@ -141,7 +210,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         ArgumentNullException.ThrowIfNull(layout);
         Held(tree);
 
-        var entry = Of(layout, id, FlowFoldEntry.Writing);
+        var entry = Standing(store.ReadFolds(layout), id, FlowFoldEntry.Writing);
 
         Replace(layout, entry with { State = FlowFoldEntry.Written, SettledAt = clock.GetUtcNow(), Paths = await HeldAsync(main, entry.Paths).ConfigureAwait(false) });
     }
@@ -182,7 +251,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
         var state = exitCode switch
         {
-            HarnessExit.Success => "applied",
+            HarnessExit.Success => FlowFoldEntry.Applied,
             HarnessExit.Incomplete => "stopped",
             _ when !wrote && HarnessExit.RefusesTheRun(exitCode) => FlowFoldEntry.Refused,
             _ => FlowFoldEntry.Failed,
@@ -201,7 +270,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// found each path; and only what the tree alone can tell (<see cref="FlowFoldEntry.WrittenUnrecorded"/>) - a fold cut
     /// off part way through its write, which recorded that it began and nothing after, or an intent an earlier release
     /// wrote, whose verb recorded nothing of its write and may have written all of it - is read from the main tree, under
-    /// the main tree's lock, so never a file a side-task's write or command is part way through, and marked so
+    /// the main tree's lock, so never a file a side-task's write or leg is part way through, and marked so
     /// (<see cref="FlowFoldEntry.ReadFromTree"/>): what a side-task wrote between the crash and the read cannot be told from
     /// the fold's. The lock is taken only for such a read; its callers hold none, and nothing it calls takes one.
     /// </summary>
@@ -221,7 +290,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         var settled = new List<FlowFoldEntry>();
 
         using var tree = left.Any(entry => entry.WrittenUnrecorded)
-            ? await MainTreeWriteLock.HoldAsync(main, cancellationToken).ConfigureAwait(false) ?? throw new OperationCanceledException(cancellationToken)
+            ? await MainTreeWriteLock.TakeAsync(main, cancellationToken).ConfigureAwait(false)
             : null;
 
         foreach (var entry in left)
@@ -242,6 +311,22 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// <param name="entries">Settled entries of the ledger.</param>
     public static IReadOnlyList<string> Changed(IEnumerable<FlowFoldEntry> entries)
         => [.. entries.SelectMany(entry => entry.Paths).Where(path => path.Changed == true).Select(path => path.Path).Distinct(StringComparer.Ordinal)];
+
+    /// <summary>
+    /// Each commit <paramref name="ledger"/> holds that was made and took a fold of a step <paramref name="by"/> holds for,
+    /// oldest first. A staged set, or one git refused, names none: a commit entry names its commit exactly where it is
+    /// committed (<see cref="FlowCommitEntry.Problem"/>), which is all that is read here.
+    /// </summary>
+    /// <param name="ledger">The run's ledger; null where it holds none.</param>
+    /// <param name="by">Whether a fold of that step's instance counts.</param>
+    public static IReadOnlyList<string> CommitsOf(FlowFoldLedgerFile? ledger, Func<string, bool> by)
+    {
+        ArgumentNullException.ThrowIfNull(by);
+
+        var folds = (ledger?.Folds ?? []).Where(fold => by(fold.Instance)).Select(fold => fold.Id).ToHashSet(StringComparer.Ordinal);
+
+        return [.. (ledger?.Commits ?? []).Where(commit => commit.Folds.Any(folds.Contains)).Select(commit => commit.Sha).OfType<string>()];
+    }
 
     /// <summary>
     /// The settled folds of <paramref name="ledger"/> whose changed paths the run's codebase graph has not taken yet - a
@@ -490,7 +575,8 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
     /// what each holds: the blob git add would record for its file (<see cref="IGitClient.ListStagedIdsAsync"/> - its
     /// carriage returns kept where the index holds the path with them, as git keeps them) against the one HEAD holds at
     /// the path (<see cref="IGitClient.HeldAtAsync"/>), and no file against none - never by git's status, which does not
-    /// look at a path marked assume-unchanged or skip-worktree, and would read its change as none. The one answer to
+    /// look at a path marked assume-unchanged or skip-worktree, and would read its change as none. A path below a link is
+    /// none the tree holds, and neither this nor git looks it up there. The one answer to
     /// whether HEAD holds a fold's path as the tree does: whether a run is unfinished (<see cref="Uncommitted"/>), and
     /// whether a commit step finds a path committed - by hand, or by an attempt of its own a crash cut off. Nothing is
     /// written.
@@ -522,7 +608,7 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
         var head = await git.ResolveCommitAsync(main, "HEAD", cancellationToken).ConfigureAwait(false);
         var held = head is null ? null : await git.HeldAtAsync(main, head, asked, cancellationToken).ConfigureAwait(false);
-        var files = asked.Where(path => fileSystem.KindOf(Path.Combine(main, path)) == PathKind.File).ToList();
+        var files = asked.Where(path => !UnfollowedFiles.IsBelowLink(fileSystem, main, path) && fileSystem.KindOf(Path.Combine(main, path)) == PathKind.File).ToList();
         var stored = await git.ListStagedIdsAsync(main, files, cancellationToken).ConfigureAwait(false);
         var now = files.Select((path, at) => (path, at)).ToDictionary(file => file.path, file => stored[file.at], StringComparer.Ordinal);
 
@@ -561,8 +647,8 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
 
     /// <summary>The entry <paramref name="id"/>, which must stand <paramref name="state"/>.</summary>
     /// <exception cref="HarnessException">It does not: the engine's fault (<see cref="HarnessExit.InternalError"/>).</exception>
-    private FlowFoldEntry Of(OrchestratorLayout layout, string id, string state)
-        => store.ReadFolds(layout)?.Of(id) is { RecordsWrite: true } entry && entry.State == state
+    private static FlowFoldEntry Standing(FlowFoldLedgerFile? ledger, string id, string state)
+        => ledger?.Of(id) is { RecordsWrite: true } entry && entry.State == state
             ? entry
             : throw new HarnessException(HarnessExit.InternalError, $"the run's ledger of its folds holds no fold '{id}' standing {state} whose verb records its write");
 
@@ -600,9 +686,9 @@ public sealed class FoldLedger(OrchestrationStore store, IFileSystem fileSystem,
         => path with { Left = digest, Changed = !string.Equals(digest, path.Before, StringComparison.Ordinal) };
 
     /// <summary>Writes <paramref name="entry"/> over the one of its id, inside the run's own section.</summary>
-    private void Replace(OrchestratorLayout layout, FlowFoldEntry entry)
-        => store.UpdateFolds(layout, ledger => ledger with
-        {
-            Folds = [.. ledger.Folds.Select(fold => string.Equals(fold.Id, entry.Id, StringComparison.Ordinal) ? entry : fold)],
-        });
+    private void Replace(OrchestratorLayout layout, FlowFoldEntry entry) => store.UpdateFolds(layout, ledger => Replaced(ledger, entry));
+
+    /// <summary><paramref name="ledger"/> with <paramref name="entry"/> in place of the one of its id.</summary>
+    private static FlowFoldLedgerFile Replaced(FlowFoldLedgerFile ledger, FlowFoldEntry entry)
+        => ledger with { Folds = [.. ledger.Folds.Select(fold => string.Equals(fold.Id, entry.Id, StringComparison.Ordinal) ? entry : fold)] };
 }

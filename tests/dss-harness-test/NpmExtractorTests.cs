@@ -50,9 +50,21 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
         }
         """;
 
+    private const string Tools = """
+        {
+          "files": ["dist", "types/*", "!dist/test"],
+          "scripts": { "test": "jest --config ../geometry/package.json && node -r ./setup" },
+          "jest": { "rootDir": "src", "setupFiles": ["<rootDir>/setup", "./other.js"] }
+        }
+        """;
+
     /// <inheritdoc/>
     public override IReadOnlyList<CodeGraphFixture> Fixtures { get; } =
     [
+        new("packages/tools/package.json", Tools)
+        {
+            Edges = [new("file:packages/tools/package.json", "file:packages/geometry/package.json", CodeEdgeKinds.Imports, 3, CodeConfidences.Exact)],
+        },
         new("package.json", Workspace)
         {
             Nodes = [new("npm:package.json", CodeNodeKinds.Project, (1, 9))],
@@ -68,6 +80,11 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             Nodes = [new("npm:packages/geometry/package.json", CodeNodeKinds.Project, (1, 5))],
             Edges = [new("npm:packages/geometry/package.json", "npm:packages/shapes/package.json", CodeEdgeKinds.ProjectReference, 4, CodeConfidences.Unique)],
         },
+
+        // A manifest that is no object, and one whose jest section's projects name their files from their own rootDir - one
+        // the reader cannot tell - so a change of what it says of either is a change of its stored extract.
+        new("broken/package.json", "[\"shapes\"]\n"),
+        new("rooted/package.json", "{\n  \"name\": \"rooted\",\n  \"jest\": {\n    \"rootDir\": \"src\",\n    \"setupFiles\": [\"<rootDir>/setup.js\"],\n    \"projects\": [{ \"rootDir\": 2, \"setupFiles\": [\"<rootDir>/other.js\"] }]\n  }\n}\n"),
     ];
 
     /// <summary>
@@ -134,7 +151,8 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
 
     /// <summary>
     /// A file that is no JSON object - one that does not parse, an array, nothing - is a project named by its file,
-    /// nothing in it read, the line it stops at marked dynamic; one with no name declares no address root and marks
+    /// nothing in it read, the line it stops at marked dynamic - a doubt of every change below the project, for what its
+    /// sections have its tools load first is not read; one with no name declares no address root and marks
     /// nothing. However deep it nests, it is read - a file nested a hundred arrays deep is an object like any other.
     /// </summary>
     [Fact]
@@ -152,7 +170,8 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
             Assert.Empty(extract.AddressRoots);
             var mark = Assert.Single(extract.Dynamic);
 
-            Assert.Equal((line, JsonOutline.NotAnObject), (mark.Line, mark.Kind));
+            Assert.Equal((line, JsonOutline.NotAnObject, true, true), (mark.Line, mark.Kind, mark.Unread, mark.ProjectWide));
+            Assert.Null(extract.Items);
             CodeGraphContract.Signed(new NpmExtractor(), extract, "package.json");
         }
 
@@ -253,6 +272,206 @@ public sealed class NpmExtractorTests : CodeGraphExtractorContractTests<NpmExtra
 
         return string.Join(' ', Read("package.json", text).AddressRoots.Where(root => root.Whole && root.Prefix == "p").Select(root => root.Directory).Except(Indexes));
     });
+
+    /// <summary>
+    /// A package imports what its tools look for, whether it parses or not: in its own directory what only they look for
+    /// there, and in it and each directory above it what the package managers, the workspaces' tools, the compilers that
+    /// look above and the runners do, each in every form it takes.
+    /// </summary>
+    [Fact]
+    public void WhatThePackagesToolsLookFor_IsImported_AtEachLevelWhereTheyLookThere()
+    {
+        string[] beside =
+        [
+            "node.config.json", ".env", ".env.local", ".env.test", ".env.test.local",
+            "test/mocha.opts",
+            "cypress/support/e2e.js", "cypress/support/e2e.jsx", "cypress/support/e2e.ts", "cypress/support/e2e.tsx",
+            "cypress/support/component.js", "cypress/support/component.jsx", "cypress/support/component.ts", "cypress/support/component.tsx",
+            "cypress/support/index.js", "cypress/support/index.jsx", "cypress/support/index.ts", "cypress/support/index.tsx",
+            "cypress/plugins/index.js", "cypress/plugins/index.ts",
+            ".babelrc", ".babelrc.js", ".babelrc.cjs", ".babelrc.mjs", ".babelrc.cts", ".babelrc.json",
+            "tsconfig.app.json", "tsconfig.base.json", "tsconfig.build.json", "tsconfig.lib.json", "tsconfig.node.json", "tsconfig.spec.json", "tsconfig.test.json",
+            .. Code("webpack.config"), .. Code("rollup.config"), .. Code("rspack.config"), ".parcelrc",
+            "angular.json", "project.json",
+            .. Code("next.config"), .. Code("nuxt.config"), .. Code("svelte.config"), .. Code("vue.config"), .. Code("astro.config"), .. Code("metro.config"), "metro.config.json",
+        ];
+        string[] above =
+        [
+            ".npmrc", "package-lock.json", "npm-shrinkwrap.json", ".yarnrc", ".yarnrc.yml", "yarn.lock", ".pnpmfile.cjs", "pnpm-lock.yaml", "pnpm-workspace.yaml",
+            "bun.lock", "bun.lockb", "bunfig.toml", ".node-version", ".nvmrc",
+            "lerna.json", "nx.json", "turbo.json",
+            .. Code("jest.config"), "jest.config.json", .. Code("vitest.config"), .. Code("vitest.workspace"), "vitest.workspace.json", .. Code("vite.config"), .. Code("playwright.config"),
+            "cypress.config.ts", "cypress.config.mjs", "cypress.config.cjs", "cypress.config.js", "cypress.config.mts", "cypress.config.cts", "cypress.json",
+            ".mocharc.js", ".mocharc.cjs", ".mocharc.mjs", ".mocharc.json", ".mocharc.jsonc", ".mocharc.yaml", ".mocharc.yml",
+            "spec/support/jasmine.json", "spec/support/jasmine.js", "spec/support/jasmine.mjs",
+            "spec/support/jasmine-browser.json", "spec/support/jasmine-browser.js", "spec/support/jasmine-browser.mjs",
+            "karma.conf.js", "karma.conf.cjs", "karma.conf.mjs", "karma.conf.ts", "karma.conf.coffee",
+            ".config/karma.conf.js", ".config/karma.conf.cjs", ".config/karma.conf.mjs", ".config/karma.conf.ts", ".config/karma.conf.coffee",
+            "babel.config.js", "babel.config.cjs", "babel.config.mjs", "babel.config.cts", "babel.config.ts", "babel.config.json",
+            ".swcrc", ".browserslistrc", "browserslist",
+            ".postcssrc", .. Code(".postcssrc"), ".postcssrc.json", ".postcssrc.yaml", ".postcssrc.yml", .. Code("postcss.config"),
+        ];
+
+        ProjectExtracts.Found(new NpmExtractor(), "package.json", "{}", beside, above);
+        ProjectExtracts.Found(new NpmExtractor(), "packages/shapes/package.json", "[", beside, above);
+
+        static IEnumerable<string> Code(string name) => new[] { "js", "cjs", "mjs", "ts", "cts", "mts" }.Select(extension => $"{name}.{extension}");
+    }
+
+    /// <summary>
+    /// A package imports each path its <c>babel</c>, <c>jest</c> and <c>mocha</c> sections load, however deep it is
+    /// written - one written as a path, from its directory or Jest's <c>rootDir</c>, as a module is looked for but never
+    /// as a directory's index, and one that only its extension says is a file as written - and none a key chooses files
+    /// by, passes over or measures, none that is a package, a pattern, a mapping's or an address, none of a tool that
+    /// only checks code, and none of its own entries.
+    /// </summary>
+    [Fact]
+    public void WhatAPackagesSectionsLoad_IsImported_AndNothingTheyChooseOrThePackageIs()
+    {
+        static string Module(int line, string path)
+            => $"{line.ToString(System.Globalization.CultureInfo.InvariantCulture)}: {path}{string.Concat(new[] { ".js", ".cjs", ".mjs", ".ts", ".cts", ".mts", ".jsx", ".tsx", ".json" }.Select(extension => $" | {path}{extension}"))}";
+
+        Assert.Equal(
+            [
+                Module(2, "babel-plugin"), Module(2, "../shared"),
+                Module(5, "../app/test/setup"), Module(5, "../app/mocks/style.js"), Module(6, "../app/local"), "6: ../app/reporter.js",
+                Module(10, "hooks"), "10: test/start.ts",
+            ],
+            ProjectExtracts.Written(new NpmExtractor(), "lib/package.json", """
+                {
+                  "babel": { "presets": ["@babel/env", ["./babel-plugin", {}], "../shared"], "only": ["./only.js"], "ignore": ["./ignored.js"] },
+                  "jest": {
+                    "rootDir": "../app", "preset": "ts-jest/presets/default", "testMatch": ["./a.test.js"], "roots": ["<rootDir>/src"], "coverageReporters": ["./coverage.js"],
+                    "setupFiles": ["<rootDir>/test/setup"], "moduleNameMapper": { "\\.css$": "<rootDir>/mocks/style.js", "^@/(.*)$": "<rootDir>/src/$1" },
+                    "transform": { "a": ["./local", { "b": "https://a.example/b.js" }] }, "reporters": ["default", "reporter.js", "./lib/**/*.js", "a b.js", ""],
+                    "collectCoverageFrom": ["./c.js"], "testPathIgnorePatterns": ["./d.js"], "testRegex": "./e.js", "maxWorkers": 2
+                  },
+                  "eslintConfig": { "extends": "./eslint.js" }, "main": "./main.js", "bin": { "run": "./bin.js" }, "types": "./main.d.ts", "browser": "./browser.js",
+                  "mocha": { "require": ["./hooks", "test/start.ts", "ts-node/register"], "spec": ["./f.js"], "watchFiles": ["./g.js"], "watch-files": ["./h.js"], "files": ["./i.js"], "include": ["./j.js"], "exclude": ["./k.js"] }
+                }
+                """));
+    }
+
+    /// <summary>
+    /// A package imports the file a script gives one of its tools by an option, written in one word with its value or as
+    /// the word after it, whatever its quotes and its separators: a configuration as written, and a module as one is
+    /// looked for. A compiler's project, and each it is told to build, is the file given or else the one in that
+    /// directory. An option of a command that names no such tool, one that names no file, a value that is another option
+    /// or no path, and a word that is no option's value give none.
+    /// </summary>
+    [Fact]
+    public void WhatAScriptGivesATool_IsImported_AndNothingAnyOtherCommandIsGiven()
+    {
+        string[] Given(string command) => ProjectExtracts.Written(new NpmExtractor(), "package.json", $$"""{ "scripts": { "test": "{{command}}" } }""");
+
+        foreach (var option in new[] { "-b", "--bootstrap", "--build", "-c", "-C", "--config", "--config-file", "--configFile", "--configuration", "--env-file", "--opts", "-p", "--project", "--tsconfig" })
+        {
+            Assert.Equal(["1: a/b.json"], Given($"cross-env A=b npx jest {option} a/b.json c/d.json"));
+            Assert.Equal(["1: a/b.json"], Given($"jest {option}=a/b.json"));
+        }
+
+        foreach (var option in new[] { "-r", "--require", "--import", "--loader", "--experimental-loader" })
+        {
+            Assert.Equal(["1: a.js | a.js.js | a.js.cjs | a.js.mjs | a.js.ts | a.js.cts | a.js.mts | a.js.jsx | a.js.tsx | a.js.json"], Given($"node {option} ./a.js b.js"));
+        }
+
+        Assert.Equal(["1: a.json", "1: b.json"], Given("node_modules\\\\.bin\\\\jest.cmd --config 'a.json' && mocha --config=\\\"b.json\\\""));
+        Assert.Equal(["1: a/b.json"], Given("./node_modules/.bin/vitest --config a\\\\b.json"));
+        Assert.Empty(Given("eslint -c a.json; jest | prettier --config b.json & tsc --watch c.json --outDir d.json"));
+        Assert.Empty(Given("jest --config --watch a.json -c *.json --project={a.json} --config=https://a.example/b.json --config /a.json --config C:/a.json"));
+        Assert.Equal(["1: a.json | a.json/tsconfig.json"], ProjectExtracts.Written(new NpmExtractor(), "package.json", "{ \"scripts\": { \"a\": [\"tsc -p a.json\", 1], \"b\": null } }"));
+
+        foreach (var compiler in new[] { "tsc", "vue-tsc" })
+        {
+            foreach (var option in new[] { "-b", "--build", "-p", "--project" })
+            {
+                Assert.Equal(["1: a/b | a/b/tsconfig.json"], Given($"npx {compiler} {option} ./a/b"));
+                Assert.Equal(["1: a/b | a/b/tsconfig.json"], Given($"{compiler} {option}=a/b"));
+            }
+        }
+
+        Assert.Equal(["1: a | a/tsconfig.json", "1: b | b/tsconfig.json", "1: c"], Given("tsc -b a --verbose b && jest -p c d"));
+        Assert.Equal(["1: a | a/tsconfig.json", "1: b.js"], Given("tsc -p a c --outDir d --config b.js; tsc e"));
+    }
+
+    /// <summary>Linked, a compiler given a project by its directory imports the configuration there.</summary>
+    [Fact]
+    public void Linked_AScriptThatBuildsTheProjectOfADirectory_ImportsItsConfiguration()
+        => Assert.Equal(
+            [("file:package.json", "file:packages/a/tsconfig.json", 1)],
+            Link(("package.json", "{ \"scripts\": { \"build\": \"tsc -b packages/a\" } }"), ("packages/a/tsconfig.json", "{}"))
+                .Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)));
+
+    /// <summary>
+    /// What can be no name is none: a package called by a blank or over several lines is named by its file and roots no
+    /// address, and a dependency so called is no reference. An address longer than any path is no root.
+    /// </summary>
+    [Fact]
+    public void WhatCanBeNoName_IsNone_AndAnAddressLongerThanAnyPathIsNoRoot()
+    {
+        const string Dependencies = """ "dependencies": { " ": "1", "\n": "1", "b": "1" } """;
+
+        foreach (var name in new[] { "\" \"", "\"a\\nb\"" })
+        {
+            var text = $"{{ \"name\": {name}, {Dependencies}}}";
+            var extract = Read("package.json", text);
+
+            Assert.Equal(("package.json", "package.json"), (Assert.Single(extract.Nodes).Name, extract.Nodes[0].Signature));
+            Assert.Equal(["b"], extract.References.Select(reference => reference.Name));
+            Assert.Empty(extract.AddressRoots);
+            Assert.Null(extract.WithDigests(text).Problem("npm", 1));
+        }
+
+        var longest = new string('a', ProjectFiles.LongestPath - 2);
+
+        Assert.Equal([$"{longest}/b"], Read("package.json", $$"""{ "name": "{{longest}}", "exports": { "./b": "./x.js", "./cc": "./y.js" } }""").AddressRoots
+            .Select(root => root.Prefix).Where(prefix => prefix != longest).Distinct());
+    }
+
+    /// <summary>
+    /// What a package's <c>files</c> list is what it takes in, from its directory: a directory's everything in it, those a
+    /// wildcard names among them, less each exclusion no later entry may bring back. One with no <c>files</c>, none, or
+    /// nothing in them takes nothing in.
+    /// </summary>
+    [Fact]
+    public void WhatAPackagesFilesList_IsWhatItTakesIn()
+    {
+        string[] Packed(string files) => ProjectExtracts.Items(Read("lib/package.json", $"{{\n\"files\": {files}\n}}").Items);
+
+        Assert.Equal(
+            ["2: dist, dist/**, lib/**, types/*.d.ts, types/*.d.ts/**, README.md, README.md/**, bin/** - dist/test, dist/test/**, **/*.map, **/*.map/**"],
+            Packed("""["!before", "/dist/", "./lib/*", "types/*.d.ts", "README.md", "bin/**", "!dist/test", "!**/*.map"]"""));
+        Assert.Equal(["2: **"], Packed("""["."]"""));
+        Assert.Equal(["2: **"], Packed("""["*"]"""));
+        Assert.Empty(Packed("""["", "!dist", "../out/../../up", 1]"""));
+        Assert.Empty(Packed("[]"));
+        Assert.Empty(Packed("\"dist\""));
+        Assert.Null(Read("package.json", "{}").Items);
+    }
+
+    /// <summary>
+    /// Linked, a package imports each configuration the tree holds, the first file a module is of those it is tried as,
+    /// and none of its own code; what it packs it includes.
+    /// </summary>
+    [Fact]
+    public void Linked_APackageImportsItsConfigurations_AndIncludesWhatItPacks()
+    {
+        var linked = Link(
+            ("package-lock.json", "{}"),
+            ("lib/package.json", "{\n  \"main\": \"./index.js\",\n  \"files\": [\"data\"],\n  \"jest\": { \"setupFiles\": [\"./setup\"] }\n}"),
+            ("lib/jest.config.js", "module.exports = {};"),
+            ("lib/setup.ts", "export {};"),
+            ("lib/setup/index.js", "exports.a = 1;"),
+            ("lib/index.js", "exports.b = 1;"),
+            ("lib/data/a.json", "{}"));
+
+        Assert.Equal(
+            [("file:lib/package.json", "file:lib/jest.config.js", 1), ("file:lib/package.json", "file:lib/setup.ts", 4), ("file:lib/package.json", "file:package-lock.json", 1)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Imports).Select(edge => (edge.From, edge.To, edge.Line)).OrderBy(edge => edge.To, StringComparer.Ordinal));
+        Assert.Equal(
+            [new CodeEdge("npm:lib/package.json", new CodeFileSet("lib/data/**").Id, CodeEdgeKinds.Includes, 3, CodeConfidences.Exact)],
+            linked.Edges.Where(edge => edge.Kind == CodeEdgeKinds.Includes));
+    }
 
     private static FileExtract Read(string path, string text) => new NpmExtractor().Extract(new CodeFileInput(path, text));
 

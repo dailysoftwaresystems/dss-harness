@@ -39,7 +39,7 @@ namespace DssHarness.Core.Orchestration;
 /// &lt;step&gt;/graph.jsonl          a reason step that has a codebase graph: one line for each call of the graph tool; nothing writes it yet
 /// &lt;step&gt;/graph-pages/         a reason step given the graph tool or read_result: the whole result of each graph ask of more than one page, and where each page of a call's whole result begins, which their later pages read
 /// &lt;step&gt;/working-set.json     a reason step that has a codebase graph: the nodes it edited, served, read and found, which seed the packs of the steps after it; nothing writes it yet
-/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others: one target's fold.json
+/// &lt;step&gt;/targets/&lt;agent&gt;/     a refresh or a rebase of others or of source: one target's fold.json
 /// &lt;step&gt;/web.jsonl            a step whose agent asks the web: each address and each search source asked, decided before it was asked and what it answered; written by every client whose step has the web
 /// &lt;step&gt;/denials.jsonl        a step whose agent's calls the engine decides, on every client: each call the policy refused, with its rule
 /// &lt;step&gt;/tool-results/call-&lt;digest&gt;.txt   a step whose agent's calls the engine decides, on every client: an answer longer than a page, whole, named by the digest of the call's id, which read_result gives a page at a time
@@ -50,6 +50,8 @@ namespace DssHarness.Core.Orchestration;
 /// questions.json              every question the run raised and every answer it was given
 /// updates.json                every plan update the run has taken, and what became of it
 /// folds.json                  the run's write-ahead ledger of its folds, and of each commit a commit step staged of them
+/// changes/&lt;id&gt;.json           what one entry of that ledger - a fold, or a refresh or a rebase - took of its agent's own change: each declaration, file and doubt, both sides of each file by their digests, and what reached anything it took out
+/// changes/contents/&lt;sha256&gt;   the bytes of each side those name, and of each side of unfolded work asked for, kept once whatever names them
 /// pre-existing-issues.json    each pre-existing issue the run listed
 /// affected-tests.json         the test units each test step that keeps them ran, under the key it names, written before its legs run
 /// events.jsonl                the run's events, one JSON object to a line
@@ -219,6 +221,24 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string StepLedgerFileName = "ledger.json";
 
     /// <summary>
+    /// The name of the file a work item's test step keeps, in its directory, what it asked of its item's changes before any
+    /// of its legs ran (<see cref="Testing.Affected.AffectedAsk"/>), whole - even where the step was then skipped.
+    /// </summary>
+    public const string AffectedAskFileName = "affected-ask.json";
+
+    /// <summary>
+    /// The name of the file a test step keeps, in its directory, what its red legs were proved of - who broke each red
+    /// test (<see cref="Flow.FlowProof"/>) - written as each run of the proof ends, and whole once it ended.
+    /// </summary>
+    public const string ProofFileName = "proof.json";
+
+    /// <summary>
+    /// The name of the directory a test step keeps, in its directory, the ledger of each run its proof made, each under its
+    /// number from 1 (<see cref="Flow.FlowProofRun.Number"/>).
+    /// </summary>
+    public const string ProofDirectoryName = "proof";
+
+    /// <summary>
     /// The name of the directory a leg step in an agent's worktree keeps, whole, the log of each red leg's phase that did
     /// not pass, as <c>&lt;leg&gt;.&lt;phase&gt;.log</c>, in its directory.
     /// </summary>
@@ -227,6 +247,18 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>The name of the run's write-ahead ledger of its folds, and of each commit a commit step staged of them.</summary>
     public const string FoldsFileName = "folds.json";
 
+    /// <summary>
+    /// The directory, in the run's own, each entry of its ledger of folds keeps what its agent changed itself in, as
+    /// <c>&lt;id&gt;.json</c>, and each fold what its write wrote, as <c>&lt;id&gt;.jsonl</c>.
+    /// </summary>
+    public const string OwnChangesDirectoryName = "changes";
+
+    /// <summary>
+    /// The directory, in <see cref="OwnChangesDirectoryName"/>, the bytes of each side of an agent's own change are kept in,
+    /// each as a file named by its SHA-256. No entry's id is its name, so none is ever kept over it.
+    /// </summary>
+    public const string OwnContentsDirectoryName = "contents";
+
     /// <summary>The name of the file a <c>commit</c> step writes the message it commits with to, in its directory, as <c>git commit -F</c> reads it.</summary>
     public const string StepCommitMessageFileName = "commit-message.txt";
 
@@ -234,7 +266,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     public const string StepPullRequestBodyFileName = "pull-request-body.md";
 
     /// <summary>
-    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of <c>others</c>:
+    /// The name of the file a fold family step keeps in its directory - or in its target's, for a step of targets:
     /// what its dry run named and stood, the question it asked, each consent it was given and how its apply ended.
     /// </summary>
     public const string StepFoldFileName = "fold.json";
@@ -257,7 +289,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public const string StepWorkingSetFileName = "working-set.json";
 
-    /// <summary>The name of the directory a refresh or a rebase of <c>others</c> keeps one directory for each target in, in its own.</summary>
+    /// <summary>The name of the directory a step of targets keeps one directory for each target in, in its own.</summary>
     public const string StepTargetsDirectoryName = "targets";
 
     /// <summary>The directory a run's codebase graph is kept in: made from the tree, and made again whenever asked.</summary>
@@ -526,6 +558,20 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// </summary>
     public string TempDirectory => Path.Combine(Directory, Repository.HarnessLayout.OrchestratorTempDirectoryName);
 
+    /// <summary>
+    /// The name of the copy the main tree's red tests are run again in without one work item's changes, in the run's temp
+    /// (<see cref="RerunCopy"/>); an agent's is this name, a dash and the agent's, so no agent's name makes one the other's.
+    /// </summary>
+    public const string RerunCopyName = "rerun";
+
+    /// <summary>
+    /// Where the copy of the tree of <paramref name="agent"/> - or of the main tree, for none - is kept that its red tests are
+    /// run again in without one work item's changes (<see cref="Flow.RerunTree"/>): in the run's temp, beside the copies a
+    /// sweep makes, kept warm while the agent lives and taken away by its deletion, and with the run's.
+    /// </summary>
+    /// <param name="agent">The agent whose tree it is a copy of; null for the main tree.</param>
+    public string RerunCopy(string? agent) => Path.Combine(TempDirectory, agent is null ? RerunCopyName : $"{RerunCopyName}-{agent}");
+
     /// <summary>Where a launch of the run at <paramref name="runDirectory"/> keeps its temporary directory: the name the
     /// launch is known by, in the run's temp.</summary>
     /// <param name="runDirectory">The run's own directory.</param>
@@ -611,6 +657,27 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// the fold left; and of each commit a commit step staged of them, and what became of it.
     /// </summary>
     public string FoldsFile => Path.Combine(Directory, FoldsFileName);
+
+    /// <summary>
+    /// What the entry <paramref name="id"/> of the run's ledger of its folds took of its agent's own change, written before
+    /// the ledger names it and kept for the run's life: no later tree can tell it.
+    /// </summary>
+    /// <param name="id">The entry's id: a fold's, or a move's.</param>
+    public string OwnChangesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".json");
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, beside what it took: a line for
+    /// each path it wrote, and one more before it records what both trees hold as shared.
+    /// </summary>
+    /// <param name="id">The fold's id.</param>
+    public string FoldWritesFile(string id) => Path.Combine(Directory, OwnChangesDirectoryName, id + ".jsonl");
+
+    /// <summary>
+    /// The bytes of the side of an agent's own change <paramref name="digest"/> names, kept for the run's life: written
+    /// before any record names it, once whatever names it, and never again while it holds them.
+    /// </summary>
+    /// <param name="digest">Their SHA-256.</param>
+    public string OwnContentFile(string digest) => Path.Combine(Directory, OwnChangesDirectoryName, OwnContentsDirectoryName, digest);
 
     /// <summary>The run's codebase graph: derived from the tree, so removed with the run and kept by nothing else.</summary>
     public string GraphDirectory => Path.Combine(Directory, GraphDirectoryName);
@@ -732,7 +799,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <param name="stepDirectory">The step's own directory.</param>
     public static string HandedDirectory(string stepDirectory) => Path.Combine(stepDirectory, HandedDirectoryName);
 
-    /// <summary>Where a refresh or a rebase of <c>others</c> kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
+    /// <summary>Where a step of targets kept at <paramref name="stepDirectory"/> keeps what it did to <paramref name="agent"/>.</summary>
     /// <param name="stepDirectory">The step's own directory.</param>
     /// <param name="agent">The target's name.</param>
     public static string TargetDirectory(string stepDirectory, string agent) => Path.Combine(stepDirectory, StepTargetsDirectoryName, agent);
@@ -765,12 +832,13 @@ public sealed record OrchestratorLayout(string Name, string Directory)
 
     /// <summary>
     /// The places of a run's own directory, and of each agent's in it, whose writers keep bytes as they came - copied in,
-    /// or written by an agent, its commands or a provider - never through the mask a session keeps the run's records
+    /// or written by an agent, its tools or a provider - never through the mask a session keeps the run's records
     /// through: each agent's Claude transcripts, its scratch and task files, the plans, the files the run's file inputs
-    /// were given, the run's artifacts, the remote workflows' files as they were fetched; and of each agent the bytes of
-    /// each file it was handed from the main tree, the anchor rows it files, what its worktree's evidence roots held, and
-    /// its conversations with an API client, whose messages are the provider's own bytes. The one owner of the set, beside
-    /// the places it is of (<see cref="AttemptPlacesKeptAsTheyCame"/> for the places of an attempt's directory).
+    /// were given, the run's artifacts, the remote workflows' files as they were fetched, and both sides of each file an
+    /// agent changed itself; and of each agent the bytes of each file it was handed from the main tree, the anchor rows it
+    /// files, what its worktree's evidence roots held, and its conversations with an API client, whose messages are the
+    /// provider's own bytes. The one owner of the set, beside the places it is of
+    /// (<see cref="AttemptPlacesKeptAsTheyCame"/> for the places of an attempt's directory).
     /// </summary>
     public static IReadOnlyList<RunPlace> RunPlacesKeptAsTheyCame { get; } =
     [
@@ -780,6 +848,7 @@ public sealed record OrchestratorLayout(string Name, string Directory)
         new(HarnessLayout.OrchestratorInputsDirectoryName, "the files the run's file inputs were given, copied"),
         new(HarnessLayout.OrchestratorArtifactsDirectoryName, "the run's artifacts"),
         new(RemoteWorkflowsDirectoryName, "the remote workflows' files, as they were fetched"),
+        new($"{OwnChangesDirectoryName}/{OwnContentsDirectoryName}", "both sides of each file an agent changed itself, as its trees held them"),
         new($"{AgentsDirectoryName}/*/{SharedDirectoryName}", "the bytes of each file an agent was handed from the main tree"),
         new($"{AgentsDirectoryName}/*/{RowsDirectoryName}", "the anchor rows an agent files"),
         new($"{AgentsDirectoryName}/*/{EvidenceDirectoryName}", "what an agent's worktree's evidence roots held, copied"),
@@ -805,14 +874,14 @@ public sealed record OrchestratorLayout(string Name, string Directory)
     /// <summary>
     /// The places of an attempt's directory (<see cref="AttemptDirectories"/>) whose writers keep bytes as they came: each
     /// red leg's phase log and each red CI job's log, copied - masked, where at all, by the runner's values alone, never by
-    /// the session's - and each red leg's log a measure call kept; what the attempt's agent was handed to read, its skills
+    /// the session's - and each red leg's log a leg tool's call kept; what the attempt's agent was handed to read, its skills
     /// and the copies its continuation record names, red legs' logs among them; a side agent's work directory and its
     /// conversations with an API client; and the continuation record itself, which quotes red legs' lines as they came.
     /// </summary>
     public static IReadOnlyList<RunPlace> AttemptPlacesKeptAsTheyCame { get; } =
     [
         new(StepLogsDirectoryName, "each red leg's phase log and each red CI job's log, copied"),
-        new($"{Agents.AgentMeasureSupport.RecordsDirectoryName}/*/{StepLogsDirectoryName}", "each red leg's phase log a measure call kept"),
+        .. Agents.AgentLegCalls.Directories.Select(tool => new RunPlace($"{tool.Directory}/*/{StepLogsDirectoryName}", $"each red leg's phase log a {tool.Tool} call kept")),
         new(HandedDirectoryName, "what the attempt's agent was handed to read: its skills, and the copies its continuation record names"),
         new(WorkDirectoryName, "a side agent's work directory"),
         new(SessionsDirectoryName, "a side agent's conversations with an API client, the provider's messages as they came"),

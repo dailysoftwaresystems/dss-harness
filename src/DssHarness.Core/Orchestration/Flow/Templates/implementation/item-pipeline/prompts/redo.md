@@ -22,9 +22,9 @@ An empty line means the change names nothing there.
 - The paths near your work that you must not touch: {input.item.forbiddenPaths}
 - What must hold when your work is finished, the item's definition of done as it now is, checked statement by
   statement before you report: {input.item.done}
-- The tests your change affects, one unit to an entry: {input.item.tests}; the engine tests this item on them alone,
-  with the units your answer's tests add
-- Where the item names no test, why its change affects none: {input.item.noTests}; the engine then tests it on none
+- The tests your change affects, one unit to an entry: {input.item.tests}, with the units your answer's tests add
+- Where the item names no test, why its change affects none: {input.item.noTests}
+- How the engine tests this item, its affectedFrom being `{input.affectedFrom}`: {text.affected}
 - How the engine runs the tests, leg by leg: {input.orient.tests}
 - The existing code this item reuses or extends, and for what: {input.item.reuses}
 - What this item creates from nothing, with why nothing that exists serves: {input.item.creates}
@@ -67,7 +67,8 @@ when you report.
    of it standing beside what takes its place.
 4. Build what the item now asks for, with a test for each behaviour that fails when the behaviour is broken, and
    change the tests of what you kept where the change makes them say something else.
-5. Build and run your tests as the engine runs them. Where you cannot, say why in what you ran.
+5. Build with `build_leg` and run your tests with `measure`, as the engine runs them. Where you cannot, say why in
+   what you ran.
 6. Registry rows, where this repository keeps an anchor registry ({input.orient.anchors}): do not delete a row the earlier
    work filed for something now gone; name it in your summary. File a row only for what you leave for later, in the
    rows directory your run context names, and cite its id where the work belongs.

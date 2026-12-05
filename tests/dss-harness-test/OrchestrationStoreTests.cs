@@ -169,6 +169,7 @@ public sealed class OrchestrationStoreTests
     [InlineData("what a move of its base was told, with an empty word")]
     [InlineData("what a move of its base removed, and no move")]
     [InlineData("what a move of its base removed, with an empty name")]
+    [InlineData("its own changes not kept")]
     public async Task AnAgentRecordThatDoesNotRead_IsRefused_NamingItsFile(string how)
     {
         using var temp = new TempDirectory();
@@ -209,6 +210,7 @@ public sealed class OrchestrationStoreTests
                 "\"state\": \"live\"",
                 "\"state\": \"live\",\n  \"moving\": \"0123456789abcdef0123456789abcdef01234567\",\n  \"movingRemoved\": [ \"\" ]",
                 StringComparison.Ordinal),
+            "its own changes not kept" => text.Replace("\"changesKept\": true", "\"changesKept\": false", StringComparison.Ordinal),
             _ => text.Replace("\"session\": \"sess1\"", "\"session\": \"sess1\\n\"", StringComparison.Ordinal),
         });
 
@@ -223,8 +225,8 @@ public sealed class OrchestrationStoreTests
     /// <summary>
     /// A record that says it only reads names its tree - a repository of its own at its address, the worktrees root it was
     /// made under - with the three together, or, written by an older tool before such an agent had a tree, none of them nor
-    /// a base; it never records a move of a base, nor a session, and the step its tree was last brought for is a step's
-    /// attempt, counted from 1. A record that says nothing - which is every record an
+    /// a base; it never records a move of a base, nor a session, nor that changes of its own are kept, and the step its
+    /// tree was last brought for is a step's attempt, counted from 1. A record that says nothing - which is every record an
     /// older tool wrote of an agent whose work is folded - holds all of its worktree's members. Each is refused where it is
     /// not so. An <c>access</c> that names no kind of agent is refused on any record, never read as the default kind.
     /// </summary>
@@ -237,6 +239,7 @@ public sealed class OrchestrationStoreTests
     [InlineData("what a move of its base was told", "it only reads, and records what a move of a base was told")]
     [InlineData("what a move of its base removed", "it only reads, and records what a move of a base removed")]
     [InlineData("a session", "it only reads, and records the session 'sess1'")]
+    [InlineData("its own changes kept", "it only reads, and says its own changes are kept")]
     [InlineData("an access no agent has", "its access is 'banana', and an agent's is 'read' or 'write'")]
     [InlineData("closed with no closing", "it is closed, and records no closing, or records a deletion")]
     [InlineData("a tree brought for no attempt", "the step its tree was last brought for: its attempt is 0, and an attempt counts from 1")]
@@ -262,6 +265,7 @@ public sealed class OrchestrationStoreTests
             "what a move of its base was told" => text.Replace("{", "{\n  \"movingWith\": [ \"--merge\", \"a.txt\" ],", StringComparison.Ordinal),
             "what a move of its base removed" => text.Replace("{", "{\n  \"movingRemoved\": [ \"a.txt\" ],", StringComparison.Ordinal),
             "a session" => text.Replace("{", "{\n  \"session\": \"sess1\",", StringComparison.Ordinal),
+            "its own changes kept" => text.Replace("{", "{\n  \"changesKept\": true,", StringComparison.Ordinal),
             "closed with no closing" => text.Replace("\"state\": \"live\"", "\"state\": \"closed\"", StringComparison.Ordinal),
             "a tree brought for no attempt" => text.Replace("{", "{\n  \"readiedFor\": { \"instance\": \"think\", \"attempt\": 0 },", StringComparison.Ordinal),
             "a tree brought for no step" => text.Replace("{", "{\n  \"readiedFor\": { \"instance\": \" \", \"attempt\": 1 },", StringComparison.Ordinal),

@@ -1,6 +1,8 @@
 using DssHarness.Core.Application;
 using DssHarness.Core.Composition;
+using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using Microsoft.Extensions.DependencyInjection;
 
@@ -30,6 +32,24 @@ public sealed class TestRegistrationsTests
             .WaitAsync(TimeSpan.FromMinutes(2), Token);
 
         Assert.Equal((0, "[a]\n"), (ran.ExitCode, ran.StandardOutput.ReplaceLineEndings("\n")));
+    }
+
+    /// <summary>
+    /// What every process of the account shares - the lock of every mirror's place and the record of what each launch's
+    /// work writes - is kept by the registrations a test builds below the test process's own account home
+    /// (<see cref="TestHost.AccountHome"/>): kept by the machine user's, which no variable moves, a launch of a test's would
+    /// write its record where every run of the user's reads it, and sweep the user's locks.
+    /// </summary>
+    [Fact]
+    public async Task TheRegistrationsATestBuilds_KeepTheAccountsLocksAndRecords_InTheTestsOwnHome()
+    {
+        await using var services = TestRegistrations.Of(new SessionOptions { Command = "test", Prompting = false }, OperationId.New())
+            .BuildServiceProvider(new ServiceProviderOptions { ValidateOnBuild = true });
+        var account = UserState.AccountIsolationDirectory(Elevation.User)!;
+
+        Assert.Equal(
+            (TestHost.AccountHome, GitWorkRecords.LocksIn(account)),
+            (services.GetRequiredService<IHostPlatform>().AccountHome, services.GetRequiredService<GitDirectoryPins>().Locks));
     }
 
     /// <summary>

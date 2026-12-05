@@ -117,6 +117,19 @@ public interface IWorktreeService : IUseCase
     Task<WorktreeOutcome> CreateCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// Moves the copy at <paramref name="path"/> a <see cref="CreateCopyAsync"/> made to stand detached on
+    /// <paramref name="commit"/> in place - what git tracks checked out as the commit holds it, whatever the copy held,
+    /// what git ignores, its builds' outputs among it, left where it is - so builds run in it after stay incremental. What
+    /// git does not track and does not ignore is left too, for its caller to put back. Where git cannot move it, nothing is
+    /// made in its place: it says why, and its caller makes it again.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose worktree the copy is.</param>
+    /// <param name="path">The copy's directory.</param>
+    /// <param name="commit">The commit it is to stand on.</param>
+    /// <param name="cancellationToken">Stops git; a copy moved part way is moved again, or made again, by its next use.</param>
+    Task<WorktreeOutcome> MoveCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// Takes away the copy at <paramref name="path"/> a <see cref="CreateCopyAsync"/> made, whatever it holds: its
     /// directory and git's record of it, forced, the record cleared where git cannot remove it, and looked for after -
     /// never interrupted, for a copy taken away part way is one the next making meets. What could not be taken away is
@@ -135,6 +148,17 @@ public interface IWorktreeService : IUseCase
     /// <param name="mainCheckoutRoot">The main checkout, whose worktrees the copies are.</param>
     /// <param name="directory">The directory the copies were made in.</param>
     Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory);
+
+    /// <summary>
+    /// git's record of a worktree at <paramref name="path"/> - a copy a <see cref="CreateCopyAsync"/> made, the commit it
+    /// stands on among it - whether or not its directory is there still; null where git records none there. Nothing is
+    /// written: a copy kept between uses is asked whether it is still the one it was made as before it is used again.
+    /// </summary>
+    /// <param name="mainCheckoutRoot">The main checkout, whose list of worktrees is read.</param>
+    /// <param name="path">Where the copy is, or was.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">git's list could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default);
 
     /// <summary>Lists existing worktrees with the commit each was made from.</summary>
     /// <exception cref="HarnessException">The repository is not initialised.</exception>
@@ -364,7 +388,7 @@ public sealed class WorktreeService(
         }
         finally
         {
-            SessionTrees.Forget(path, _platform.PathComparison);
+            SessionTrees.Forget(path);
         }
     }
 
@@ -472,7 +496,7 @@ public sealed class WorktreeService(
             // An orchestrator's agent's worktree is a repository of its own (AgentRepositories), never one of git's linked
             // worktrees, which share the main checkout's refs and objects with whatever runs in them. Its making keeps the
             // commit it is made at alive first, and takes back whatever it made where it fails.
-            var made = await new AgentRepositories(_gitClient, _fileSystem, _platform)
+            var made = await new AgentRepositories(_gitClient, _fileSystem)
                 .MakeAsync(layout.MainCheckoutRoot, address, path, cancellationToken, head)
                 .ConfigureAwait(false);
 
@@ -677,7 +701,7 @@ public sealed class WorktreeService(
         if (!_fileSystem.DirectoryExists(path))
         {
             // Gone already - deleted by hand, or by a deletion before - and so no tree the session knows.
-            SessionTrees.Forget(path, _platform.PathComparison);
+            SessionTrees.Forget(path);
 
             var cleared = await ClearRecordAsync(layout, worktreeName, path, force, inspector, cancellationToken)
                 .ConfigureAwait(false);
@@ -1116,7 +1140,7 @@ public sealed class WorktreeService(
 
         var names = new List<(string Name, string Path, string Kind)>();
         var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
-        var repositories = new AgentRepositories(_gitClient, _fileSystem, _platform);
+        var repositories = new AgentRepositories(_gitClient, _fileSystem);
 
         foreach (var directory in Directories(worktreesDirectory, "the worktrees root"))
         {
@@ -1823,6 +1847,25 @@ public sealed class WorktreeService(
             : Failed($"git reported the copy of commit {ReportText.Commit(commit)} made, but '{ReportText.Printable(path)}' does not exist.");
     }
 
+    public Task<WorktreeOutcome> MoveCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+        ArgumentException.ThrowIfNullOrWhiteSpace(commit);
+
+        return ForgettingAsync(path, () => MovedCopyAsync(path, commit, cancellationToken));
+    }
+
+    /// <summary>Moves the copy <see cref="MoveCopyAsync"/> is asked to move.</summary>
+    private async Task<WorktreeOutcome> MovedCopyAsync(string path, string commit, CancellationToken cancellationToken)
+    {
+        var moved = await _gitClient.RunAsync(path, ["checkout", "--detach", "--force", commit], cancellationToken: cancellationToken).ConfigureAwait(false);
+
+        return moved.Succeeded
+            ? new WorktreeOutcome(CommandOutcome.Ok($"moved the copy to commit {ReportText.Commit(commit)}", [path]), Path.GetFileName(Path.TrimEndingDirectorySeparator(path)), path) { BaseCommit = commit }
+            : Failed($"git could not move the copy at '{ReportText.Printable(path)}' to commit {ReportText.Commit(commit)}: {moved.FailureMessage.TrimEnd('.')}.");
+    }
+
     public Task<WorktreeOutcome> RemoveCopyAsync(string mainCheckoutRoot, string path)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
@@ -1838,6 +1881,14 @@ public sealed class WorktreeService(
                 administrativeDirectory: null,
                 new WorktreeInspector(_gitClient, _fileSystem, _platform, _output),
                 $"make the copy again, which takes it away first, or delete '{ReportText.Printable(path)}' and run 'git worktree prune'"));
+    }
+
+    public Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(mainCheckoutRoot);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
+
+        return new WorktreeInspector(_gitClient, _fileSystem, _platform, _output).FindRecordAsync(mainCheckoutRoot, path, cancellationToken);
     }
 
     public async Task<IReadOnlyList<string>> RemoveCopiesUnderAsync(string mainCheckoutRoot, string directory)

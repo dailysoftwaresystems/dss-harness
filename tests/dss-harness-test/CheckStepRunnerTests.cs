@@ -8,6 +8,7 @@ using DssHarness.Core.Pages;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runners;
 using DssHarness.Core.Schemas;
+using DssHarness.Core.Testing.Affected;
 using NSubstitute;
 
 namespace DssHarness.Tests;
@@ -629,8 +630,9 @@ public sealed class CheckStepRunnerTests : IDisposable
 
     /// <summary>
     /// The home's touches are counted since the base, the item's own commits left out - the fold ledger attributes them
-    /// to instances of one item - so a rework of the item's own class after its first send-back is never a second hand,
-    /// and another item's commit is. Where the record carries no home audit and the home was touched by other work, the
+    /// to instances of one item, so the commit the instance that does the item's work again made is its own as much as
+    /// the first one's - so a rework of the item's own class after its first send-back is never a second hand, and
+    /// another item's commit is. Where the record carries no home audit and the home was touched by other work, the
     /// check fails as a home audit (exit 2), its repair <c>home-audit</c> and not a closing of the record - which the
     /// builder's answer, judged at the answer itself, is not held to: the audit is asked for the run's history of the home,
     /// the check's own moment's.
@@ -683,14 +685,66 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         Assert.True(audited.Output!["passed"]!.GetValue<bool>());
 
+        // The item's work done again by the instance that carries it: its fold, committed, touches the home once more.
+        File.WriteAllText(Path.Combine(kit.Main, "src", "Home.cs"), "three\n");
+        await kit.Harness.CommitAllAsync(kit.Main, "the item's own, done again", Token);
+        var again = await kit.Harness.GitClient.ResolveCommitAsync(kit.Main, "HEAD", Token);
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with
+        {
+            Folds = [.. ledger.Folds, new FlowFoldEntry("f2", "rounds#1.items+2[0].fold", 1, "fold", "builder", FlowFoldEntry.Intended, DateTimeOffset.UtcNow, [new FlowFoldPath("src/Home.cs", "written", null)], [])],
+            Commits = [.. ledger.Commits, new FlowCommitEntry("c2", "rounds#1.items+2[0].checkpoint", 1, FlowCommitEntry.Committed, null, [new FlowCommitPath("src/Home.cs", null)], ["f2"], DateTimeOffset.UtcNow, DateTimeOffset.UtcNow) { Sha = again }],
+        });
+
+        // The group is opened again: its first item does the first one's work again, so that one's commit is its own. Its
+        // other may be doing the second's again, and what may be another item's work counts as other work.
+        var opened = new FlowStepRecord("rounds#1.items+2", "rounds.items", Group: true, nameof(FlowInstanceState.Running), 1, 2, [], [], InPlaceOf: "rounds#1.items");
+        kit.Harness.OrchestrationStore.WriteFlow(
+            layout,
+            new FlowFile(
+                1,
+                OrchestrationKit.Orchestrator,
+                "flow",
+                "digest",
+                new Dictionary<string, string>(),
+                nameof(FlowRunStatus.Running),
+                new FlowBudgetRecord(0, 0, 0),
+                0,
+                [
+                    ItemSteps.Group("rounds#1.items[0]", "one"),
+                    ItemSteps.Group("rounds#1.items[1]", "two"),
+                    ItemSteps.Working("rounds#1.items[1].implement", "a2") with { StartedAt = DateTimeOffset.UtcNow },
+                    opened,
+                    ItemSteps.Group("rounds#1.items+2[0]", "one", carriesOn: "rounds#1.items[0]"),
+                    ItemSteps.Group("rounds#1.items+2[1]", "three"),
+                ],
+                [],
+                DateTimeOffset.UtcNow));
+
+        async Task<int> ByOthersAsync(string item)
+            => (await ClosureAsync(kit, agents, graphs, baseCommit, homeAudit: true, instance: $"{item}.class-closure")).Output!["touches"]!.AsArray().Single()!["byOthers"]!.GetValue<int>();
+
+        Assert.Equal((1, 1, 3, 3), (
+            await ByOthersAsync("rounds#1.items[0]"),
+            await ByOthersAsync("rounds#1.items+2[0]"),
+            await ByOthersAsync("rounds#1.items[1]"),
+            await ByOthersAsync("rounds#1.items+2[1]")));
+
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "rounds#1.items[1].fold" }, ledger.Folds[1]] });
+
+        Assert.Equal((2, 2, 2, 3), (
+            await ByOthersAsync("rounds#1.items[0]"),
+            await ByOthersAsync("rounds#1.items+2[0]"),
+            await ByOthersAsync("rounds#1.items[1]"),
+            await ByOthersAsync("rounds#1.items+2[1]")));
+
         // Outside every forEach a step is an item of itself: a fold no forEach holds is another step's work, never the
-        // check's own, so both commits are other work's.
-        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "notes-fold" }] });
+        // check's own, so every commit is other work's.
+        kit.Harness.OrchestrationStore.UpdateFolds(layout, ledger => ledger with { Folds = [ledger.Folds[0] with { Instance = "notes-fold" }, ledger.Folds[1] with { Instance = "notes-fold" }] });
 
         var outside = await ClosureAsync(kit, agents, graphs, baseCommit, instance: "class-closure");
         var counted = outside.Output!["touches"]!.AsArray().Single();
 
-        Assert.Equal(("src/Home.cs", 2, 2), (counted!["path"]!.GetValue<string>(), counted["byOthers"]!.GetValue<int>(), counted["all"]!.GetValue<int>()));
+        Assert.Equal(("src/Home.cs", 3, 3), (counted!["path"]!.GetValue<string>(), counted["byOthers"]!.GetValue<int>(), counted["all"]!.GetValue<int>()));
 
         return;
 
@@ -1569,8 +1623,9 @@ public sealed class CheckStepRunnerTests : IDisposable
     }
 
     /// <summary>
-    /// A search is made by a call whose tool ran, however its program exited: grep, rg and git grep exit 1 finding nothing,
-    /// a call that did not succeed and the very evidence a class of one site rests on, so a search citing it stands. A call
+    /// A search is made by a call whose tool ran, however its program exited: in a stream an earlier release wrote - its
+    /// agents given <c>run_command</c>, which this one retires and whose streams still read - rg exits 1 finding nothing, a
+    /// call that did not succeed and the very evidence a class of one site rests on, so a search citing it stands. A call
     /// that never ran - refused, or its input unread - searched nothing, and a search citing it is refused as one; so is a
     /// call that did not succeed in a stream written before its client said whether it ran, read by whether it went through.
     /// </summary>
@@ -1582,6 +1637,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         var kit = await OrchestrationKit.PrepareAsync(temp);
         await kit.CreateAgentAsync("builder");
 
+        // A stream an earlier release wrote: its agent searched with run_command, retired since.
         WriteStream(
             kit.Harness,
             kit.Layout,
@@ -1742,6 +1798,61 @@ public sealed class CheckStepRunnerTests : IDisposable
         Assert.Empty(third.Output["homeAudit"]!.AsArray());
         Assert.Equal("""[{"class":"c-rate","rounds":2}]""", third.Output["reopened"]!.ToJsonString());
         Assert.Equal(2, kit.Harness.OrchestrationStore.ReadClosureLedger(kit.Layout, "builder")!.Classes.Single().Reopens);
+    }
+
+    /// <summary>
+    /// Each test a finding names is the item's, whatever the finding is routed to and whatever its aspect: the route answers
+    /// every one, each once in the order named, as named by a check, for the engine to keep under the item - so a finding
+    /// sent back, one that goes to a home audit and one of another aspect all have theirs run - and a routing whose findings
+    /// name none answers none.
+    /// </summary>
+    [Fact]
+    public async Task TheTestsTheFindingsName_AreAnsweredForTheItem_AsACheckNamedThem_WhereverEachIsRouted()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("builder");
+
+        var routed = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#1.route",
+            Routed(text: "the frame is not pinned", tests: ["FrameTests", "ReportTests"]),
+            Routed(text: "the rate is decided again", @class: "reopened", reopens: "c-rate", tests: ["RateTests", "FrameTests"]),
+            Routed(text: "nothing to run")), Token);
+
+        Assert.True(routed.Passed);
+        Assert.Equal(
+            [new AffectedNamed("FrameTests", AffectedNamers.Check), new AffectedNamed("ReportTests", AffectedNamers.Check), new AffectedNamed("RateTests", AffectedNamers.Check)],
+            routed.Named);
+
+        var none = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#2.route", Routed(text: "nothing to run")), Token);
+
+        Assert.Empty(none.Named);
+    }
+
+    /// <summary>
+    /// A finding's tests that are no list, or hold what is no unit - no text, or nothing but spaces, which a runner would
+    /// read as no filter at all - cannot be routed: the step fails naming each, as a reviewer's answer is held to it.
+    /// </summary>
+    [Fact]
+    public async Task AFindingsTestsThatAreNoUnits_FailTheRoute_NamingEach()
+    {
+        var temp = new TempDirectory();
+        _made.Add(temp);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        await kit.CreateAgentAsync("builder");
+
+        var wrong = Routed();
+        wrong["tests"] = "FrameTests";
+        var refused = await Route(kit).RunAsync(RouteRun(kit, "rounds#1.items[0].fix#1.route", Routed(tests: ["FrameTests", " "]), wrong, Routed(tests: ["FrameTests"])), Token);
+
+        Assert.Equal(HarnessExit.ConfigInvalid, refused.Exit);
+        Assert.Equal(
+            "'rounds#1.items[0].fix#1.route' cannot route the review's findings: "
+            + "[0].tests: holds what is no test unit: each is one unit, as every leg's runner takes it after its filter option; "
+            + "[1].tests: holds what is no test unit: each is one unit, as every leg's runner takes it after its filter option. "
+            + "Nothing was routed and the item's ledger was not changed",
+            refused.Error);
+        Assert.Empty(refused.Named);
     }
 
     /// <summary>
@@ -1924,7 +2035,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             run: OrchestrationKit.Orchestrator);
 
     /// <summary>One finding of a review, as the review's schema holds it: classed introduced or reopened, the reopened naming its class.</summary>
-    private static JsonObject Routed(string text = "wrong", string severity = "medium", string @class = "introduced", string reopens = "")
+    private static JsonObject Routed(string text = "wrong", string severity = "medium", string @class = "introduced", string reopens = "", string[]? tests = null)
         => new()
         {
             ["aspect"] = "closure",
@@ -1934,6 +2045,7 @@ public sealed class CheckStepRunnerTests : IDisposable
             ["production"] = true,
             ["class"] = @class,
             ["reopens"] = reopens,
+            ["tests"] = new JsonArray([.. (tests ?? []).Select(unit => (JsonNode?)unit)]),
         };
 
     /// <summary>One planned class of the item's plan, as the plan's own check reads it.</summary>

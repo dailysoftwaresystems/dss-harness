@@ -191,6 +191,14 @@ public sealed record AgentRecord
     /// </summary>
     public string? Session { get; init; }
 
+    /// <summary>
+    /// True where every time a change of the agent's own leaves it is recorded while its orchestrator is a run's - by a
+    /// fold, a refresh, a move of its base or a seed, of a step or by hand (<see cref="Flow.ItemChanges"/>) - as it is of
+    /// every agent made since whose work is folded. Null for an agent that only reads, which has no change of its own, and
+    /// in a record an older tool wrote: some of that agent's may have left it with nothing recorded. Never false.
+    /// </summary>
+    public bool? ChangesKept { get; init; }
+
     /// <summary>One of <see cref="AgentStates"/>.</summary>
     public required string State { get; init; }
 
@@ -255,8 +263,18 @@ public sealed record AgentRecord
             return $"its tree is '{Tree}', and an agent's is '{TreeRepository}', or none for one of git's linked worktrees";
         }
 
+        if (ChangesKept == false)
+        {
+            return "it says its own changes are not kept, which a record says by leaving it out";
+        }
+
         if (Reads)
         {
+            if (ChangesKept is not null)
+            {
+                return "it only reads, and says its own changes are kept";
+            }
+
             // An agent that only reads never moves a base - its tree is brought to the main checkout's HEAD, or to the commit its
             // step names, never rebased - and a record that says a move of one is not the record of such an agent.
             if (Moving is { } to)

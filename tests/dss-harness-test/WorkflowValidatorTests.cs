@@ -2164,6 +2164,207 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A test step's filterFrom is one of its words: changes and both run in the tree of an agent a step of the flow writes,
+    /// and changes gives no filter; items gives no filter and no affected; a filter that reads run.affectedTests, names
+    /// alone, is refused beside a step that may choose by its item's changes; and a step that chooses by changes says
+    /// filterWhen, affected and noTests though it gives no filter.
+    /// </summary>
+    [Fact]
+    public void ATestStepsFilterFrom_IsOneOfItsWords_AndHeldToWhatEachNeeds()
+    {
+        Assert.Equal(
+            [
+                "step 'odd': filterFrom must be named, changes, both or items, found 'some'",
+                "step 'loose' says filterFrom: changes and gives no in: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'unwritten' says filterFrom: both and its in names 'reader', whose agent no step of the flow writes: a step's own changes are a work item's, made in an agent's worktree",
+                "step 'filtered' says filterFrom: changes and gives a filter: changes runs what the item's changes affect and never its filter; say filterFrom: both to run the two together",
+                "step 'gate' says filterFrom: items and gives filter: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'gate' says filterFrom: items and gives affected: items runs what the run's work items kept in its record of affected tests, leg by leg, and keeps nothing of its own",
+                "step 'names' reads run.affectedTests in its filter, which names units alone, and step 'loose' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole",
+            ],
+            Problems("""
+                name: default
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: reader
+                    type: create-agent
+                    agent: reviewer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: odd
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: some
+                  - name: loose
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: changes
+                  - name: unwritten
+                    type: test
+                    in: reader
+                    dependsOn: [reader]
+                    filterFrom: both
+                    filter: [Plan.1]
+                  - name: filtered
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filter: [Plan.1]
+                  - name: gate
+                    type: test
+                    dependsOn: [implement]
+                    filterFrom: items
+                    filter: [Plan.1]
+                    affected: 'kept'
+                  - name: names
+                    type: test
+                    dependsOn: [implement]
+                    filter: 'run.affectedTests'
+                  - name: chosen
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: both
+                    filter: [Plan.1]
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'none'
+                  - name: fine
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                    filterWhen: 'true'
+                    affected: 'mine'
+                    noTests: 'its changes reach no test'
+                """));
+    }
+
+    /// <summary>
+    /// A test step that may choose by its work item's changes needs the run's codebase graph, which a workflow that graphs
+    /// none never has; one whose filterFrom is a template may fill to changes, and a filter that reads run.affectedTests
+    /// beside it is refused as beside a written one; and run.laterFilterFrom is one of the run's values, read where a later
+    /// round's work is given its filterFrom.
+    /// </summary>
+    [Fact]
+    public void ATestStepThatMayChooseByChanges_NeedsTheRunsGraph_AndATemplatedOneIsHeldAsAWrittenOne()
+    {
+        Assert.Equal(
+            ["step 'verify' says filterFrom: changes and the workflow graphs no codebase: what a work item's changes affect is found from the run's codebase graph; add a graphify-codebase step, as the shipped workflow has it"],
+            Problems("""
+                name: default
+                steps:
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker]
+                  - name: verify
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: changes
+                """));
+
+        Assert.Equal(
+            ["step 'names' reads run.affectedTests in its filter, which names units alone, and step 'templated' may choose by its work item's changes, whose legs may run whole: such a leg would run fewer here; say filterFrom: items, which runs it whole"],
+            Problems("""
+                name: default
+                inputs:
+                  - name: from
+                steps:
+                  - name: graph
+                    type: graphify-codebase
+                  - name: maker
+                    type: create-agent
+                    agent: implementer
+                  - name: implement
+                    type: reason
+                    agent: implementer
+                    prompt: prompts/implement.md
+                    outputs: schemas/implement.json
+                    access: write
+                    in: maker
+                    dependsOn: [maker, graph]
+                  - name: templated
+                    type: test
+                    in: maker
+                    dependsOn: [implement]
+                    filterFrom: '{input.from}'
+                  - name: later
+                    type: orient
+                    dependsOn: [templated]
+                    when: "run.laterFilterFrom ?? input.from == 'both'"
+                  - name: names
+                    type: test
+                    dependsOn: [later]
+                    filter: 'run.affectedTests'
+                """));
+    }
+
+    /// <summary>
+    /// A test step's shards are held to the counts its command takes; and isolatedShards is refused whatever it says, for
+    /// nothing reads it yet - beside no shards, saying it goes only with them.
+    /// </summary>
+    [Fact]
+    public void ATestStepsShards_AreHeldToTheirCounts_AndIsolatedShardsIsRefusedWhateverItSays()
+    {
+        Assert.Equal(
+            [
+                "step 'none': shards must be an integer from 1 to 64, found 0",
+                "step 'many': shards must be an integer from 1 to 64, found 65",
+                "step 'apart': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'together': isolatedShards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out",
+                "step 'alone' says isolatedShards and gives no shards: it says how a step's shards share their leg's set-ups",
+            ],
+            WorkflowValidator.Validate(Parse("""
+                name: default
+                steps:
+                  - name: none
+                    type: test
+                    shards: 0
+                  - name: many
+                    type: test
+                    shards: 65
+                  - name: apart
+                    type: test
+                    shards: 2
+                    isolatedShards: true
+                  - name: together
+                    type: test
+                    shards: 2
+                    isolatedShards: false
+                  - name: alone
+                    type: test
+                    isolatedShards: false
+                  - name: one
+                    type: test
+                    shards: 1
+                  - name: most
+                    type: test
+                    shards: 64
+                """), hasCommitTemplate: false, files: null, providers: null));
+    }
+
+    /// <summary>
     /// A step that works in or on an agent waits for the create-agent step that makes it - through its own dependencies,
     /// a group's around it, a handler's source, or the step it is an alternative to - and one that does not is refused.
     /// </summary>
@@ -2378,7 +2579,7 @@ public sealed class WorkflowValidatorTests
                 """), TwoModels()!));
 
         Assert.Equal(
-            ["workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
+            ["workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and the configuration names no defaults.agentTier; name the tier there"],
             WorkflowValidator.Validate(Parse("""
                 name: flow
                 advisor:
@@ -2403,7 +2604,7 @@ public sealed class WorkflowValidatorTests
         Assert.Equal(
             [
                 "workflow 'flow' step 'think' names neither a tier nor a model, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
-                "workflow 'flow' step 'idle' makes an agent no reason step works in, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
+                "workflow 'flow' step 'idle' makes an agent no reason step works in, or runs the definition of, which is made for the first model of the default tier, and defaults.agentTier names 'deep', which tierConfig does not define. Defined: balanced",
             ],
             WorkflowValidator.Validate(Parse("""
                 name: flow
@@ -2414,13 +2615,49 @@ public sealed class WorkflowValidatorTests
                 steps:
                   - name: think
                     type: reason
-                    agent: agents/worker.md
+                    agent: agents/thinker.md
                     prompt: prompts/think.md
                     outputs: schemas/think.json
                   - name: idle
                     type: create-agent
                     agent: agents/worker.md
                 """), hasCommitTemplate: false, files: null, providers: Providers(agentTier: "deep")));
+    }
+
+    /// <summary>
+    /// An agent no reason step works in is made for the default tier's model, whoever runs its definition. Where that gives
+    /// none, it is made for the model of the first reason step of its own workflow that names the definition, and nothing
+    /// is wrong with the workflow; one that names another, or of another workflow, says none for it.
+    /// </summary>
+    [Fact]
+    public void AnAgentNothingWorksIn_WithNoDefaultTier_IsMadeForTheModelItsDefinitionRunsOn()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: other
+                type: reason
+                agent: agents/other.md
+                tier: balanced
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: find
+                type: reason
+                agent: agents/worker.md
+                tier: best
+                prompt: prompts/think.md
+                outputs: schemas/think.json
+              - name: idle
+                type: create-agent
+                agent: agents/worker.md
+            """);
+        var called = definition with { Steps = [.. definition.Steps.Select(step => step.Name == "find" ? step with { WorkflowOf = "flow/called" } : step)] };
+
+        string? Of(WorkflowDefinition read, AgentProviders providers) => WorkflowValidator.AgentModels(read, providers).GetValueOrDefault("idle");
+
+        Assert.Equal("glm-5.3", Of(definition, TwoModels()!));
+        Assert.Equal("claude-fable-5-1", Of(definition, TwoModels(agentTier: null)!));
+        Assert.Null(Of(called, TwoModels(agentTier: null)!));
     }
 
     /// <summary>
@@ -2556,11 +2793,11 @@ public sealed class WorkflowValidatorTests
     /// best, GLM's alone on balanced - the configuration's default, so a step that inherits a tier is told from one it
     /// would otherwise run on.
     /// </summary>
-    private static AgentProviders? TwoModels()
+    private static AgentProviders? TwoModels(string? agentTier = "balanced")
     {
         var config = new HarnessConfig
         {
-            Defaults = new HarnessDefaults { AgentTier = "balanced" },
+            Defaults = new HarnessDefaults { AgentTier = agentTier },
             Providers =
             [
                 new()
@@ -3300,6 +3537,46 @@ public sealed class WorkflowValidatorTests
     }
 
     /// <summary>
+    /// A shard-form step works in an agent it waits for, and takes its leg, its count and its form as expressions: each has
+    /// to read what a step before it, an input or a param gives.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_WaitsForItsAgent_AndTakesItsKeysAsExpressions()
+    {
+        string[] expected =
+        [
+            "step 'keep' works in the agent 'made' makes, and does not wait for it: name 'made', or a step that depends on it, under dependsOn - a step that works in or on an agent starts once the agent is made",
+            "'keep.leg' reads 'absent.leg', which no step before 'keep', no input and no param provides",
+            "'keep.shards' reads 'absent.shards', which no step before 'keep', no input and no param provides",
+            "'keep.form' reads 'absent.form', which no step before 'keep', no input and no param provides",
+        ];
+
+        Assert.Equal(
+            expected.Order(StringComparer.Ordinal),
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: made
+                    type: create-agent
+                    agent: implementer
+                  - name: keep
+                    type: shard-form
+                    in: made
+                    leg: 'absent.leg'
+                    shards: 'absent.shards'
+                    form: 'absent.form'
+                  - name: known
+                    type: shard-form
+                    in: made
+                    dependsOn: [made]
+                    leg: "'linux'"
+                    shards: '4'
+                    form: 'null'
+                """).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
     /// The keys of the closure's machine steps are refused where they cannot be read: a sweep's base written empty, as
     /// every empty template is, and 'item' where no forEach holds the step - an item's own commit is the commit of the
     /// item the step is one of, and inside a forEach it is taken; an arms expression of a sweep or of a class-closure
@@ -3859,6 +4136,87 @@ public sealed class WorkflowValidatorTests
                 "step 'reads' names writes and only reads; a step that writes says access: write and names the create-agent step it works in",
                 "step 'lost' names 'nowhere' as its of, which is no step an enclosing group declares",
                 "step 'weighs-both' takes refresh: all weighs every path the main tree moved, so it takes no path beside it: give the paths, or all",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// The recovery's source is the of of a refresh or a rebase of the recovery's own alone - the agent of each step the
+    /// visit sends the run back to - which waits for no create-agent step: a fold names it nowhere, for it works on the
+    /// one agent a create-agent step made, and a refresh outside the recovery has no visit to read it from.
+    /// </summary>
+    [Fact]
+    public void TheRecoverysSource_IsTheOfOfARefreshOrARebaseOfTheRecoveryAlone()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                - name: move
+                  type: rebase
+                  of: source
+                - name: carry
+                  type: fold
+                  of: source
+            steps:
+              - name: early
+                type: refresh
+                of: source
+                all: true
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'early' names 'source' as its of, and is no step of the recovery: 'source' is the agent of each step a visit of the recovery sends the run back to",
+                "step 'recover.carry' names 'source' as its of, which only a refresh or a rebase of the recovery may: it works on the agent of each step the visit sends the run back to, and a fold works on one agent a create-agent step made",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// A refresh or a rebase of the recovery's source is raised by each step a visit sends back, at that moment, never
+    /// scheduled: it waits for nothing, nothing waits for it, and it takes no when - every step sent back takes in.
+    /// </summary>
+    [Fact]
+    public void ATakeInOfTheRecoverysSource_IsRaised_SoItWaitsForNothing_AndNothingWaitsForIt()
+    {
+        var problems = Problems(
+            """
+            name: default
+            recover:
+              onSuccess: failed-step
+              onFailure: pause
+              steps:
+                - name: mend
+                  type: orient
+                - name: take-in
+                  type: refresh
+                  of: source
+                  all: true
+                  dependsOn: [mend]
+                  when: "!empty(source.title)"
+                - name: after
+                  type: orient
+                  dependsOn: [take-in]
+            steps:
+              - name: look
+                type: orient
+                onFailure: recover
+            """);
+
+        Assert.Equal(
+            [
+                "step 'recover.take-in' names 'source' as its of and also depends on 'mend'; it is raised by each step a visit of the recovery sends back, once that visit has ended, and waits for nothing else",
+                "step 'recover.take-in' names 'source' as its of, and 'recover.after' depends on it; it is raised by each step a visit of the recovery sends back, never scheduled, so nothing waits for it",
+                "step 'recover.take-in' names 'source' as its of and says when; every step a visit of the recovery sends back to an agent's tree takes in what the main tree holds",
             ],
             problems);
     }
@@ -4808,7 +5166,7 @@ public sealed class WorkflowValidatorTests
                 "'d.when' reads 'make.ready', and step 'make', a create-agent step, has no output to read",
                 "'e.when' reads 'check.code.x', and the engine's fact 'code' of step 'check' says 'check.code' is a whole number, which has no property 'x'",
                 "'f.when' reads 'input.request.x', and input 'request' says 'input.request' is a text, which has no property 'x'",
-                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.closure, run.claims, run.hotspots, run.reopened, run.counts too",
+                "'g.when' reads 'run.statuz', and the run has no 'statuz': an expression reads run.name, run.status, run.done, run.failed, run.paused, run.stopped, run.passedOver, run.affectedTests, run.laterFilterFrom, run.nextRound, and a template run.ran, run.notRun, run.red, run.leftover, run.assumptions, run.preExisting, run.closure, run.claims, run.hotspots, run.reopened, run.counts, run.affected, run.itemAffected too",
                 "'h.when' reads 'run.ran', which is text for a template, not a value for an expression: the engine writes it from its step records for a person to read",
                 "'items.inner.when' reads 'item.path', and the work item of group 'items' says 'item' is a text, which has no property 'path'",
                 "'i.when' reads 'checks.found', and group 'checks' holds no step 'found' and gathers none of that name",
@@ -6111,6 +6469,89 @@ public sealed class WorkflowValidatorTests
 
         static string WithAUse(string open)
             => Amended.Replace("amend:\n", $"  - name: elsewhere\n    use: ./part/part.yml\n    with:\n      open: {open}\namend:\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A reason step of a used workflow whose use closes its gate never starts: validate-workflow says no level for it,
+    /// names it among no steps that would read a key, and prices no model for it - the same step under a use that opens
+    /// the gate is said, named and priced as any step is.
+    /// </summary>
+    [Fact]
+    public void AReasonStepItsUseHoldsOff_RunsOnNoModel_AndReadsNoKey()
+    {
+        var definition = Resolved(
+            """
+            name: flow
+            steps:
+              - name: shut
+                use: ./part/part.yml
+                with:
+                  open: 'false'
+              - name: wide
+                use: ./part/part.yml
+                with:
+                  open: 'true'
+            """,
+            ("flow/part/part.yml", """
+                name: part
+                inputs:
+                  - name: open
+                    kind: value
+                    required: true
+                steps:
+                  - name: think
+                    type: reason
+                    agent: thinker
+                    tier: balanced
+                    when: 'input.open'
+                    prompt: prompts/think.md
+                    outputs: schemas/think.json
+                """));
+        var providers = Providers()!;
+
+        Assert.Equal(
+            ["step 'wide.think' (balanced): glm-5.3 at its own default", "advisor (balanced): glm-5.3 at its own default"],
+            WorkflowValidator.ModelLevels(definition, providers));
+        Assert.Equal(["step 'wide.think'", "advisor"], Assert.Single(WorkflowValidator.MissingKeys(definition, providers, held: [])).ReadBy);
+        Assert.Equal(["glm-5.3"], WorkflowValidator.ModelsRunOn(definition, providers).Select(entry => entry.Model.Code));
+    }
+
+    /// <summary>
+    /// V46 in a workflow with no work-item group: a step of a used workflow whose use closes its gate never runs, so what
+    /// it would read of a piece is read by nothing there either; one whose use opens it is refused, for no piece is there.
+    /// </summary>
+    [Fact]
+    public void APieceReadOfAStepItsUseHoldsOff_IsReadByNothing_InAWorkflowWithNoWorkItemGroup()
+    {
+        const string Part = """
+            name: part
+            inputs:
+              - name: open
+                kind: value
+                required: true
+            steps:
+              - name: peek
+                type: pause
+                when: 'input.open'
+                question: 'the piece is {piece.kind}'
+                options: [continue]
+            """;
+
+        Assert.Equal(
+            ["'elsewhere.peek.question' reads 'piece.kind', whose 'piece' is the part of a plan update a work item carries, and the workflow has no work-item group: amend.whenAddScope names the step of a forEach group that builds one"],
+            UsedProblems(Caller("'true'"), ("flow/part/part.yml", Part)));
+
+        Assert.Empty(UsedProblems(Caller("'false'"), ("flow/part/part.yml", Part)));
+
+        static string Caller(string open)
+            => $"""
+                name: flow
+                steps:
+                  - name: elsewhere
+                    use: ./part/part.yml
+                    with:
+                      open: {open}
+                """;
     }
 
     /// <summary>

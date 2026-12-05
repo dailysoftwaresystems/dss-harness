@@ -1,0 +1,138 @@
+# The shard-tests workflow: builds a way to run one leg's tests in shards, where nothing says
+# how they are split, as a run of its own:
+#
+#   dssharness run-orchestrator shard-tests --input leg=<leg> --input shards=<n>
+#
+# Written by 'dssharness init' where config.json's workflows declare shard-tests; every path
+# this file names is relative to this workflow's own directory. The work itself is
+# shard-tests/shard-tests.yml, which the implementation workflow uses too, before a step of
+# its runs any test in shards: an agent finds the way, the item pipeline builds what it
+# needs, and the engine keeps its form in config.json only once its shards ran what the whole
+# command runs, each test once. The run leaves its commits on the branch it ran on, and
+# pushes each of them where there is a remote: the pull request is a person's to open, and
+# its checks are what show that the CI job runs as a matrix.
+#
+# Nothing here puts a failure right by itself: what the implementation workflow's recovery
+# would fix, a person is asked about, and the step runs again once they answer, its agent's
+# tree first given what the main tree holds by then.
+name: shard-tests
+description: A way to run one leg's tests in shards, where nothing says how they are split - found, built, shown to run what the leg's whole command runs, and kept in config.json.
+maxReasoningAgents: 4
+maxParallelProcesses: 2
+maxOpenAgents: 4
+maxRetries: 3
+backoffSeconds: 30
+# The texts the prompts of both workflows this one uses read: the same files the
+# implementation workflow declares, this workflow's own copies of them.
+texts:
+  recommendations: recommendations.md
+  closure: closure.md
+  done: done.md
+  issuesBefore: issues-before.md
+  baseline: baseline.md
+  affected: affected.md
+advisor:
+  agent: advisor
+  tier: high
+  effort: high
+  prompt: prompts/recommend.md
+  retries: 3
+  backoffSeconds: 30
+reporter:
+  agent: reporter
+  tier: fast
+  effort: low
+  statusPrompt: prompts/status.md
+  askPrompt: prompts/ask.md
+  retries: 3
+  backoffSeconds: 30
+answers:
+  turnLimit:
+    answer: retry
+    times: 2
+  truncated:
+    answer: retry
+    times: 2
+  contextLimit:
+    answer: compact
+    times: 3
+inputs:
+  - name: leg
+    description: The leg whose tests are to run in shards. The form is kept for it and for every other leg that would use it, and shown to hold on each.
+    required: true
+  - name: shards
+    description: How many shards its tests are to run in, a whole number from 2 to 64.
+    required: true
+  - name: request
+    description: What the run is for, in words, as whoever recommends an answer to a question of it and whoever checks an issue it meets read it.
+    default: Build a way to run one leg's tests in shards, and have the CI job that runs them run as a matrix.
+steps:
+  - name: orient
+    type: orient
+    onFailure: recover
+  - name: codebase
+    type: graphify-codebase
+    dependsOn: [orient]
+    onFailure: continue
+  - name: split
+    dependsOn: [codebase]
+    onFailure: recover
+    use: ./shard-tests/shard-tests.yml
+    with:
+      leg: 'input.leg'
+      shards: 'input.shards'
+      orient: 'orient'
+  # Raised once for each issue a reasoning step reports as there before the run, and never scheduled: it
+  # checks the issue on the base commit, and gives one that has to be fixed first to the recovery,
+  # which asks a person to.
+  - name: triage-pre-existing-issue
+    type: reason
+    agent: pre-existing-triage
+    tier: balanced
+    effort: high
+    commit: '{orient.startCommit}'
+    raised: preExisting
+    onAddress: recover
+    retries: 3
+    backoffSeconds: 30
+    onFailure: pause
+    prompt: prompts/pre-existing.md
+    outputs: schemas/pre-existing.schema.json
+recover:
+  onSuccess: failed-step
+  onFailure: pause
+  maxVisits: 5
+  steps:
+    - name: put-right
+      type: pause
+      person: true
+      when: 'empty(source.title)'
+      question: |-
+        '{source.step}' failed, and this workflow puts no failure right by itself.
+        {source.error}
+        Answer retry once what stands in its way is gone, to run the step again as it is, or abort.
+      options: [retry]
+    - name: fix-issue
+      type: pause
+      person: true
+      when: '!empty(source.title)'
+      question: |-
+        An issue that was there before this run has to be fixed first, and this workflow fixes none by itself: {source.title}
+        {source.description}
+        Where: {source.where}
+        What shows it: {source.proof}
+        The issues that share its cause, which its fix settles too: {source.joined}
+        Answer retry once it is fixed, or abort.
+      options: [retry]
+    # Raised, never scheduled: what the person put right in the main tree is taken into the tree
+    # of each step the run is sent back to, at the moment it is sent back, where that works in an
+    # agent - an item's verify, its fold - so it never runs again on the tree that failed. What
+    # conflicts with the agent's own work is left, and passed over.
+    - name: take-in
+      type: refresh
+      of: source
+      all: true
+      answers:
+        foldTwoChanges: merge
+        foldConflicts: fail
+      onFailure: continue

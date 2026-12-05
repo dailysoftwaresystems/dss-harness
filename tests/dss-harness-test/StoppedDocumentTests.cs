@@ -75,6 +75,7 @@ public sealed class StoppedDocumentTests
         ["test"] = Ledger,
         ["run"] = Ledger,
         ["check-mutations"] = Ledger,
+        ["prove-affected-tests"] = Ledger,
         ["stop-run"] = ["exitCode", "summary", "run", "runDirectory", "dispatcher", "stopped", "records"],
         ["query-codebase-graph"] = ["exitCode", "summary", "run", "view", "head", "graph", "op", "answer", "page", "pages", "total", "entries"],
         ["clean"] = ["exitCode", "summary", "passed", "cancelled", "unfinished", "complete", "legs"],
@@ -523,6 +524,31 @@ public sealed class StoppedDocumentTests
             Assert.Equal(arguments[0], CliRunner.UsageLine(result.StandardOutput)?.Split(' ')[1]);
             Assert.Equal(string.Empty, result.StandardError.Trim());
         }
+    }
+
+    /// <summary>
+    /// Options of test that ask for no split of its legs' tests are refused before anything runs or is recorded, each
+    /// saying what to give instead, and answered with the run's ledger, empty, under --json.
+    /// </summary>
+    [Theory]
+    [InlineData("--shards must be an integer from 1 to 64, found 0.", "--shards", "0")]
+    [InlineData("--shards must be an integer from 1 to 64, found 65.", "--shards", "65")]
+    [InlineData("--shard says which of --shards is run, so give --shards with it.", "--shard", "1")]
+    [InlineData("--shard must be one of the 2 shard(s) --shards gives, from 1 to 2, found 3: no unit is ever in another.", "--shards", "2", "--shard", "3")]
+    [InlineData("--isolated-shards says how --shards share their leg's set-ups, so it is given only with --shards.", "--isolated-shards")]
+    [InlineData("--isolated-shards is not supported yet: every shard of a leg runs over the one instance of each of its set-ups, so leave it out.", "--shards", "2", "--isolated-shards")]
+    public async Task OptionsThatAskForNoSplit_AreRefused_WithTheRunsLedger(string refusal, params string[] options)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        var result = await CliRunner.RunAsync(["test", .. options, "--json"], Token, workingDirectory: kit.Main);
+        var document = Stopped(result);
+
+        Assert.Equal((HarnessExit.UsageError, HarnessExit.UsageError), (result.ExitCode, document["exitCode"]!.GetValue<int>()));
+        Assert.Equal(refusal, document["summary"]!.GetValue<string>());
+        Assert.Empty(document["legs"]!.AsArray());
+        Assert.False(Directory.Exists(Path.Combine(kit.Main, ".harness-config", "runs")));
     }
 
     /// <summary>A leg command stopped before its body answers with its ledger, as it always has: no legs, nothing passed.</summary>

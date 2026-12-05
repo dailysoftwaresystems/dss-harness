@@ -489,6 +489,43 @@ public sealed class WorkflowFileParserTests
     }
 
     /// <summary>
+    /// shards and isolatedShards are read on a test step as its command reads their options, and refused on every other
+    /// step that runs legs.
+    /// </summary>
+    [Fact]
+    public void Shards_AreReadOnATestStep_AndRefusedOnAnother()
+    {
+        var definition = WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: split
+                type: test
+                shards: 4
+                isolatedShards: false
+              - name: whole
+                type: test
+            """);
+
+        Assert.Equal([(4, false), ((int?)null, (bool?)null)], definition.Steps.Select(step => (step.Shards, step.IsolatedShards)));
+        Assert.Equal(
+            [
+                "line 5, column 13: 'shards' is not a key of a build step; it is one of a test step.",
+                "line 6, column 21: 'isolatedShards' is not a key of a build step; it is one of a test step.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: compile
+                    type: build
+                    shards: 4
+                    isolatedShards: true
+                """));
+    }
+
+    /// <summary>
     /// keepGoing is read on each step that builds its legs - a build, a test, a run - as their commands read --keep-going,
     /// and refused on a sweep, whose arms are judged by where their builds fail, never kept going past it.
     /// </summary>
@@ -614,7 +651,7 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(
-            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
+            ["line 4, column 11: 'tests' is not a step type. Known: 'orient', 'graphify-codebase', 'reason', 'build', 'test', 'run', 'check-mutations', 'shard-form', 'create-agent', 'fold', 'delete-agent', 'refresh', 'rebase', 'validate-plan', 'anchor-balance', 'anchor-citations', 'class-closure', 'route-findings', 'ci-read', 'ci-wait', 'commit', 'push', 'pull-request', 'pause'."],
             problems);
     }
 
@@ -664,6 +701,124 @@ public sealed class WorkflowFileParserTests
             """);
 
         Assert.Equal(["line 3, column 5: closing names no 'in'; a class-closure step is refused without it."], problems);
+    }
+
+    /// <summary>
+    /// A step's restrictions are held where the file is read, as agentPolicy's are where config.json is: a Run(...) rule -
+    /// retired, for no agent runs a command - and a rule that does not read are each refused at their line, and a rule
+    /// that reads beside them is not.
+    /// </summary>
+    [Fact]
+    public void AStepsRestrictionThatDoesNotRead_IsRefusedWhereTheFileIsRead()
+    {
+        var problems = Problems(
+            """
+            name: default
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions:
+                  - Read(secrets/**)
+                  - Run(git push *)
+                  - Fly(away)
+            """);
+
+        Assert.Equal(
+            [
+                "line 9, column 9: one entry of 'plan.restrictions': 'Run(git push *)' is no longer read: no agent runs a command - the leg tools run only what config.json declares; delete the rule",
+                "line 10, column 9: one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads: the verbs are Write, Read and Web",
+            ],
+            problems);
+    }
+
+    /// <summary>
+    /// A file an earlier release kept - a remote workflow at the commit a run began with - reads what this build retired as
+    /// the run's frozen definition does: a step's Run(...) rule, the advisor's kinds and the codebase graph's maxFileBytes
+    /// each dropped and said, in the file's order and never refused, the step's other rules kept in theirs; a rule that
+    /// never read is refused all the same. The same file a person edits is refused for each.
+    /// </summary>
+    [Fact]
+    public void AFileAnEarlierReleaseKept_DropsWhatThisBuildRetired_SayingEach_AndRefusesARuleThatNeverRead()
+    {
+        const string Text = """
+            name: default
+            advisor:
+              agent: advisor
+              prompt: prompts/advise.md
+              kinds: [failure]
+            codebaseGraph:
+              maxFileBytes: 8192
+            steps:
+              - name: plan
+                type: reason
+                prompt: prompts/plan.md
+                outputs: schemas/plan.schema.json
+                restrictions:
+                  - Read(secrets/**)
+                  - Run(git push *)
+                  - Write(gen/**)
+            """;
+        var kept = DefinitionReading.Kept();
+
+        var definition = WorkflowFileParser.Parse(FilePath, Text, kept);
+
+        Assert.True(kept.IsKept);
+        Assert.Equal(["Read(secrets/**)", "Write(gen/**)"], definition.Steps.Single().Restrictions);
+        Assert.Equal(
+            [
+                "'advisor' holds the key 'kinds', which this build no longer reads: every kind of question the engine raises is recommended by the advisor before a person is asked it, so an advisor names no kinds; it is dropped, and the run goes on without it",
+                "'codebaseGraph' holds the key 'maxFileBytes', which this build no longer reads: every file the graph claims is read whole, streamed, whatever its size, so no size is set; it is dropped, and the run goes on without it",
+                "step 'plan' holds the restriction 'Run(git push *)', which this build no longer reads: no agent runs a command - the leg tools run only what config.json declares; it is dropped, and the run goes on without it",
+            ],
+            kept.Dropped);
+        Assert.Equal(3, Problems(Text).Count);
+        Assert.Empty(DefinitionReading.Edited.Dropped);
+
+        var never = Assert.Throws<HarnessException>(() => WorkflowFileParser.Parse(FilePath, Text.Replace("Write(gen/**)", "Fly(away)", StringComparison.Ordinal), DefinitionReading.Kept()));
+
+        Assert.Equal(HarnessExit.ConfigInvalid, never.ExitCode);
+        Assert.Contains("one entry of 'plan.restrictions': 'Fly(away)' is no rule this tool reads", never.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("Run(git push *)", never.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A shard-form step's leg, shards and form are each read as the expression it is - its shards too, which a test step
+    /// gives as a number - and it is refused without any of them, or without the agent whose configuration holds the form.
+    /// </summary>
+    [Fact]
+    public void AShardFormStep_IsReadWithItsExpressions_AndRefusedWithoutOne()
+    {
+        var step = Assert.Single(WorkflowFileParser.Parse(
+            "workflows/default/default.yml",
+            """
+            name: default
+            steps:
+              - name: keep
+                type: shard-form
+                in: made
+                leg: 'input.leg'
+                shards: 'input.shards ?? 4'
+                form: 'find.latest.form'
+                failOn: never
+            """).Steps);
+
+        Assert.Equal(("made", "input.leg", "input.shards ?? 4", "find.latest.form", (int?)null), (step.In, step.Leg, step.ShardsYielded, step.Form, step.Shards));
+        Assert.Equal(
+            [
+                "line 3, column 5: keep names no 'in'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'leg'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'shards'; a shard-form step is refused without it.",
+                "line 3, column 5: keep names no 'form'; a shard-form step is refused without it.",
+            ],
+            Problems(
+                """
+                name: default
+                steps:
+                  - name: keep
+                    type: shard-form
+                """));
     }
 
     /// <summary>
@@ -1318,8 +1473,8 @@ public sealed class WorkflowFileParserTests
             [
                 "line 5, column 12: 'draft.agent' holds {input.agent}, and agent is no template: it is read as it is written, never filled; a reason step fills commit.",
                 "line 8, column 18: 'draft.description' holds {plan.title}, and description is no template: it is read as it is written, never filled; a reason step fills commit.",
-                "line 13, column 19: 'build.legs' holds {input.leg}, and legs is no template: it is read as it is written, never filled; a test step fills exclude, labels, affected and noTests.",
-                "line 16, column 13: 'build.on.step' holds {draft.next}, and on.step is no template: it is read as it is written, never filled; a test step fills exclude, labels, affected and noTests.",
+                "line 13, column 19: 'build.legs' holds {input.leg}, and legs is no template: it is read as it is written, never filled; a test step fills exclude, labels, filterFrom, affected and noTests.",
+                "line 16, column 13: 'build.on.step' holds {draft.next}, and on.step is no template: it is read as it is written, never filled; a test step fills exclude, labels, filterFrom, affected and noTests.",
                 "line 24, column 14: 'fold.within' holds {input.dir}, and within is no template: it is read as it is written, never filled; a fold step fills none of its keys.",
                 "line 27, column 17: 'fold.allow.settled' holds {input.settled}, and allow.settled is no template: it is read as it is written, never filled; a fold step fills none of its keys.",
             ],
@@ -1352,6 +1507,41 @@ public sealed class WorkflowFileParserTests
                     allow:
                       new: 'draft.rows'
                       settled: ['{input.settled}']
+                """));
+    }
+
+    /// <summary>
+    /// A key a step's runner reads as an expression where it starts is the grammar's to read, as when is: a class
+    /// closure's classes, record and arms, and a finding router's findings, each given one expression, take a placeholder
+    /// as every expression does; arms written out as a list are names, and refuse one.
+    /// </summary>
+    [Fact]
+    public void APlaceholderInAKeyReadAsAnExpressionWhereTheStepStarts_IsTheGrammarsToRead()
+    {
+        Assert.Equal(
+            ["line 20, column 12: 'sweep.arms' holds {input.arm}, and arms is no template: it is read as it is written, never filled; a check-mutations step fills base."],
+            Problems(
+                """
+                name: flow
+                steps:
+                  - name: make
+                    type: create-agent
+                    agent: worker
+                  - name: close
+                    type: class-closure
+                    in: make
+                    classes: '{plan.latest.classes}'
+                    record: '{item.record}'
+                    arms: '{item.arms}'
+                  - name: route
+                    type: route-findings
+                    in: make
+                    findings: '{review.findings}'
+                    classes: plan.latest.classes
+                    record: item.record
+                  - name: sweep
+                    type: check-mutations
+                    arms: ['{input.arm}']
                 """));
     }
 

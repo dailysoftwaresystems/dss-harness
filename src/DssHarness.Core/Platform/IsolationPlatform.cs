@@ -30,7 +30,8 @@ public sealed record IsolationAvailability(IIsolationMechanism? Mechanism, strin
 }
 
 /// <summary>
-/// The platform's seam for the operating system's isolation of an agent's commands: the mechanism this machine has,
+/// The platform's seam for the operating system's isolation of the agents' work and of a Claude Code launch's own
+/// process: the mechanism this machine has,
 /// found and proved by a probe once per process - through the real mechanism, on the tree's own file system: a canary in a
 /// hidden place unread, by its own name and by another case of it, a place written by nobody unwritten by either, a write
 /// in an open place done and one outside every open place refused - or why there is none.
@@ -50,12 +51,11 @@ public interface IIsolationPlatform
 /// child is started. On Linux, WSL's included, the system's bubblewrap 0.8 or newer - the first <c>bwrap</c> in an
 /// absolute directory of the PATH outside the tree, where Ubuntu's AppArmor profile for it attaches, refused where the user
 /// could write the program or a directory above it, for the tool runs it outside before anything is isolated - with
-/// Landlock's scope of abstract sockets and signals where the kernel has it, and asked once proved whether it starts again
-/// inside a layer of its own, as a Claude Code launch's outer layer starts it for each command. On macOS the system's own sandbox, <c>/usr/bin/sandbox-exec</c>, where this process is not already inside a sandbox, which macOS
+/// Landlock's scope of abstract sockets and signals where the kernel has it. On macOS the system's own sandbox, <c>/usr/bin/sandbox-exec</c>, where this process is not already inside a sandbox, which macOS
 /// would not start another inside. On Windows MXC's process container, where MXC's library says the machine has one that
 /// denies a place outright, proved by the same canary trial and then by each of node, git and Git Bash's sh found here
-/// started inside it and answering - the programs an agent's commands are made of, which a container that cannot run
-/// them would leave nothing to run.
+/// started inside it and answering - the programs a build's, a test's and a hook's work and Claude Code itself are made
+/// of, which a container that cannot run them would leave nothing to run.
 /// </summary>
 /// <param name="platform">This machine.</param>
 /// <param name="runner">Starts the version's question and the probe, the probe as a contained child is started.</param>
@@ -137,7 +137,7 @@ public sealed partial class IsolationPlatform(
     private Task<IsolationAvailability>? _probed;
 
     /// <summary>What every remedy of a machine with no mechanism ends with: the configuration's own way past it.</summary>
-    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to run agents on the words policy alone, said at every launch";
+    public const string PreferredRemedy = "set agentPolicy.isolation to \"preferred\" to build, test and run what the agents write with no isolation of the operating system's, said each time";
 
     /// <summary><see cref="PreferredRemedy"/> as the last of more than one remedy.</summary>
     private const string OrPreferred = ", or " + PreferredRemedy;
@@ -190,8 +190,8 @@ public sealed partial class IsolationPlatform(
                 $"install bubblewrap {Bubblewrap.Oldest} or newer (sudo apt-get install bubblewrap)" + OrPreferred);
         }
 
-        // Run outside before anything is isolated - its version asked, every isolated child started through it - so one a
-        // command of an agent's could replace is no mechanism.
+        // Run outside before anything is isolated - its version asked, every isolated child started through it - so one
+        // what runs inside could replace is no mechanism.
         if (Writable(program) is { } writable)
         {
             return IsolationAvailability.None(
@@ -281,7 +281,7 @@ public sealed partial class IsolationPlatform(
     }
 
     /// <summary>
-    /// The programs an agent's commands are made of on Windows, each found here and asked to answer: node, git and Git
+    /// The programs the agents' work and Claude Code are made of on Windows, each found here and asked to answer: node, git and Git
     /// Bash's sh - one on the PATH outside the tree, else the one beside the git found - each with the words it answers to,
     /// and git in the locale every git of the tool's starts under (<see cref="Git.GitOwnSettings.Untranslated"/>). One not
     /// on this machine is not asked: no agent here runs it.

@@ -12,8 +12,11 @@ namespace DssHarness.Core.FileSystem;
 /// <c>NtCreateFile</c> (its object attributes' root directory), as itself (<c>FILE_OPEN_REPARSE_POINT</c>), then asked
 /// what it is by its handle (<c>FileAttributeTagInfo</c>) - a name surrogate, a symbolic link or a junction, being a link -
 /// and listed, removed and renamed through handles alone: <c>FileFullDirectoryInfo</c>, <c>FileDispositionInfoEx</c>,
-/// and a rename naming the directory it lands in by its handle (<c>NtSetInformationFile</c>'s
-/// <c>FileRenameInformationEx</c>, which Win32's own call does not pass on with a relative name).
+/// and a rename or a hard link naming the directory it lands in by its handle (<c>NtSetInformationFile</c>'s
+/// <c>FileRenameInformationEx</c> and <c>FileLinkInformation</c>, which Win32's own calls do not pass on with a relative
+/// name). How an entry stands, what tells it from every other file (<c>FILE_ID_INFO</c>),
+/// where a link leads and the name the system keeps for one are read by its handle opened as itself, so what a walk
+/// passes through is never a path looked up again, and a link to another machine is never followed to say.
 /// </summary>
 /// <remarks>
 /// A name is found as Win32 finds one, whatever its letter case (<c>OBJ_CASE_INSENSITIVE</c>). A volume that cannot take a
@@ -58,6 +61,7 @@ internal sealed class WindowsHeld : IHeldNative
     private const uint NameSurrogate = 0x20000000;
 
     private const int FileBasicInfo = 0;
+    private const int FileStandardInfo = 1;
     private const int FileDispositionInfo = 4;
     private const int FileAttributeTagInfo = 9;
     private const int FileFullDirectoryInfo = 14;
@@ -72,6 +76,9 @@ internal sealed class WindowsHeld : IHeldNative
     private const int FileRenameInformation = 10;
     private const int FileRenameInformationEx = 65;
 
+    /// <summary>The native information class of a hard link: FileLinkInformation, laid out as a rename's.</summary>
+    private const int FileLinkInformation = 11;
+
     /// <summary>FILE_DISPOSITION_FLAG_DELETE, _POSIX_SEMANTICS and _IGNORE_READONLY_ATTRIBUTE.</summary>
     private const uint DeletePosix = 0x1 | 0x2 | 0x10;
 
@@ -82,6 +89,7 @@ internal sealed class WindowsHeld : IHeldNative
     private const int FileNotFound = 2;
     private const int PathNotFound = 3;
     private const int AccessDenied = 5;
+    private const int SharingViolation = 32;
     private const int NoMoreFiles = 18;
     private const int FileExists = 80;
     private const int DirectoryNotEmpty = 145;
@@ -107,24 +115,86 @@ internal sealed class WindowsHeld : IHeldNative
     }
 
     /// <inheritdoc/>
-    public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+    public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Opened(parent, name, path, passing: false);
+
+    /// <inheritdoc/>
+    public HeldOpen OpenDirectory(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void Remove(SafeFileHandle parent, byte[] name, bool directory, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public HeldStanding? StandingAt(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public SafeFileHandle MakeDirectory(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void Link(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void CopyLink(SafeFileHandle parent, byte[] name, SafeFileHandle into, string newName, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public byte[]? LinkSays(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenFile(SafeFileHandle parent, byte[] name, string path) => throw NoBytes();
+
+    /// <inheritdoc/>
+    public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, byte[] toName, string from, string to) => throw NoBytes();
+
+    /// <summary>
+    /// What a name given as bytes is refused by: this system's listing names every entry in UTF-16 (<see cref="Entries"/>),
+    /// which is always whole, so no entry here is named by bytes, and nothing is ever asked of one.
+    /// </summary>
+    private static Exception NoBytes()
+        => new InvalidOperationException("A name that is no UTF-8 is kept by Linux and macOS alone; this system's listings give none, so nothing here is asked by bytes.");
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Asked to list it too; where this process may not, or what is there shares nothing of its data with an open that
+    /// reads it, to pass through it and name it alone - which reads nothing of it, and so is refused by no sharing.
+    /// </remarks>
+    public HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Opened(parent, name, path, passing: true);
+
+    /// <summary>
+    /// The directory <paramref name="name"/> of <paramref name="parent"/> opened as itself, and as a directory alone
+    /// (<c>FILE_DIRECTORY_FILE</c>), so a file there is never opened as one: to be listed, and where
+    /// <paramref name="passing"/> and that is refused, to pass through it and be named alone. What is there instead is
+    /// asked how it stands.
+    /// </summary>
+    private HeldOpen Opened(SafeFileHandle parent, string name, string path, bool passing)
     {
-        var status = Create(parent, name, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+        const uint options = DirectoryFile | OpenReparsePoint | SynchronousIo | ForBackup;
+
+        var status = Create(parent, name, ListDirectory | Traverse | ReadAttributes | Synchronize, ShareAll, OpenExisting, options, out var handle);
+
+        if (passing && status != 0 && RtlNtStatusToDosError(status) is AccessDenied or SharingViolation)
+        {
+            handle.Dispose();
+            status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, options, out handle);
+        }
 
         if (status != 0)
         {
             handle.Dispose();
             var error = RtlNtStatusToDosError(status);
 
-            return error is FileNotFound or PathNotFound ? HeldOpen.Missing : throw Failed(error, path);
+            return error is FileNotFound or PathNotFound ? HeldOpen.Missing
+                : error == NotADirectoryError ? HeldOpen.Not(HeldStanding.KindOf(StandingAt(parent, name, path)))
+                : throw Failed(error, path);
         }
 
         var (attributes, tag) = Tag(handle, path);
 
-        if (IsLink(attributes, tag) || (attributes & DirectoryAttribute) == 0)
+        if (IsLink(attributes, tag))
         {
             handle.Dispose();
-            return HeldOpen.Not(IsLink(attributes, tag) ? PathKind.Link : PathKind.File);
+            return HeldOpen.Not(PathKind.Link);
         }
 
         return HeldOpen.Of(handle);
@@ -153,6 +223,115 @@ internal sealed class WindowsHeld : IHeldNative
 
         return opened.Handle ?? throw HeldDirectory.NotADirectory(opened.Kind, path, path);
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// A file's bytes by <c>FlushFileBuffers</c>. A directory's entries are NTFS's metadata, which it keeps in its own log as
+    /// each rename is made; a directory held to be read cannot be flushed, so one is left as the volume keeps it.
+    /// </remarks>
+    public void Synced(SafeFileHandle handle, string path)
+    {
+        if (HeldStanding.KindOf(StandingOf(handle, path)) == PathKind.Directory)
+        {
+            return;
+        }
+
+        if (!FlushFileBuffers(handle))
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool FlushFileBuffers(SafeFileHandle handle);
+
+    /// <inheritdoc/>
+    public SafeFileHandle OpenLock(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, GenericRead | GenericWrite | ReadAttributes | Synchronize, ShareAll, OpenIf, NonDirectoryFile | OpenReparsePoint | SynchronousIo, out var handle);
+
+        if (status != 0)
+        {
+            handle.Dispose();
+            throw Failed(RtlNtStatusToDosError(status), path);
+        }
+
+        var (attributes, tag) = Tag(handle, path);
+
+        if (IsLink(attributes, tag))
+        {
+            handle.Dispose();
+            throw new LinkOnTheWayException(path, path);
+        }
+
+        return handle;
+    }
+
+    /// <inheritdoc/>
+    public bool Lock(SafeFileHandle file, bool shared, bool wait, string path)
+    {
+        // One byte far past anything the file holds: a range locked denies the other handles its bytes, and what the file
+        // holds is read and written by its holders.
+        var at = new Overlapped { Internal = IntPtr.Zero, InternalHigh = IntPtr.Zero, Offset = 0, OffsetHigh = 0x100, Event = IntPtr.Zero };
+        var flags = (shared ? 0u : LockExclusiveFlag) | (wait ? 0u : LockAtOnceFlag);
+
+        if (LockFileEx(file, flags, 0, 1, 0, ref at))
+        {
+            return true;
+        }
+
+        var error = Marshal.GetLastPInvokeError();
+
+        return !wait && error == LockViolation ? false : throw Failed(error, path);
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The range <see cref="Lock"/> locks, unlocked through the handle: the system lets a closed handle's locks go only when it
+    /// gets to it, and asks a process to unlock what it locked.
+    /// </remarks>
+    public void Unlock(SafeFileHandle file, string path)
+    {
+        var at = new Overlapped { Internal = IntPtr.Zero, InternalHigh = IntPtr.Zero, Offset = 0, OffsetHigh = 0x100, Event = IntPtr.Zero };
+
+        if (!UnlockFileEx(file, 0, 1, 0, ref at))
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+    }
+
+    /// <summary>LOCKFILE_EXCLUSIVE_LOCK and LOCKFILE_FAIL_IMMEDIATELY.</summary>
+    private const uint LockExclusiveFlag = 2;
+    private const uint LockAtOnceFlag = 1;
+
+    /// <summary>ERROR_LOCK_VIOLATION: a lock asked for at once that another handle holds.</summary>
+    private const int LockViolation = 33;
+
+    /// <summary>FILE_OPEN_IF: the file opened where it is there, made where it is not.</summary>
+    private const uint OpenIf = 3;
+
+    /// <summary>OVERLAPPED, for the offset a lock's range begins at; no event, as the handle is synchronous.</summary>
+    [StructLayout(LayoutKind.Sequential)]
+    private struct Overlapped
+    {
+        public IntPtr Internal;
+        public IntPtr InternalHigh;
+        public uint Offset;
+        public uint OffsetHigh;
+        public IntPtr Event;
+    }
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool LockFileEx(SafeFileHandle file, uint flags, uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
+
+    [DllImport("kernel32.dll", SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool UnlockFileEx(SafeFileHandle file, uint reserved, uint lengthLow, uint lengthHigh, ref Overlapped overlapped);
 
     /// <inheritdoc/>
     public PathKind KindOf(SafeFileHandle parent, string name, string path)
@@ -194,11 +373,16 @@ internal sealed class WindowsHeld : IHeldNative
 
             restart = false;
 
-            // FILE_FULL_DIR_INFO: the next entry's offset, its attributes at 56, its name's length in bytes at 60, the
-            // reparse tag of a reparse point where its extended attributes' size is kept at 64, its name from 68.
+            // FILE_FULL_DIR_INFO: the next entry's offset; its creation time at 8, its last write at 24 and its last change at 32,
+            // as FILETIMEs; its length at 40; its attributes at 56, its name's length in bytes at 60, the reparse tag of a reparse
+            // point where its extended attributes' size is kept at 64, its name from 68.
             for (var at = 0; ; )
             {
                 var next = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(at));
+                var created = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(at + 8));
+                var written = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(at + 24));
+                var changed = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(at + 32));
+                var size = BinaryPrimitives.ReadInt64LittleEndian(buffer.AsSpan(at + 40));
                 var attributes = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(at + 56));
                 var length = BinaryPrimitives.ReadInt32LittleEndian(buffer.AsSpan(at + 60));
                 var tag = BinaryPrimitives.ReadUInt32LittleEndian(buffer.AsSpan(at + 64));
@@ -208,7 +392,10 @@ internal sealed class WindowsHeld : IHeldNative
                 {
                     entries.Add(new HeldName(
                         name,
-                        IsLink(attributes, tag) ? PathKind.Link : (attributes & DirectoryAttribute) != 0 ? PathKind.Directory : PathKind.File));
+                        IsLink(attributes, tag) ? PathKind.Link : (attributes & DirectoryAttribute) != 0 ? PathKind.Directory : PathKind.File)
+                    {
+                        Standing = new HeldStanding(size, DateTime.FromFileTimeUtc(written), DateTime.FromFileTimeUtc(created), IsLink(attributes, tag), (attributes & DirectoryAttribute) != 0, !IsLink(attributes, tag) && (attributes & DirectoryAttribute) == 0, DateTime.FromFileTimeUtc(changed)),
+                    });
                 }
 
                 if (next == 0)
@@ -301,8 +488,8 @@ internal sealed class WindowsHeld : IHeldNative
             var isDirectory = (attributes & DirectoryAttribute) != 0 && !IsLink(attributes, tag);
 
             // A volume mounted on a directory is the same kind of entry as a junction, and removing it would unmount it:
-            // never done here. Only one who administers the machine mounts a volume, so what it names is read by its path.
-            if (tag == WindowsJunctions.MountPointTag && (attributes & ReparsePointAttribute) != 0 && WindowsJunctions.NamesAVolume(new DirectoryInfo(path).LinkTarget))
+            // never done here, told by the entry that is held.
+            if (tag == WindowsLinks.MountPointTag && (attributes & ReparsePointAttribute) != 0 && WindowsJunctions.IsMountedVolume(handle, path))
             {
                 throw new JunctionRemovalException(path, HeldDirectory.MountedThere, []);
             }
@@ -355,7 +542,7 @@ internal sealed class WindowsHeld : IHeldNative
     /// <inheritdoc/>
     /// <remarks>
     /// Never: a volume mounted on a directory is a reparse point, which is never held as a directory here - opened, it is
-    /// answered as a link - and its removal as an entry is refused (<see cref="Remove"/>), the volume never unmounted.
+    /// answered as a link - and its removal as an entry is refused (<see cref="Remove(SafeFileHandle, string, bool, string)"/>), the volume never unmounted.
     /// </remarks>
     public bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path) => false;
 
@@ -400,8 +587,198 @@ internal sealed class WindowsHeld : IHeldNative
         }
 
         handle.Dispose();
-        throw new IOException($"'{path}' is no longer the directory a directory being removed below it stood in: it was replaced while that was emptied, so nothing more is removed through it");
+        throw new IOException($"'{path}' is no longer the directory a directory walked below it stood in: it was replaced while that was walked, so nothing more is done through it");
     }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// By its handle opened as itself, what is kept on it read through that (<c>FSCTL_GET_REPARSE_POINT</c>): never by a path,
+    /// which Windows follows. A name surrogate Windows keeps no symbolic link and no junction in - one a filter of its own
+    /// follows - leads to no place that can be told.
+    /// </remarks>
+    public LinkTarget? LinkAt(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                return error is FileNotFound or PathNotFound ? null : throw Failed(error, path);
+            }
+
+            var (attributes, tag) = Tag(handle, path);
+
+            if (!IsLink(attributes, tag))
+            {
+                return null;
+            }
+
+            var data = new byte[Win32Files.ReparsePointSize];
+            var read = Win32Files.ReadReparsePoint(handle, data, out var length);
+
+            return read != 0
+                ? throw new IOException($"The link at '{path}' could not be read: {new Win32Exception(read).Message}")
+                : WindowsLinks.Parse(data.AsSpan(0, length), path) ?? new LinkTarget(path, LinkTargetKind.NoPlace);
+        }
+    }
+
+    /// <inheritdoc/>
+    public HeldStanding? StandingAt(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                return error is FileNotFound or PathNotFound ? null : throw Failed(error, path);
+            }
+
+            return StandingOf(handle, path);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// FILE_BASIC_INFO's creation time at 0, last write at 16 and last change at 24, FILE_STANDARD_INFO's length at 8, and what
+    /// the entry is by its attributes and reparse tag: each as the runtime reads it of a path.
+    /// </remarks>
+    public HeldStanding StandingOf(SafeFileHandle handle, string path)
+    {
+        var basic = new byte[40];
+        var standard = new byte[24];
+
+        if (!GetFileInformationByHandleEx(handle, FileBasicInfo, basic, (uint)basic.Length)
+            || !GetFileInformationByHandleEx(handle, FileStandardInfo, standard, (uint)standard.Length))
+        {
+            throw Failed(Marshal.GetLastPInvokeError(), path);
+        }
+
+        var (attributes, tag) = Tag(handle, path);
+
+        return new HeldStanding(
+            BinaryPrimitives.ReadInt64LittleEndian(standard.AsSpan(8)),
+            DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(basic.AsSpan(16))),
+            DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(basic)),
+            IsLink(attributes, tag),
+            (attributes & DirectoryAttribute) != 0,
+            !IsLink(attributes, tag) && (attributes & DirectoryAttribute) == 0,
+            DateTime.FromFileTimeUtc(BinaryPrimitives.ReadInt64LittleEndian(basic.AsSpan(24))));
+    }
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Never: Windows keeps no pipe, socket or device among a directory's entries, so no open waits there, and a mirror is
+    /// made of git directories alone (<see cref="TreeMirror"/>).
+    /// </remarks>
+    public bool WaitsOnOpens => false;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Always: a link is made as a file's or a directory's, and a junction is a directory, by the attributes it keeps itself.
+    /// </remarks>
+    public bool LinksKeepAKind => true;
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// The entry opened relative to <paramref name="parent"/> as itself - a link not followed, no directory - for its
+    /// attributes alone, and linked by that handle into the directory <paramref name="into"/> holds
+    /// (<c>FileLinkInformation</c>), so no name on either way is looked up again.
+    /// </remarks>
+    public void Link(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, NonDirectoryFile | OpenReparsePoint | SynchronousIo, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                throw error == AccessDenied && StandingAt(parent, name, path) is { Directory: true } ? new IOException($"'{path}' is a directory, which is never hard-linked")
+                    : Failed(error, path);
+            }
+
+            Named(handle, into, newName, FileLinkInformation, 0, path);
+        }
+    }
+
+    /// <inheritdoc/>
+    /// <exception cref="PlatformNotSupportedException">Always: a mirror is made on no Windows (<see cref="WaitsOnOpens"/>).</exception>
+    public void MakeLink(SafeFileHandle parent, string target, string name, string path)
+        => throw new PlatformNotSupportedException("A link is made in a mirror on Linux and macOS alone, where an open can wait.");
+
+    /// <inheritdoc/>
+    /// <exception cref="PlatformNotSupportedException">Always: a mirror is made on no Windows (<see cref="WaitsOnOpens"/>).</exception>
+    public void CopyLink(SafeFileHandle parent, string name, SafeFileHandle into, string newName, string path)
+        => throw new PlatformNotSupportedException("A link is made again in a mirror on Linux and macOS alone, where an open can wait.");
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Its volume's serial number and its 128-bit file id (<see cref="IdentityOf"/>), read by the entry opened relative to
+    /// <paramref name="parent"/> as itself for its attributes alone, nothing of it read; NTFS keeps a sequence number in each
+    /// id, so a file made anew in a record the volume gave again is told from the one that had it.
+    /// </remarks>
+    public byte[]? EntryIdentityOf(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+        using (handle)
+        {
+            if (status != 0)
+            {
+                var error = RtlNtStatusToDosError(status);
+
+                return error is FileNotFound or PathNotFound ? null : throw Failed(error, path);
+            }
+
+            return IdentityOf(handle, path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public string NameAt(SafeFileHandle parent, string name, string path)
+    {
+        var status = Create(parent, name, ReadAttributes | Synchronize, ShareAll, OpenExisting, OpenReparsePoint | SynchronousIo | ForBackup, out var handle);
+
+        using (handle)
+        {
+            return status == 0 ? OpenedFiles.FinalPath(handle) : throw Failed(RtlNtStatusToDosError(status), path);
+        }
+    }
+
+    /// <inheritdoc/>
+    public string FinalPathOf(SafeFileHandle handle, string path) => OpenedFiles.FinalPath(handle);
+
+    /// <inheritdoc/>
+    /// <remarks>
+    /// Opened relative to <paramref name="parent"/> as Win32 would open it by its path to delete it (<see cref="WindowsHolds"/>):
+    /// for reading its attributes too, and synchronously; backup semantics an open for backup, and none a file's alone.
+    /// </remarks>
+    public HeldEntry? HeldAt(SafeFileHandle parent, string name, bool isDirectory, string path)
+        => WindowsHolds.Held(path, isDirectory, (access, flags) =>
+        {
+            var status = Create(
+                parent,
+                name,
+                access | ReadAttributes | Synchronize,
+                ShareAll,
+                OpenExisting,
+                OpenReparsePoint | SynchronousIo | ((flags & Win32Files.BackupSemantics) != 0 ? ForBackup : NonDirectoryFile),
+                out var handle);
+
+            handle.Dispose();
+
+            return status == 0 ? 0 : RtlNtStatusToDosError(status);
+        });
+
+    /// <inheritdoc/>
+    public bool TellsHolds => true;
 
     /// <summary>
     /// Renames what <paramref name="handle"/> holds to <paramref name="name"/> in the directory <paramref name="into"/> holds,
@@ -409,28 +786,40 @@ internal sealed class WindowsHeld : IHeldNative
     /// </summary>
     private static void RenameHandle(SafeFileHandle handle, SafeFileHandle into, string name, bool replace, string path)
     {
+        if (!Named(handle, into, name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag, path, unsupported: true))
+        {
+            Named(handle, into, name, FileRenameInformation, replace ? 1u : 0u, path);
+        }
+    }
+
+    /// <summary>
+    /// Gives what <paramref name="handle"/> holds the name <paramref name="name"/> in the directory <paramref name="into"/>
+    /// holds, by the information class <paramref name="informationClass"/> - a rename's, or a hard link's - with
+    /// <paramref name="flags"/>; false where <paramref name="unsupported"/> and the volume takes no such class, so the caller
+    /// gives the one it does.
+    /// </summary>
+    /// <exception cref="IOException">Something is there already, which is not replaced; or the system refused it.</exception>
+    private static bool Named(SafeFileHandle handle, SafeFileHandle into, string name, int informationClass, uint flags, string path, bool unsupported = false)
+    {
         var added = false;
 
         try
         {
             into.DangerousAddRef(ref added);
 
-            var error = Rename(handle, into.DangerousGetHandle(), name, FileRenameInformationEx, (replace ? ReplaceFlag : 0) | PosixFlag);
+            var error = Rename(handle, into.DangerousGetHandle(), name, informationClass, flags);
 
-            if (error != 0 && Unsupported.Contains(error))
+            if (error != 0 && unsupported && Unsupported.Contains(error))
             {
-                error = Rename(handle, into.DangerousGetHandle(), name, FileRenameInformation, replace ? 1u : 0u);
+                return false;
             }
 
-            if (error is AlreadyExists or FileExists && !replace)
+            if (error is AlreadyExists or FileExists && (flags & ReplaceFlag) == 0)
             {
                 throw new IOException($"'{path}' is there already, and it is not replaced");
             }
 
-            if (error != 0)
-            {
-                throw Failed(error, path);
-            }
+            return error == 0 ? true : throw Failed(error, path);
         }
         finally
         {
@@ -442,8 +831,9 @@ internal sealed class WindowsHeld : IHeldNative
     }
 
     /// <summary>
-    /// NtSetInformationFile's rename of <paramref name="handle"/>: FILE_RENAME_INFORMATION - the flags, or the replace flag,
-    /// padded to a pointer; the root directory; the name's length in bytes; the name, ended by a null. Called natively, as
+    /// NtSetInformationFile's rename or hard link of <paramref name="handle"/>: FILE_RENAME_INFORMATION, or
+    /// FILE_LINK_INFORMATION, laid out alike - the flags, or the replace flag, padded to a pointer; the root directory; the
+    /// name's length in bytes; the name, ended by a null. Called natively, as
     /// Win32's SetFileInformationByHandle makes a relative name a full path of the current directory's and refuses it beside
     /// a root directory. The error Windows gave, or 0 where it was done.
     /// </summary>

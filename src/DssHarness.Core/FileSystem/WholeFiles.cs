@@ -77,4 +77,13 @@ public static class WholeFiles
             writer.Write(contents);
         });
     }
+
+    /// <summary>The bytes <see cref="WriteAllTextAtomic"/> writes of <paramref name="contents"/>.</summary>
+    /// <param name="contents">The text.</param>
+    public static byte[] BytesOf(string contents)
+    {
+        ArgumentNullException.ThrowIfNull(contents);
+
+        return Utf8NoBom.GetBytes(contents);
+    }
 }

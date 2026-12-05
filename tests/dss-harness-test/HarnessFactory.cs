@@ -1,4 +1,5 @@
 using NSubstitute;
+using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Ci;
 using DssHarness.Core.Commands;
@@ -49,12 +50,12 @@ public sealed class HarnessFactory
         // that the recorder behaves, not that the output does.
         Output = new ConsoleHarnessOutput(StandardOutput, StandardError, verbose, home);
 
-        FileSystem = new PhysicalFileSystem(FilePermissions);
+        FileSystem = new IsolatedFiles(new PhysicalFileSystem(FilePermissions));
         var runner = new ProcessRunner(Platform, FilePermissions, CliRunner.CliProgram);
         ProcessRunner = processes is null ? runner : processes(runner);
         ProcessTable = ProcessTableFactory.Create(Platform, ProcessRunner);
         GitClient = new GitClient(ProcessRunner, Output, localVariables: LocalVariables);
-        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem, Platform);
+        RepositoryLocator = new RepositoryLocator(GitClient, FileSystem);
         ConfigStore = new JsonConfigStore(FileSystem);
         GitIgnoreManager = new GitIgnoreManager(FileSystem);
         ProjectDetector = new ProjectDetector(FileSystem);
@@ -291,9 +292,29 @@ public sealed class HarnessFactory
     public DssHarness.Core.Codebase.CodebaseGraphService CodebaseGraph
         => _codebaseGraph ??= new(GitClient, FileSystem, OrchestrationStore, DssHarness.Core.Codebase.CodeGraphExtractors.OfThisBuild, Platform, RunningTool, Output, TimeProvider.System);
 
+    /// <summary>The run's ledger of its folds, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.FoldLedger FoldLedger => new(OrchestrationStore, FileSystem, TimeProvider.System);
+
+    /// <summary>What a run's work items changed themselves, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemChanges ItemChanges
+        => new(OrchestrationStore, AgentService, CodebaseGraph, GitClient, FileSystem, FilePermissions, Output);
+
+    /// <summary>What a work item's own changes affect, asked as a test step asks it, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.ItemAffected ItemAffected => new(ItemChanges, CodebaseGraph, FileSystem);
+
+    /// <summary>What takes a work item's change of one file out of a tree, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.OwnTakeOut OwnTakeOut => new(GitClient, FileSystem, FilePermissions);
+
+    /// <summary>The copies a run's red tests are run again in without one item's changes, as the tool registers them.</summary>
+    public DssHarness.Core.Orchestration.Flow.RerunTree RerunTree
+        => new(WorktreeService, GitClient, FileSystem, FilePermissions, Platform, Output, OwnTakeOut);
+
+    /// <summary>Who broke a red test, proved, as the tool registers it.</summary>
+    public DssHarness.Core.Orchestration.Flow.RedProof RedProof => new(ItemChanges, RerunTree, GitClient, OrchestrationStore, FileSystem);
+
     /// <summary>The engine's own syncs of a run's codebase graph, over <see cref="CodebaseGraph"/>.</summary>
     public DssHarness.Core.Orchestration.Flow.FlowGraphSyncs GraphSyncs
-        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, new DssHarness.Core.Orchestration.Flow.FoldLedger(OrchestrationStore, FileSystem, TimeProvider.System), ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
+        => _graphSyncs ??= new(CodebaseGraph, OrchestrationStore, FoldLedger, ContextLoader, Platform, FileSystem, Output, TimeProvider.System);
 
     private DssHarness.Core.Codebase.CodebaseGraphService? _codebaseGraph;
     private DssHarness.Core.Orchestration.Flow.FlowGraphSyncs? _graphSyncs;

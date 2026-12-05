@@ -99,7 +99,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.True(report.Passed);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[0]);
         Assert.Contains("step 'planning.plan' (best): claude-fable-5-2 at xhigh, glm-5.4 at xhigh", report.Lines);
         Assert.Contains("step 'intake.triage' (high): claude-opus-5-5 at high, glm-5.4 at high", report.Lines);
 
@@ -122,9 +122,16 @@ public sealed class WorkflowValidationServiceTests
         Assert.StartsWith(
             $"no file under '{DssHarness.Core.Repository.HarnessLayout.WorkflowsEnvSlotRelative}/' declares 'ZAI_API_KEY', the name provider 'zai' appoints for its key (its apiKeyNames); "
                 + "add ZAI_API_KEY= to a file there, holding the Z.AI API key (it is read from this slot and nowhere else). "
-                + "The steps that would read it: step 'intake.priority' (a later model of its tier), step 'intake.triage' (a later model of its tier), step 'planning.plan' (a later model of its tier)",
+                + "The steps that would read it: step 'shard-ways.ways.find' (a later model of its tier), step 'shard-ways.ways.items.implement' (a later model of its tier), step 'shard-ways.ways.items.unblock' (a later model of its tier)",
             missing);
         Assert.EndsWith(", advisor (a later model of its tier), reporter (a later model of its tier)", missing);
+
+        // The item pipeline's redo and undo start only where a round uses it: where the way to split tests and the recovery
+        // use it, they never start, and read no key.
+        string[] heldOff = ["shard-ways.ways.items.redo", "shard-ways.ways.items.undo", "recover.remedies.redo", "recover.remedies.undo"];
+
+        Assert.Equal([], heldOff.Where(step => missing.Contains($"step '{step}'", StringComparison.Ordinal)));
+        Assert.Contains("step 'rounds.items.redo' (a later model of its tier), step 'rounds.items.undo' (a later model of its tier)", missing, StringComparison.Ordinal);
         Assert.DoesNotContain(report.Lines, line => line.Contains("ANTHROPIC_API_KEY", StringComparison.Ordinal));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -359,7 +366,7 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.False(report.Passed);
         Assert.Equal(
-            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is the implementation one",
+            $"{Shown(Default)} is not there; a workflow is defined by that file, written by 'dssharness init' where it is one this tool ships (implementation or shard-tests)",
             Assert.Single(report.Lines));
 
         var outcome = WorkflowValidationReports.Render(report, json: false);
@@ -427,7 +434,7 @@ public sealed class WorkflowValidationServiceTests
 
         var report = await Service(repository).CheckAsync(repository.Path, named: null, cancellationToken);
 
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[0]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[0]);
         Assert.All(
             report.Lines.Skip(1).TakeWhile(line => !line.StartsWith(Shown("small"), StringComparison.Ordinal)),
             line => Assert.True(
@@ -837,7 +844,7 @@ public sealed class WorkflowValidationServiceTests
         var report = await Service(repository, held).CheckAsync(repository.Path, named: null, cancellationToken);
 
         Assert.Equal($"{Shown("small")} could not be read: {Held.Why}", report.Lines[0]);
-        Assert.Equal($"ok {Shown(Default)} (99 steps, 65 recovering, 61 reasoning)", report.Lines[1]);
+        Assert.Equal($"ok {Shown(Default)} (171 steps, 65 recovering, 86 reasoning)", report.Lines[1]);
         Assert.All(
             report.Lines.Skip(2),
             line => Assert.True(
@@ -1124,8 +1131,9 @@ public sealed class WorkflowValidationServiceTests
 
     /// <summary>
     /// The help, the README and the architecture say what validate-workflow holds a definition to of the configuration it
-    /// is checked under: a runner that writes the tree in an agent's worktree, the agents' names within the worktrees'
-    /// bound, and a commit step's variables against the commit template.
+    /// is checked under: a runner that writes the tree in an agent's worktree, a shard-form step where tests run in shards
+    /// nothing says how to split, the agents' names within the worktrees' bound, and a commit step's variables against the
+    /// commit template.
     /// </summary>
     [Fact]
     public void TheHelpTheReadmeAndTheArchitecture_SayWhatADefinitionIsHeldToOfTheConfiguration()
@@ -1137,14 +1145,18 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "validate-workflow holds a definition to the config.json it is checked under too: a run step whose runner, or a runner its run checks "
                 + "name, writes the tree (writesTree) names with in the create-agent step whose worktree it works in, since the run reads its "
-                + "definition in the main tree and folds into it; the agents a run makes, named 'a' and a number that grows to the workflow's "
+                + "definition in the main tree and folds into it; a workflow with a test step whose shards nothing says how to split ('help "
+                + "shards') has a shard-form step, which keeps a way once it is built - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named 'a' and a number that grows to the workflow's "
                 + "maxInstances, fit worktrees.maxNameLength; and a commit step gives a value for every variable commit.template requires and none "
                 + "for one it does not declare - or, where none is declared, a message and no variables.",
             help,
             StringComparison.Ordinal);
         Assert.Contains(
             "It holds a definition to the configuration too: a `run` step whose runner, or a runner its run checks name, writes the tree "
-                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; the agents a run makes, `a` and a number up to "
+                + "(`writesTree`) names with `in` the create-agent step whose worktree it works in; a workflow with a `test` step whose shards "
+                + "nothing says how to split has a `shard-form` step, which keeps a way once it is built - the problem names the legs, and the step "
+                + "to add, as the shipped workflow has it; the agents a run makes, `a` and a number up to "
                 + "the workflow's `maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their "
                 + "worktrees in every case; and a commit step gives a value for every variable "
                 + "`commit.template` requires and none for one it does not declare - with no template, a `message` and no `variables`.",
@@ -1153,7 +1165,9 @@ public sealed class WorkflowValidationServiceTests
         Assert.Contains(
             "A definition is held to the `config.json` it is checked under as well: a `run` step whose runner - or a runner its run checks "
                 + "name - says `writesTree` names with `in` the create-agent step whose worktree it works in, since the run reads its definition "
-                + "in the main tree and folds into it; the agents a run makes, named `a` and a number that grows to the workflow's "
+                + "in the main tree and folds into it; a workflow with a `test` step whose shards nothing says how to split has a `shard-form` "
+                + "step, which keeps a way once it is built (`FlowShards.Problems`) - the problem names the legs, and the step to add, as the "
+                + "shipped workflow has it; the agents a run makes, named `a` and a number that grows to the workflow's "
                 + "`maxInstances`, fit `worktrees.maxNameLength` where the repository sets one, and the path budget of their worktrees in every "
                 + "case; and a commit step gives a value for every variable `commit.template` requires "
                 + "and none for one it does not declare - or, with no template, a `message` and no `variables`.",
@@ -1379,6 +1393,93 @@ public sealed class WorkflowValidationServiceTests
                     + "Declared: linux, linux-x64.",
             ],
             report.Lines);
+    }
+
+    /// <summary>
+    /// A workflow that runs tests in shards which nothing says how to split is refused before anything runs, naming the
+    /// step to add, where none of its steps would build a way. One with such a step is not.
+    /// </summary>
+    [Fact]
+    public async Task AWorkflowWhoseTestsNothingSaysHowToSplit_IsRefused_WhereNoStepBuildsAWay()
+    {
+        const string Testing = """
+            name: small
+            steps:
+              - name: made
+                type: create-agent
+                agent: worker
+              - name: tests
+                type: test
+                shards: 4
+            """;
+
+        using var repository = await RepositoryAsync(
+            new HarnessConfig
+            {
+                Workflows = ["small"],
+                BuildConfigs = { ["debug"] = new BuildConfiguration() },
+                Legs =
+                {
+                    ["linux-x64"] = new LegConfig
+                    {
+                        Os = "linux",
+                        Processor = "x86_64",
+                        Config = "debug",
+                        Test = new TestConfig { All = new TestInvocation { Runner = "ownrunner", SuccessPattern = "ok" } },
+                    },
+                },
+            });
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        await WriteAsync(repository, "small", Testing, cancellationToken, "agents/worker.md");
+        var without = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        await WriteAsync(
+            repository,
+            "small",
+            $$"""
+            {{Testing}}
+              - name: keep
+                type: shard-form
+                in: made
+                dependsOn: [made]
+                leg: "'linux-x64'"
+                shards: '4'
+                form: 'null'
+            """,
+            cancellationToken,
+            "agents/worker.md");
+        var with = await Service(repository).CheckAsync(repository.Path, "small", cancellationToken);
+
+        Assert.False(without.Passed);
+        Assert.StartsWith(
+            $"{Shown("small")}: it runs the tests of 'linux-x64' in 4 shard(s), nothing says how those of 'ownrunner' are split, and no step of it builds a way: ",
+            Assert.Single(without.Lines),
+            StringComparison.Ordinal);
+        Assert.Equal(
+            [
+                $"ok {Shown("small")} (3 steps, 0 reasoning)",
+                "'tests' asks for 4 shards, and maxParallelProcesses lets it run no more than 1 of them at once",
+                .. AdvisorsOwn,
+            ],
+            with.Lines);
+    }
+
+    /// <summary>
+    /// The workflow this tool ships beside the implementation one, as init writes it where it is declared, passes its check.
+    /// </summary>
+    [Fact]
+    public async Task TheShardTestsWorkflow_InitializedIntoARepository_PassesItsCheck()
+    {
+        var name = WorkflowTemplates.ShippedWorkflows[1];
+
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = [name] });
+        WorkflowTemplates.EnsureShipped(Path.Combine(repository.Path, ".harness-config", "workflows"), repository.Harness.FileSystem, repository.Harness.Platform.PathComparison, name);
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed, string.Join(Environment.NewLine, report.Lines));
+        Assert.Equal($"ok {Shown(name)} (75 steps, 2 recovering, 26 reasoning)", report.Lines[0]);
     }
 
     /// <summary>
@@ -1618,6 +1719,44 @@ public sealed class WorkflowValidationServiceTests
 
         Assert.StartsWith("'items' uses ./pipeline/pipeline.yml -> flow/pipeline (0 inputs, fingerprint ", resolution, StringComparison.Ordinal);
         Assert.EndsWith("); useParentLimits: false, governed by its own limits; applies none of the budget, pushCheckpoints it declares", resolution, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A test step that asks for more shards than the parallel processes it counts against is said under the line that says
+    /// its workflow holds: one, where nothing says how many; the run's own; and for a step in a use that governs itself,
+    /// that use's. A step that asks for no more than those, or for none, is not said.
+    /// </summary>
+    [Fact]
+    public async Task ATestStepThatAsksForMoreShardsThanItsProcesses_IsSaid_AndItsWorkflowHolds()
+    {
+        using var repository = await RepositoryAsync(new HarnessConfig { Workflows = ["alone", "flow"] });
+        var workflows = Path.Combine(repository.Path, ".harness-config", "workflows");
+        var pipeline = Path.Combine(workflows, "flow", "pipeline");
+
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "alone", "alone.yml"),
+            "name: alone\nsteps:\n  - name: split\n    type: test\n    shards: 2\n  - name: whole\n    type: test\n  - name: one\n    type: test\n    shards: 1\n");
+        TestAdvice.WriteWorkflowFile(
+            Path.Combine(workflows, "flow", "flow.yml"),
+            "name: flow\nmaxParallelProcesses: 4\nsteps:\n  - name: many\n    type: test\n    shards: 5\n  - name: fits\n    type: test\n    shards: 4\n"
+                + "  - name: items\n    use: ./pipeline/pipeline.yml\n    useParentLimits: false\n");
+        Directory.CreateDirectory(pipeline);
+        File.WriteAllText(
+            Path.Combine(pipeline, "pipeline.yml"),
+            "name: pipeline\nmaxParallelProcesses: 2\nsteps:\n  - name: inside\n    type: test\n    shards: 3\n");
+
+        var report = await Service(repository).CheckAsync(repository.Path, named: null, TestContext.Current.CancellationToken);
+
+        Assert.True(report.Passed);
+        Assert.Equal(
+            [
+                ["'split' asks for 2 shards, and maxParallelProcesses lets it run no more than 1 of them at once"],
+                [
+                    "'many' asks for 5 shards, and maxParallelProcesses lets it run no more than 4 of them at once",
+                    "'items.inside' asks for 3 shards, and maxParallelProcesses lets it run no more than 2 of them at once",
+                ],
+            ],
+            report.Workflows.Select(workflow => workflow.Lines.Where(line => line.Contains(" shards, and ", StringComparison.Ordinal))));
     }
 
     /// <summary>

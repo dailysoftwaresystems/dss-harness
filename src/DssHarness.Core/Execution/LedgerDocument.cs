@@ -61,6 +61,16 @@ public sealed record LedgerDocumentSetUpLeft(
     [property: JsonPropertyName("inputs")] IReadOnlyDictionary<string, string>? Inputs = null,
     [property: JsonPropertyName("detail")] string? Detail = null);
 
+/// <summary>A red leg's tests, as its line writes them (<see cref="Testing.LegRed"/>).</summary>
+/// <param name="Tests">Each test its run reported red.</param>
+/// <param name="Unknown">Why which tests are red is not known, or not all of it, where it is not.</param>
+/// <param name="Beyond">Why its run may have failed beyond them, where it may.</param>
+/// <param name="Told">
+/// Whether what wrote it was told whether its run failed beyond them: written by each line this build writes, so that one
+/// without - an earlier release's, which never asked - reads as one that may have, never as one known not to.
+/// </param>
+public sealed record LedgerDocumentRed(IReadOnlyList<Testing.LegRedTest>? Tests = null, string? Unknown = null, Testing.LegRedBeyond? Beyond = null, bool Told = false);
+
 /// <summary>One phase of a leg's line, and its time, as the ledger writes it.</summary>
 /// <param name="Phase">The phase.</param>
 /// <param name="DurationSeconds">Its time, to the millisecond.</param>
@@ -102,26 +112,49 @@ public sealed record LedgerDocumentLeg(
     IReadOnlyList<LedgerDocumentPhase>? Phases = null,
     string? RunDirectory = null,
     string? HostRunId = null,
-    string? LogBroughtBack = null)
+    string? LogBroughtBack = null,
+    Testing.Shards.LegShards? Shards = null,
+    Testing.Affected.AffectedLeg? Affected = null,
+    LedgerDocumentRed? Red = null,
+    IReadOnlyList<Testing.Affected.LegAgainTest>? Again = null)
 {
     /// <summary>
     /// The line as the entry it was written from: every member the ledger writes of a leg's work, read back - its phases
     /// with their times, its digest whole (<see cref="ResultDigest.Read"/>) - and each text a program or a host's harness
     /// wrote about the leg read through <paramref name="said"/>, as each line another machine's work printed is read on
-    /// this one. A verdict this build does not know is read as <c>poisoned</c>: the line says nothing it can stand on. The
-    /// tree the leg worked in is never read back, for it is the placing run's own to say (<see cref="LegEntry.Tree"/>).
+    /// this one. A verdict this build does not know is read as <c>poisoned</c>: the line says nothing it can stand on; and
+    /// so is a line whose word for what a work item's changes chose of the leg's tests cannot be
+    /// (<see cref="Testing.Affected.AffectedLeg.Problem"/>), saying what, with no choice of its own - a leg whose choice is
+    /// not known fails, loudly, and is never read as skipped or passed. The tree the leg worked in is never read back, for
+    /// it is the placing run's own to say (<see cref="LegEntry.Tree"/>).
     /// </summary>
     /// <param name="said">What each text read becomes on this machine.</param>
-    /// <exception cref="JsonException">The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>).</exception>
+    /// <exception cref="JsonException">The line's digest is no digest's shape (<see cref="ResultDigest.Read"/>): the message says so, of which leg.</exception>
     public LegEntry Entry(Func<string, string> said)
     {
         ArgumentNullException.ThrowIfNull(said);
 
+        ResultDigest? digest;
+
+        try
+        {
+            digest = ResultDigest.Read(Digest, said);
+        }
+        catch (JsonException ex)
+        {
+            throw new JsonException($"its digest of leg '{Leg}': {ex.Message}", ex);
+        }
+
+        // Another machine's word for its leg's choice, held to what a choice can be before anything reads it: one that
+        // cannot be leaves the leg's verdict standing on nothing.
+        var impossible = Affected?.Problem();
+
         return new LegEntry
         {
             Leg = Leg ?? string.Empty,
-            Verdict = Verdicts.Parse(Verdict) ?? LegVerdict.Poisoned,
-            Detail = said(Detail ?? string.Empty),
+            Verdict = impossible is null ? Verdicts.Parse(Verdict) ?? LegVerdict.Poisoned : LegVerdict.Poisoned,
+            Detail = impossible is null ? said(Detail ?? string.Empty)
+                : $"its line says a choice of its tests that cannot be ({said(impossible)}), so its verdict stands on nothing{(Detail is { Length: > 0 } was ? $"; it said: {said(was)}" : string.Empty)}",
             Named = [.. Named ?? []],
             Duration = TimeSpan.FromSeconds(DurationSeconds),
             CommandTime = TimeSpan.FromSeconds(CommandSeconds),
@@ -148,10 +181,32 @@ public sealed record LedgerDocumentLeg(
             Space = Space,
             KeptOutputs = [.. KeptOutputs ?? []],
             KeptOnFailure = KeptOnFailure,
+            Shards = Shards is { } shards
+                ? shards with
+                {
+                    Ran = [.. (shards.Ran ?? []).Select(shard => shard with { Detail = shard.Detail is { } why ? said(why) : null })],
+                    Whole = shards.Whole is { } whole ? whole with { Detail = whole.Detail is { } wrong ? said(wrong) : null } : null,
+                }
+                : null,
+            Affected = impossible is null ? Affected?.Through(said) : null,
+
+            // A line an earlier release wrote names no red tests, and reads as one that named none, as it did; one that names red
+            // tests and does not say it was told whether its run failed beyond them reads as one that may have (LegRed.Unsaid).
+            Red = Red is { } red
+                ? new Testing.LegRed([.. red.Tests ?? []], red.Unknown is { } unknown ? said(unknown) : null)
+                {
+                    Beyond = red.Beyond is { } beyond ? beyond with { Why = said(beyond.Why) }
+                        : red.Told || red.Tests is not [_, ..] ? null
+                        : new Testing.LegRedBeyond(null, Testing.LegRed.Unsaid),
+                }
+                : null,
+
+            // A line an earlier release wrote ran nothing again, and reads as one that did not.
+            Again = Again is { } again ? [.. again] : null,
             FailedUnits = FailedUnits is { } failed
                 ? failed with { Units = [.. failed.Units ?? []], Unread = failed.Unread is { } unread ? said(unread) : null }
                 : null,
-            Digest = ResultDigest.Read(Digest, said),
+            Digest = digest,
             Arms = [.. (Arms ?? []).Select(arm => new ArmEntry
             {
                 Arm = arm.Arm ?? string.Empty,

@@ -1,6 +1,8 @@
+using System.Text.Json;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.Codebase.Languages.Scanning;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
 
@@ -156,10 +158,58 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         namespace legacy { int answer(); }
         """;
 
+    internal const string ShapeFixture = """
+        #pragma once
+        #include <gtest/gtest.h>
+
+        namespace shapes {
+
+        class Traced {
+        protected:
+            void trace(int step);
+        };
+
+        class ShapeTest : public ::testing::TestWithParam<int>, public Traced {
+        protected:
+            void SetUp() override;
+            int corners() const { return GetParam(); }
+        };
+
+        }
+        """;
+
+    internal const string ShapeTest = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+        namespace {
+
+        TEST_P(ShapeTest, HasCorners)
+        {
+            trace(1);
+            EXPECT_EQ(GetParam(), corners());
+        }
+
+        }
+        }
+        """;
+
+    internal const string ShapeCases = """
+        #include "shape_fixture.hpp"
+
+        namespace shapes {
+
+        int sides(int count) { return count; }
+
+        INSTANTIATE_TEST_SUITE_P(Small, ShapeTest, ::testing::Values(sides(3)));
+
+        }
+        """;
+
     /// <summary>
     /// A call is qualified by its receiver where the file says what it is: <c>this</c>; the type a parameter or a variable
     /// is declared with - through a pointer, a smart pointer, <c>new</c> or a type's name after <c>auto</c>; else the value
-    /// itself, by its chain of names, or a value of no said type; a scope's or a type's name before <c>::</c> a named one.
+    /// itself, by its chain of names, or a value of no said type; a scope's or a type's name before <c>::</c> a type's or a scope's, never a value's.
     /// </summary>
     [Fact]
     public void ACall_IsQualifiedByWhatItsReceiverIs_WhereTheFileSays()
@@ -191,7 +241,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(
             [
                 (5, "type", "Engine"), (6, "type", "Engine"), (7, "value", "motor"), (8, "value", "motor"), (10, "type", "Engine"), (12, "type", "Engine"),
-                (14, "type", "Engine"), (15, "value", null), (16, "value", "other.thing"), (17, "named", "Engine"), (18, "named", "app"), (19, "this", null),
+                (14, "type", "Engine"), (15, "value", null), (16, "value", "other.thing"), (17, "type", "Engine"), (18, "type", "app"), (19, "this", null),
             ],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Calls && reference.Name is "start" or "make" or "helper" or "stop")
                 .Select(reference => (reference.Line, reference.Qualifier?.Kind, extract.Written(reference.Qualifier))));
@@ -529,6 +579,78 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal((1, 2), (Node(extract, "cpp:a").Start, Node(extract, "cpp:a").End));
     }
 
+    /// <summary>
+    /// Each namespace <c>namespace a::b::c</c> writes is headed by the declaration as written, and the header is made once: every
+    /// part holds the very text, so a namespace written at any depth costs what each part adds to it, here and in the record,
+    /// where a part's header is written against its holder's very text (<see cref="StoredName"/>).
+    /// </summary>
+    [Fact]
+    public void ThePartsOfANestedNamespaceWrittenAtOnce_HoldOneHeaderText()
+    {
+        var extract = Read("n.cc", "namespace app::lib::detail { void f(); }\n");
+        var parts = new[] { "cpp:app", "cpp:app.lib", "cpp:app.lib.detail" }.Select(id => Node(extract, id)).ToList();
+
+        Assert.Equal(["namespace app::lib::detail", "namespace app::lib::detail", "namespace app::lib::detail"], parts.Select(part => part.Signature));
+        Assert.Same(parts[0].Signature, parts[1].Signature);
+        Assert.Same(parts[0].Signature, parts[2].Signature);
+
+        // In the record the holder's header is the base of each part's, kept whole.
+        Assert.Equal(new StoredName(string.Empty, "namespace app::lib::detail".Length), StoredName.Against(parts[1].Signature, [("signature", parts[0].Signature)]));
+    }
+
+    /// <summary>
+    /// A declaration's later declarators, and each after a body, are headed by the declaration's type and their own part: the type is
+    /// one text every one of them holds, each own part its own, and nothing is joined until a header is read; a header written whole
+    /// and one held in parts are equal as their texts are. The record writes the type once and each part, and reads back the type
+    /// shared again. So many names of a long type cost the type once, in memory and in the record.
+    /// </summary>
+    [Fact]
+    public void LaterDeclaratorsHoldTheTypeOnce_AndAreJoinedOnlyWhenRead()
+    {
+        var extract = Read("d.cc", "unsigned long long int first, second, third;\nstruct S { int x; } s, t;\n");
+        var first = Node(extract, "cpp:first");
+        var second = Node(extract, "cpp:second");
+        var third = Node(extract, "cpp:third");
+
+        // The first declarator's header is the declaration as written; each other's is the type, held once, and its own part.
+        Assert.Null(first.Signed!.Head);
+        Assert.Equal("unsigned long long int first", first.Signed.Own);
+        Assert.Equal("unsigned long long int", second.Signed!.Head);
+        Assert.Same(second.Signed.Head, third.Signed!.Head);
+        Assert.Equal(["second", "third"], new[] { second.Signed.Own, third.Signed!.Own });
+        Assert.False(second.Signed.Joined);
+
+        // Joined when read, once.
+        Assert.Equal("unsigned long long int second", second.Signature);
+        Assert.True(second.Signed.Joined);
+        Assert.Same(second.Signature, second.Signature);
+        Assert.Equal(second, second with { Signature = "unsigned long long int second" });
+
+        var s = Node(extract, "cpp:s");
+        var t = Node(extract, "cpp:t");
+
+        // Each declarator after a body is headed by the type as the declaration writes it before the body.
+        Assert.Equal("struct S", s.Signed!.Head);
+        Assert.Same(s.Signed.Head, t.Signed!.Head);
+        Assert.Equal(["struct S s", "struct S t"], new[] { s.Signature, t.Signature });
+
+        // The record: the type once, each part its own; read back, the type is shared again and each header reads as before.
+        var text = JsonSerializer.Serialize(extract, JsonStateFile.LineOptions);
+
+        Assert.Equal(1, text.Split("\"signatureHead\":\"unsigned long long int\"").Length - 1);
+        Assert.Equal(1, text.Split("\"signatureHead\":\"struct S\"").Length - 1);
+        Assert.Contains("\"signature\":\"second\"", text, StringComparison.Ordinal);
+        Assert.Contains("\"signature\":\"third\"", text, StringComparison.Ordinal);
+        Assert.DoesNotContain("unsigned long long int second", text, StringComparison.Ordinal);
+
+        var back = JsonSerializer.Deserialize<FileExtract>(text, JsonStateFile.LineOptions)!;
+
+        Assert.Equal(text, JsonSerializer.Serialize(back, JsonStateFile.LineOptions));
+        Assert.Same(Node(back, "cpp:second").Signed!.Head, Node(back, "cpp:third").Signed!.Head);
+        Assert.Same(Node(back, "cpp:s").Signed!.Head, Node(back, "cpp:t").Signed!.Head);
+        Assert.Equal(["unsigned long long int second", "struct S t"], new[] { Node(back, "cpp:second").Signature, Node(back, "cpp:t").Signature });
+    }
+
     /// <summary>What a header's anonymous namespace declares is each includer's: the repository's, as its macros are.</summary>
     [Fact]
     public void AHeadersAnonymousNamespace_IsTheRepositorys()
@@ -539,7 +661,11 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.DoesNotContain(extract.Scopes, scope => !scope.Open);
     }
 
-    /// <summary>A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and declares nothing.</summary>
+    /// <summary>
+    /// A macro standing in the place of a declaration - at a namespace's scope, or alone on its line in a class - is marked and
+    /// declares nothing; one given arguments is a node of its own, the file's alone, a test where the link finds its macro's
+    /// text writes one (<see cref="ExtractNode.TestByMacro"/>).
+    /// </summary>
     [Fact]
     public void AMacroInThePlaceOfADeclaration_IsMarked_AndDeclaresNothing()
     {
@@ -555,11 +681,12 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             """);
 
         Assert.Equal(
-            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not seen"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
+            [(2, "the macro DECLARE_MODULE stands here in the place of a declaration, which is not expanded: a test where its text writes one"), (4, "the macro Q_OBJECT stands here in the place of a declaration, which is not seen")],
             extract.Dynamic.Select(dynamic => (dynamic.Line, dynamic.Why)));
         Assert.Equal(Enumerable.Repeat(CFamilyReading.UnexpandedMacro, 2), extract.Dynamic.Select(dynamic => dynamic.Kind));
         CodeGraphContract.Signed(new CppExtractor(), extract, "m.hpp");
-        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:app", "cpp:app.Widget", "cpp:app.Widget.show()", "cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Select(node => node.Id.Whole()).Order(StringComparer.Ordinal));
+        Assert.Equal(["cpp:m.hpp:app.DECLARE_MODULE(io)"], extract.Nodes.Where(node => node.TestByMacro).Select(node => node.Id.Whole()));
     }
 
     /// <summary>A literal inside a parameter's type's arguments is the type's: such a function is no variable its type makes.</summary>
@@ -1028,6 +1155,29 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
     }
 
     /// <summary>
+    /// A chain of scopes is read by every name it writes, however many: each scope written between two <c>::</c> is a use
+    /// of its own - a template's name before its arguments too - and what follows a <c>::</c> is qualified by a link to it
+    /// (<see cref="ExtractQualifier.Link"/>), the chain's first scope by its one name; so sixty scopes are sixty references
+    /// of one name each, and the call's qualifier reads them all.
+    /// </summary>
+    [Fact]
+    public void AChainOfSixtyScopes_IsReadByThemAll_AsLinks()
+    {
+        var names = Enumerable.Range(0, 60).Select(at => $"n{at}").ToList();
+        var extract = Read("src/t.cpp", $"void run()\n{{\n    {string.Join("::", names)}::Box<int>::go();\n}}\n");
+
+        Assert.Equal(
+            [
+                .. names.Skip(1).Select((name, at) => (CodeEdgeKinds.Uses, name, (string?)CodeQualifierKinds.Type, at == 0 ? (QualifiedName?)"n0" : null, at == 0 ? null : (int?)(at - 1))),
+                (CodeEdgeKinds.Uses, "Box", CodeQualifierKinds.Type, (QualifiedName?)null, 58),
+                (CodeEdgeKinds.Calls, "go", CodeQualifierKinds.Type, (QualifiedName?)null, 59),
+            ],
+            extract.References.Select(reference => (reference.Kind, reference.Name, reference.Qualifier?.Kind, reference.Qualifier?.Name, reference.Qualifier?.Link)));
+        Assert.Equal($"{string.Join('.', names)}.Box", extract.Written(extract.References[^1].Qualifier));
+        Assert.Equal("n0.n1.n2", extract.Written(extract.References[2].Qualifier));
+    }
+
+    /// <summary>
     /// A type C++ writes in a body is a reference and no use - a declaration's with its pointer's, reference's and
     /// template's marks, a lambda's, a catch's and a range-for's parameter's, a cast's, a named cast's, a call's type
     /// arguments, a scope's - and a type a brace initializes is made; a template's argument that is a value - a macro's
@@ -1060,11 +1210,11 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
         Assert.Equal(
             [
                 (CodeEdgeKinds.References, "VecModel", "", 5), (CodeEdgeKinds.References, "RefModel", "", 6), (CodeEdgeKinds.Calls, "make", "", 6),
-                (CodeEdgeKinds.References, "UniqModel", "", 7), (CodeEdgeKinds.References, "CastModel", "", 8), (CodeEdgeKinds.Calls, "make_shared", "named std", 9),
+                (CodeEdgeKinds.References, "UniqModel", "", 7), (CodeEdgeKinds.References, "CastModel", "", 8), (CodeEdgeKinds.Calls, "make_shared", "type std", 9),
                 (CodeEdgeKinds.References, "MadeModel", "", 9), (CodeEdgeKinds.References, "LambdaModel", "", 10), (CodeEdgeKinds.References, "OldModel", "", 11),
-                (CodeEdgeKinds.Uses, "LIMIT", "", 12), (CodeEdgeKinds.Calls, "connect", "", 13), (CodeEdgeKinds.Uses, "receive", "named Listener", 13),
+                (CodeEdgeKinds.Uses, "LIMIT", "", 12), (CodeEdgeKinds.Calls, "connect", "", 13), (CodeEdgeKinds.Uses, "receive", "type Listener", 13),
                 (CodeEdgeKinds.Instantiates, "Point", "", 14), (CodeEdgeKinds.References, "Entry", "", 15), (CodeEdgeKinds.Uses, "entries", "", 15),
-                (CodeEdgeKinds.References, "Failure", "", 16), (CodeEdgeKinds.References, "Inner", "", 17), (CodeEdgeKinds.Calls, "make", "named Box", 17),
+                (CodeEdgeKinds.References, "Failure", "", 16), (CodeEdgeKinds.References, "Inner", "", 17), (CodeEdgeKinds.Calls, "make", "type Box", 17),
             ],
             extract.References.Select(reference => (reference.Kind, reference.Name, $"{reference.Qualifier?.Kind} {reference.Qualifier?.Name}".Trim(), reference.Line)));
     }
@@ -1081,7 +1231,7 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             """);
 
         Assert.Equal(
-            [("cpp:Flags.All", "Read", ""), ("cpp:Flags.All", "Write", ""), ("cpp:Flags.Max", "top", "named Limits")],
+            [("cpp:Flags.All", "Read", ""), ("cpp:Flags.All", "Write", ""), ("cpp:Flags.Max", "top", "type Limits")],
             extract.References.Where(reference => reference.Kind == CodeEdgeKinds.Uses).Select(reference => (reference.From.Whole(), reference.Name, $"{reference.Qualifier?.Kind} {reference.Qualifier?.Name}".Trim())));
     }
 
@@ -1241,17 +1391,46 @@ public sealed class CppExtractorTests : CodeGraphExtractorContractTests<CppExtra
             [
                 new("cpp:src/main.cpp:mode()", CodeNodeKinds.Member, (6, 6)),
                 new("cpp:src/main.cpp:mode()~2", CodeNodeKinds.Member, (8, 8)),
-                new("cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:main(int,char**)", CodeNodeKinds.Member, (11, 18)),
+                new("cpp:src/main.cpp:Shapes.Area", CodeNodeKinds.Member, (20, 20)),
             ],
             Edges =
             [
-                new("cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
-                new("cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
-                new("cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Circle", CodeEdgeKinds.Instantiates, 13, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.draw(Canvas&,int)", CodeEdgeKinds.Calls, 14, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Canvas", CodeEdgeKinds.Instantiates, 14, CodeConfidences.Unique),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.Shape.area()const", CodeEdgeKinds.Calls, 16, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:legacy.answer()", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:shapes.detail.twice(T)", CodeEdgeKinds.Calls, 17, CodeConfidences.Exact),
+                new("cpp:src/main.cpp:main(int,char**)", "cpp:clamp_to(int,int)", CodeEdgeKinds.Calls, 17, CodeConfidences.Unique),
+            ],
+        },
+        new("tests/shape_fixture.hpp", ShapeFixture),
+        new("tests/shape_test.cc", ShapeTest)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", CodeNodeKinds.Member, (6, 10)),
+            ],
+            Edges =
+            [
+                // A test is a member of its fixture's, of what that is built on too, in whatever file they are; and it uses
+                // what another file makes its cases with.
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest", CodeEdgeKinds.Instantiates, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeEdgeKinds.Uses, 6, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.Traced.trace(int)", CodeEdgeKinds.Calls, 8, CodeConfidences.Exact),
+                new("cpp:tests/shape_test.cc:shapes.ShapeTest.HasCorners", "cpp:shapes.ShapeTest.corners()const", CodeEdgeKinds.Calls, 9, CodeConfidences.Exact),
+            ],
+        },
+        new("tests/shape_cases.cc", ShapeCases)
+        {
+            Nodes =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", CodeNodeKinds.Member, (7, 7)),
+            ],
+            Edges =
+            [
+                new("cpp:tests/shape_cases.cc:shapes.Small/ShapeTest.*", "cpp:shapes.sides(int)", CodeEdgeKinds.Calls, 7, CodeConfidences.Exact),
             ],
         },
         new("include/shapes/detail.ipp", Detail)

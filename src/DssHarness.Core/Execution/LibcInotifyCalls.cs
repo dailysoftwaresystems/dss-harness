@@ -1,4 +1,5 @@
 using System.Runtime.InteropServices;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Core.Execution;
 
@@ -75,7 +76,34 @@ internal sealed class LibcInotifyCalls : IInotifyCalls
     public int Init(int flags, out int error) => Answered(_init(flags), out error);
 
     /// <inheritdoc/>
-    public int AddWatch(int instance, string path, uint mask, out int error) => Answered(_addWatch(instance, path, mask), out error);
+    /// <remarks>
+    /// The directory is held, opened a name at a time from its root down with no link followed, and added by its
+    /// descriptor's own link under <c>/proc</c>, which names what is held whatever is put at its path since. The dot after
+    /// that link has it gone through: what <see cref="InotifyBits.DontFollow"/> is of is the last name.
+    /// </remarks>
+    public int AddWatch(int instance, string root, string path, uint mask, out int error)
+    {
+        try
+        {
+            using var held = HeldDirectory.Hold(root, path, make: false);
+
+            return Answered(_addWatch(instance, held.DescriptorPath + "/.", mask), out error);
+        }
+        catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
+        {
+            error = ex switch
+            {
+                LinkOnTheWayException => InotifyErrors.Links,
+                UnauthorizedAccessException => InotifyErrors.NotAllowed,
+                FileNotFoundException or DirectoryNotFoundException => InotifyErrors.NothingThere,
+
+                // The system's own number, as it was raised with.
+                _ => ex.HResult,
+            };
+
+            return -1;
+        }
+    }
 
     /// <inheritdoc/>
     public int RemoveWatch(int instance, int watch, out int error) => Answered(_removeWatch(instance, watch), out error);

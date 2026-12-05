@@ -113,6 +113,12 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains("The zip holds run/ - the run's whole directory, its folders kept - config.json, the configuration the run was read with, and manifest.json,", prose, StringComparison.Ordinal);
         Assert.Contains(
+            "Left out, each named: every link and junction, never followed, for one could lead outside the run; every key store and dotenv file at any depth, "
+                + "each copy the run keeps of one by its digest alone - one an agent was handed, or a side of one an agent changed itself - and each "
+                + "side of a change that no readable record names; the run's temp/;",
+            prose,
+            StringComparison.Ordinal);
+        Assert.Contains(
             "the run's temp/; the caches of its codebase graph made again from the tree (graph/graph.json, graph/symbols.jsonl, graph/extracts, "
                 + "graph/views); and each agent's worktree, which is outside the run.",
             prose,
@@ -128,11 +134,13 @@ public sealed partial class HelpTests
                 + "every place the run's layout marks as holding files as they came, which no record's mask was applied to, is left out whole, each named "
                 + "with why: logs/*/ (each agent's Claude transcripts, copied as they are), work/ (each agent's scratch and task files), plans/ (the plans, "
                 + "the orchestrator's and each agent's), inputs/ (the files the run's file inputs were given, copied), artifacts/ (the run's artifacts), "
-                + "remote-workflows/ (the remote workflows' files, as they were fetched), agents/*/shared/ (the bytes of each file an agent was handed from "
+                + "remote-workflows/ (the remote workflows' files, as they were fetched), changes/contents/ (both sides of each file an agent changed "
+                + "itself, as its trees held them), agents/*/shared/ (the bytes of each file an agent was handed from "
                 + "the main tree), agents/*/rows/ (the anchor rows an agent files), agents/*/evidence/ (what an agent's worktree's evidence roots held, "
                 + "copied), agents/*/sessions/ (an agent's conversations with an API client, the provider's messages as they came); and in each attempt's "
                 + "directory (steps/*/, agents/*/steps/*/, steps/*/advice/*/, agents/*/steps/*/advice/*/, asks/*/, analysis/*/): logs/ (each red leg's "
-                + "phase log and each red CI job's log, copied), measures/*/logs/ (each red leg's phase log a measure call kept), handed/ (what the "
+                + "phase log and each red CI job's log, copied), measures/*/logs/ (each red leg's phase log a measure call kept), builds/*/logs/ "
+                + "(each red leg's phase log a build_leg call kept), runner-runs/*/logs/ (each red leg's phase log a run_runner call kept), handed/ (what the "
                 + "attempt's agent was handed to read: its skills, and the copies its continuation record names), work/ (a side agent's work directory), "
                 + "sessions/ (a side agent's conversations with an API client, the provider's messages as they came), "
                 + $"{Path.GetRelativePath(".", DssHarness.Core.Agents.AgentCallRecords.ResultFile(".", DssHarness.Core.Agents.Runtime.KeptResults.ContinuationId)).Replace('\\', '/')} "
@@ -285,9 +293,9 @@ public sealed partial class HelpTests
         Assert.Contains("agents/<agent>/shared/<sha256>", result.StandardOutput, StringComparison.Ordinal);
         Assert.Contains("the bytes of each file it shares, kept to merge from", text, StringComparison.Ordinal);
         Assert.Contains(
-            "temp/<launch>/ every temporary directory a run's launch and its children keep, one directory a launch - its children's and Claude "
-                + "Code's own process's beside it - made with the launch, held for the run's life and never in the user's own places; taken away "
-                + "whole with the run's directory",
+            "temp/<launch>-claude-tmp/ the temporary directory of a claude-code launch's own process where a mechanism holds it, one "
+                + "directory a launch, named by a hash of the launch's own directory - made by its client, its TMPDIR and its "
+                + "CLAUDE_CODE_TMPDIR, its /tmp under bubblewrap - held for the run's life and never in the user's own places; taken away whole with the run's directory",
             Prose.Words(result.StandardOutput),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -484,7 +492,7 @@ public sealed partial class HelpTests
             orchestrators,
             StringComparison.Ordinal);
         Assert.Contains(
-            "The steps served so far are orient, graphify-codebase, validate-plan, create-agent, reason, build, test, run, check-mutations, anchor-balance, anchor-citations, class-closure, route-findings, ci-read, ci-wait, fold, delete-agent, refresh, rebase, commit, push, pull-request ('dssharness help workflows'): a step of any other type fails, saying no runner serves its type.",
+            "The steps served so far are orient, graphify-codebase, validate-plan, create-agent, reason, build, test, run, check-mutations, shard-form, anchor-balance, anchor-citations, class-closure, route-findings, ci-read, ci-wait, fold, delete-agent, refresh, rebase, commit, push, pull-request ('dssharness help workflows'): a step of any other type fails, saying no runner serves its type.",
             orchestrators,
             StringComparison.Ordinal);
     }
@@ -637,7 +645,8 @@ public sealed partial class HelpTests
 
     /// <summary>
     /// The orchestrators topic says what a run's report says its reviews converged to: the counts by which a repository
-    /// sees whether its rounds converge, of each item and of the run.
+    /// sees whether its rounds converge, of each item and of the run; what it says of the tests each work item affected;
+    /// and who broke each red test the run's test steps proved.
     /// </summary>
     [Fact]
     public void OrchestratorsTopic_SaysWhatTheReportSaysTheReviewsConvergedTo()
@@ -646,7 +655,13 @@ public sealed partial class HelpTests
             "what its reviews converged to - the classes closed, each item's counts (its rounds of review and home audits, and of "
                 + "each class the sites consolidated and deleted, the cells pinned, the neighbours measured and not, and how often a "
                 + "review sent it back), the classes reopened, the hotspots, the issues carried to a later round, fixed there or "
-                + "left, and what its loops left - and the signals a reader starts from",
+                + "left, and what its loops left; the tests each work item affected, each entry of the run's record of affected "
+                + "tests as it reads, each leg's choice counted by what chose each unit, the units named and run nowhere, what the "
+                + "graph missed - each unit a check named of which a leg's runner lists a unit no change and no doubt chose, said "
+                + "where every leg chose now and none ran whole - and their totals; who broke each red test the run's test steps "
+                + "proved - its verdict, what the run's red results say of it, its owner or not known, and how it came out in each "
+                + "run of its proof - with each proof's count of each verdict, its runs, the views of a copy it made and whether it "
+                + "ended, and their totals; and the signals a reader starts from",
             Prose.Words(HelpText.Of("orchestrators").StandardOutput),
             StringComparison.Ordinal);
     }
@@ -665,7 +680,7 @@ public sealed partial class HelpTests
         Assert.Contains($"{record} in either kind of step, on Linux and macOS: a session a contained child of the step leads while it runs, or the process group a phase of its legs - a set-up's up line apart - its keepAwake command or what carries a leg to a host leads while anything is in it", orchestrators, StringComparison.Ordinal);
         Assert.Contains(
             "What a killed process left running. On Linux and macOS a contained child of a step leads a session of its own, and "
-            + "what a machine step's legs, and a reason step's measure call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
+            + "what a machine step's legs, and an agent's leg tool call's, start a process group of its own, apart from the engine's terminal; nothing ends either "
             + "when the process that started it is killed, so each session, and the group of each phase - a set-up's up line apart - "
             + $"keepAwake command and ssh that carries a leg to a host, is recorded in its step's {OrchestratorLayout.ChildrenDirectoryName}/ "
             + "while it runs, and the record taken back once nothing is left in it: a group still holding what its child left at its "
@@ -684,7 +699,9 @@ public sealed partial class HelpTests
             + "so an owner gone since the command began - one an answer was handed to among them - is swept with the rest, and "
             + "a refusal leaves the owner as it was; one whose id a later process "
             + "carries ends nothing, and its record goes; a record that does not read as one is said and left; a starter on another "
-            + "machine is never taken to have gone. Windows records nothing: a job ends a contained or bound child with the process "
+            + "machine is never taken to have gone. A side-task's leg tool calls are recorded in its own "
+            + $"{OrchestratorLayout.ChildrenDirectoryName}/ and swept the same way, by the next run-side-task of it and by "
+            + "list-side-tasks ('help side-tasks'). Windows records nothing: a job ends a contained or bound child with the process "
             + "that started it.",
             orchestrators,
             StringComparison.Ordinal);

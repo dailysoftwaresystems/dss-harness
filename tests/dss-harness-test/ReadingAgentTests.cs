@@ -893,15 +893,13 @@ public sealed class ReadingAgentTests
     /// An agent made while the tree of one that only reads is taken away is made. The engine deletes such an agent once its
     /// work is over apart from the run's own thread, so the run's next step - the shipped flow's notes, after the rounds'
     /// last reader - makes its agent while that tree goes, and the making counts the orchestrator's open agents over every
-    /// tree below it, asking git in each. The tree taken away as git is asked about it is no tree, whether it went as its
-    /// mark was read or as what it borrows was, and whether git could not be started in it or started and could not read
-    /// it: the making goes on, never failed by the deletion.
+    /// tree below it, asking git in each. The tree taken away as git is asked what it borrows is no tree, whether git could
+    /// not be started in it or started and could not read it - its mark is read by the tool itself, and one taken away
+    /// before is none: the making goes on, never failed by the deletion.
     /// </summary>
     /// <param name="asked">The command the tree is taken away at.</param>
     /// <param name="started">Whether git had started in it when it went.</param>
     [Theory]
-    [InlineData("config", false)]
-    [InlineData("config", true)]
     [InlineData("count-objects", false)]
     [InlineData("count-objects", true)]
     public async Task AnAgentMadeWhileAReadersTreeIsTakenAway_IsMade(string asked, bool started)

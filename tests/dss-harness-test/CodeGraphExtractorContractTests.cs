@@ -236,7 +236,8 @@ public static class CodeGraphContract
     /// Each fixture's extract leaves every digest to the core and, digested, is a sound model: every span inside the file,
     /// every parent present and holding its child, ids unique and of its implementation, kinds of the model's vocabulary,
     /// every reference made from a node of it, text whole, every dynamic mark of a kind a limit of its help names
-    /// (<see cref="Signed"/>) - and it holds the nodes the fixture names.
+    /// (<see cref="Signed"/>), any settings it gives of a kind its implementation says it gives (<see cref="Given"/>), every
+    /// test one a runner lists (<see cref="Listed"/>) - and it holds the nodes the fixture names.
     /// </summary>
     public static void Sound(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
@@ -251,6 +252,8 @@ public static class CodeGraphContract
             var extract = answered.WithDigests(input.Text);
             Assert.Null(extract.Problem(extractor.Language, lines.Count));
             Signed(extractor, extract, fixture.Path);
+            Given(extractor, extract, fixture.Path);
+            Listed(extractor, extract, fixture.Path);
 
             foreach (var expected in fixture.Nodes)
             {
@@ -268,7 +271,8 @@ public static class CodeGraphContract
     /// <summary>
     /// Every cut of each fixture's first <see cref="EveryCut"/> characters - and one in <see cref="CutStride"/> past them -
     /// an empty file and text that is no code at all each give a sound extract, every mark of it of a kind a limit of the
-    /// implementation's help names (<see cref="Signed"/>), and never an exception.
+    /// implementation's help names (<see cref="Signed"/>), any settings of a kind it says it gives (<see cref="Given"/>), and never
+    /// an exception.
     /// </summary>
     public static void Tolerant(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
@@ -280,8 +284,19 @@ public static class CodeGraphContract
             Assert.NotNull(extract);
             Assert.Null(extract.WithDigests(input.Text).Problem(extractor.Language, input.Lines.Count));
             Signed(extractor, extract, path);
+            Given(extractor, extract, path);
         }
     }
+
+    /// <summary>
+    /// The settings <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, gives, where
+    /// it gives any, are of a kind the implementation says it gives (<see cref="ICodeGraphExtractor.Gives"/>): those alone a graph
+    /// read from its records looks at, and a sync refuses an extract that gives another.
+    /// </summary>
+    public static void Given(ICodeGraphExtractor extractor, FileExtract extract, string path)
+        => Assert.True(
+            extract.Gives is null || extractor.Gives.Contains(extract.Gives.Kind, StringComparer.Ordinal),
+            $"'{extractor.Language}' gives settings of '{extract.Gives?.Kind}' of {path}, which it does not say it gives");
 
     /// <summary>
     /// Each dynamic mark of <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, is of a
@@ -295,6 +310,21 @@ public static class CodeGraphContract
         foreach (var mark in extract.Dynamic)
         {
             Assert.True(signs.Contains(mark.Kind), $"'{extractor.Language}' marks line {mark.Line} of {path} dynamic as '{mark.Kind}' ({mark.Why}), which no limit of its help names as its sign");
+        }
+    }
+
+    /// <summary>
+    /// Each member of <paramref name="extract"/>, <paramref name="extractor"/>'s of the file at <paramref name="path"/>, that is
+    /// marked a test and holds no other says what a runner lists it by (<see cref="ExtractNode.Listed"/>): no runner's
+    /// listing could be matched to it otherwise, and nothing would say so.
+    /// </summary>
+    public static void Listed(ICodeGraphExtractor extractor, FileExtract extract, string path)
+    {
+        var holding = extract.Nodes.Where(node => node.Test).Select(node => node.Parent?.Whole()).OfType<string>().ToHashSet(StringComparer.Ordinal);
+
+        foreach (var node in extract.Nodes.Where(node => node is { Kind: CodeNodeKinds.Member, Test: true, Listed: null }))
+        {
+            Assert.True(holding.Contains(node.Id.Whole()), $"'{extractor.Language}' marks '{node.Id}' of {path} a test, and nothing of it says what a runner lists it by");
         }
     }
 
@@ -393,10 +423,13 @@ public static class CodeGraphContract
         Assert.True(orphans.Count == 0, $"'{extractor.Language}' version {extractor.Version} has extracts stored for no fixture it gives, in {version}: {string.Join(", ", orphans)}; remove them");
     }
 
-    /// <summary>The fixtures linked together by the one linker give the edges they name, from the line they name, as sure as they name.</summary>
+    /// <summary>
+    /// The fixtures linked together by the one linker give the edges they name, from the line they name, as sure as they
+    /// name - as an answer of one hop reads the link, an edge to a set of candidates an edge to each of them.
+    /// </summary>
     public static void Linked(ICodeGraphExtractor extractor, IReadOnlyList<CodeGraphFixture> fixtures)
     {
-        var linked = CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))]);
+        var linked = CodeGraphLinkerTests.Stood(CodeGraphLinker.Link([.. fixtures.Select(fixture => new CodeGraphFile(fixture.Path, extractor.Language, extractor.Extract(new CodeFileInput(fixture.Path, fixture.Text))))]));
 
         foreach (var expected in fixtures.SelectMany(fixture => fixture.Edges))
         {
@@ -450,7 +483,7 @@ public sealed record CodeGraphFixture(string Path, string Text)
     /// <summary>Nodes its extract must hold, each once, of the kind - and, where given, the lines - named.</summary>
     public IReadOnlyList<CodeGraphExpectedNode> Nodes { get; init; } = [];
 
-    /// <summary>Edges linking the fixtures together must give.</summary>
+    /// <summary>Edges linking the fixtures together must give, as an answer of one hop reads them: a reference left candidates an edge to each.</summary>
     public IReadOnlyList<CodeEdge> Edges { get; init; } = [];
 }
 

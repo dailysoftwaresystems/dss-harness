@@ -6,8 +6,8 @@
 #
 # A run of it ends done, or asks a person only what a person must settle. Every step of
 # the flow says what its failure does, itself or through its group. A reasoning step
-# asks ('onFailure: pause'); the graph of the codebase, the CI read and the catch-ups
-# pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
+# asks ('onFailure: pause'); the graph of the codebase, the CI read, the baseline and the
+# catch-ups pass a failure over ('onFailure: continue'); every other step says 'onFailure: recover',
 # which gives a failure no handler takes to 'recover', at the end of this file, where an
 # agent finds what went wrong and, where the run can put it right, builds, reviews and
 # folds the fix as a work item is; then the step that failed runs again
@@ -21,7 +21,10 @@
 # The item pipeline - an item built in an agent of its own, tested, reviewed, folded and
 # checkpointed - is not written in this file: it is a workflow of its own,
 # item-pipeline/item-pipeline.yml, used by the rounds and by the recovery alike ('use'), each
-# use handing it its prompt, its failure's name and the facts of the run its steps read.
+# use handing it its prompt, its failure's name and the facts of the run its steps read. So is
+# the way a leg's tests are split where nothing says how, shard-tests/shard-tests.yml, which
+# uses the pipeline too: where a test step here is given shards, one is built before any
+# runs, and no later run builds it again.
 name: implementation
 description: From a request to a pull request whose checks are green - triage, a plan that is audited and approved, each work item built in an agent of its own and reviewed, the gate, a self-audit, the handoff, the pull request, and its checks.
 maxReasoningAgents: 4
@@ -45,13 +48,18 @@ pushCheckpoints: false
 # the run, read by the prompt of every step that reports one; fixes.md is the one
 # saying of what an issue being fixed is to the work items, which the planner's
 # prompts and the self-audit read beside the issues the run has taken: the
-# recovery's, and an item that needs its fix names it (needs) and waits for it.
+# recovery's, and an item that needs its fix names it (needs) and waits for it; baseline.md
+# is what the baseline can say of a red test and what it cannot, read by each who judges one;
+# affected.md is how the engine chooses the tests a work item runs, read by every prompt that
+# names an item's tests or judges them.
 texts:
   recommendations: recommendations.md
   closure: closure.md
   done: done.md
   issuesBefore: issues-before.md
   fixes: fixes.md
+  baseline: baseline.md
+  affected: affected.md
 advisor:
   agent: advisor
   tier: high
@@ -112,9 +120,13 @@ inputs:
     description: A tracked file of work to choose from, and where what the reviews and the audit left is written; empty, there is none.
     default: ''
   - name: finalTests
-    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - the units every item built in this run ran, its plan''s and those its builder added, each once - and none where no item names one. all: every test of every leg. Each item is tested on its own units alone either way.'
+    description: 'What the gate of each round tests once every work item of the round is built. affected: the tests the run''s work affects - what every item built in this run kept, leg by leg, each unit once, a leg an item ran whole run whole - and none where no item kept one. all: every test of every leg. Each item is tested as affectedFrom says either way.'
     options: [affected, all]
     default: affected
+  - name: affectedFrom
+    description: 'Where a work item''s tests come from: its verify steps'' filterFrom. changes: what its own changes affect, found by the engine from the codebase graph, with every test a review names for it - the default; the plan''s tests run in the baseline. named: its plan''s tests and those its builder adds, alone. both: the two together. A later round''s items, which the self-audit gives, a remedy''s and a way to split tests'' run both, for no baseline ran their tests.'
+    options: [changes, named, both]
+    default: changes
 steps:
   - name: orient
     type: orient
@@ -129,14 +141,21 @@ steps:
     type: graphify-codebase
     dependsOn: [build]
     onFailure: continue
-  - name: baseline
-    type: test
-    dependsOn: [build]
-    when: 'orient.hasLegs'
-    alone: true
-    failOn: never
-    skippable: true
+  # Each way to split tests that a test step with shards needs and nothing gives: found, built
+  # and shown to hold before any step runs them, one for all the legs that would use it, and
+  # kept in config.json, with the CI job as a matrix, in this run's pull request. None where
+  # no test step says shards, as none here does. Its items are built by the item pipeline,
+  # whose steps go by the graph the codebase step makes.
+  - name: shard-ways
+    dependsOn: [codebase]
+    when: '!empty(orient.unsharded)'
+    forEach: 'orient.unsharded'
     onFailure: recover
+    use: ./shard-tests/shard-tests.yml
+    with:
+      leg: 'item.leg'
+      shards: 'item.shards'
+      orient: 'orient'
   - name: ci
     type: ci-read
     dependsOn: [orient]
@@ -146,7 +165,7 @@ steps:
     skippable: true
     onFailure: continue
   - name: intake
-    dependsOn: [codebase, baseline, ci]
+    dependsOn: [shard-ways, ci]
     gather: [blockers, stops]
     onFailure: recover
     steps:
@@ -266,11 +285,28 @@ steps:
         onPreExisting: triage-pre-existing-issue
         prompt: prompts/plan-update.md
         outputs: schemas/plan.schema.json
+  # What the work can be judged by: the tests the approved plan names that are there already, run
+  # on the code as it is, before any item is built. Whoever reads a red test later - a builder's
+  # repair, the recovery, the self-audit - reads this beside it and what it can say (baseline.md):
+  # where a cause is to be looked for, and never a reason to leave a test red. A test an item has
+  # still to write is not among them (newTests), nor one named later: of those this says nothing.
+  # It is evidence and never a gate: where it could not run, the run goes on and what it would say
+  # is unknown. The rounds wait for the planning too, which a change made while this runs reopens.
+  - name: baseline
+    type: test
+    dependsOn: [planning]
+    when: 'orient.hasLegs'
+    filter: 'planning.check.existingTests'
+    noTests: 'the plan names no test that is there before its work is built'
+    alone: true
+    failOn: never
+    skippable: true
+    onFailure: continue
   # A round is judged by its self-audit, which reads every check of it - the item audit's
   # findings among them, made before the round's items were built - and turns each it finds
   # unsettled into a work item of the next round; the machine's own checks hold it as well.
   - name: rounds
-    dependsOn: [planning]
+    dependsOn: [planning, baseline]
     repeat:
       until: 'self-audit.clean && (gate.passed ?? true) && (mutations.passed ?? true) && empty(round-checks.findings) && empty(run.nextRound)'
       maxIterations: 2
@@ -334,8 +370,12 @@ steps:
           alternatives: 'true'
           failTo: recover
           orient: 'orient'
+          baselinePassed: 'baseline.passed ?? null'
+          baselineRed: 'baseline.red ?? null'
           planSummary: 'planning.plan.latest.summary'
           testsKey: '{item.name}'
+          # The approved plan's items take the run's affectedFrom; a later round's, which the self-audit gives, run both.
+          affectedFrom: 'run.laterFilterFrom ?? input.affectedFrom'
       - name: round-checks
         dependsOn: [items]
         when: 'orient.anchors'
@@ -349,16 +389,17 @@ steps:
           - name: citations
             type: anchor-citations
             failOn: never
-      # The round's gate tests what the run's work affects: the units every work item built in this run kept in the
-      # run's record of affected tests (run.affectedTests) - the input finalTests set to all tests every test instead.
-      # Where no item names a unit, it runs no test and ends skipped, saying so.
+      # The round's gate tests what the run's work affects: what every work item built in this run kept in the run's
+      # record of affected tests, together, leg by leg - a leg an item ran whole, kept no choice on or owes one, runs whole - the
+      # input finalTests set to all tests every test instead. Where no item kept a unit, it runs no test and ends
+      # skipped, saying so.
       - name: gate
         type: test
         dependsOn: [items, round-checks]
         when: 'orient.hasLegs'
-        filter: 'run.affectedTests'
+        filterFrom: items
         filterWhen: "input.finalTests == 'affected'"
-        noTests: 'no work item built in this run names a test its change affects'
+        noTests: 'no work item built in this run kept a test its change affects'
         alone: true
         failOn: never
         onFailure: recover
@@ -542,7 +583,12 @@ recover:
   # the diagnosis says only a person can lift what stands in the way. The recovery never
   # calls itself: its steps have their own retries, and where its own work still fails, a
   # person is asked (onFailure: pause). Past five recoveries of one step the run asks
-  # (recoveryBound), with the advisor's recommendation of a fix and the choices.
+  # (recoveryBound), with the advisor's recommendation of a fix and the choices. Each step it
+  # sends the run back to - when it ends, or later, when a triage settles a builder's last issue
+  # that stops it - first has the tree it works in catch up (take-in, of: source): the remedies
+  # fold into the main tree, and a person's retry may have mended it by hand, so a step that runs
+  # again in an item's agent - a verify, a fold, a builder an issue stopped - runs on what was
+  # put right, never on the tree that failed.
   onSuccess: failed-step
   onFailure: pause
   maxVisits: 5
@@ -613,10 +659,27 @@ recover:
         alternatives: 'false'
         failTo: pause
         orient: 'orient'
+        baselinePassed: 'baseline.passed ?? null'
+        baselineRed: 'baseline.red ?? null'
         diagnose: 'diagnose.latest'
         failed: 'source.step'
         testsKey: 'remedy {item.name} for {source.step}, visit {visit}'
+        # A remedy's tests are a diagnosis's, in no baseline: they run beside what its changes affect.
+        affectedFrom: "'both'"
     - name: publish
       type: push
       dependsOn: [remedies]
       when: "orient.onForge && !empty(pr.url) && diagnose.latest.course == 'fix'"
+    # Raised, never scheduled: once for each step the recovery sends the run back to, at the
+    # moment it is sent back, the agent that step works in takes in what the main tree holds then -
+    # none where it works in the main tree - and the step runs again once it has. What conflicts
+    # with the agent's own work is left as it is, and passed over: the step runs again all the
+    # same, and its item's fold settles the rest as any two changes meet.
+    - name: take-in
+      type: refresh
+      of: source
+      all: true
+      answers:
+        foldTwoChanges: merge
+        foldConflicts: fail
+      onFailure: continue

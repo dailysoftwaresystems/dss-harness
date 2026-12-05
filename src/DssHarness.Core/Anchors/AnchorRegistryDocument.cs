@@ -27,6 +27,11 @@ public enum AnchorFindingSeverity
 /// <param name="Message">What is wrong, for a person.</param>
 public sealed record AnchorDocumentFinding(int LineNumber, AnchorFindingSeverity Severity, string Message);
 
+/// <summary>A registry with one change of its rows taken out by row, or why it could not be (<see cref="AnchorRegistryDocument.TakeOut"/>).</summary>
+/// <param name="Text">The registry's text with the change taken out; null where none of its rows was in, or it could not be taken out.</param>
+/// <param name="Untaken">Why the change cannot be taken out and leave every other row as it is; null where it could.</param>
+public sealed record AnchorRowsTakenOut(string? Text, string? Untaken);
+
 /// <summary>A registry file: its prose, its single anchor table, and the rows in it.</summary>
 /// <remarks>
 /// Tables are found by their header row, never by the heading above them. Rows are read from the
@@ -183,6 +188,153 @@ public sealed class AnchorRegistryDocument
 
     /// <summary>The file's text, with any change made to it.</summary>
     public string ToText() => string.Join('\n', _lines);
+
+    /// <summary>
+    /// The registry <paramref name="held"/> with one change of its rows taken out by row - each row <paramref name="after"/>
+    /// holds otherwise than <paramref name="before"/>, by its id, never by the text beside it: a row it holds as the change
+    /// left it goes back to what it was before - taken away where none was, put back at the table's end where the change
+    /// took it away - and one it holds as it was before, or holds not where none was, was never in, or is out already. Every
+    /// other row stays as it is, another's rows filed beside the change's among them. A row of the change it holds otherwise
+    /// than either - changed by another since - cannot be taken out without theirs, and neither can a registry that is not
+    /// read whole, or that holds one of the change's ids twice: nothing is then taken out, and why is said. An id held twice
+    /// is weighed by all its rows, so a change of one of them is never read as none and left in. Each file is read once, and
+    /// each row of the three looked up once: the one owner of taking a change of a registry's rows out of one.
+    /// </summary>
+    /// <param name="held">What the registry holds now.</param>
+    /// <param name="before">The registry as the change's rows were weighed.</param>
+    /// <param name="after">The registry with the change's rows applied.</param>
+    /// <param name="rules">The repository's rules of an anchor id.</param>
+    public static AnchorRowsTakenOut TakeOut(string held, string before, string after, AnchorIdRules rules)
+    {
+        ArgumentNullException.ThrowIfNull(held);
+        ArgumentNullException.ThrowIfNull(before);
+        ArgumentNullException.ThrowIfNull(after);
+        ArgumentNullException.ThrowIfNull(rules);
+
+        var (now, was, made) = (Parse(held, rules), Parse(before, rules), Parse(after, rules));
+
+        foreach (var (document, which) in new[] { (now, "the registry as it is held"), (was, "the registry before the change"), (made, "the registry the change made") })
+        {
+            if (document.FatalFindings.FirstOrDefault() is { } fatal)
+            {
+                return new AnchorRowsTakenOut(null, $"{which} is not read whole: line {fatal.LineNumber}: {fatal.Message}");
+            }
+        }
+
+        var (nowRows, wasRows, madeRows) = (ById(now), ById(was), ById(made));
+        var lines = new Dictionary<int, string?>();
+        var putBack = new List<string>();
+
+        foreach (var id in wasRows.Keys.Concat(madeRows.Keys).Distinct(AnchorIdMatch.Comparer))
+        {
+            var (wasLines, madeLines) = (LinesOf(wasRows, id), LinesOf(madeRows, id));
+
+            if (wasLines.SequenceEqual(madeLines, StringComparer.Ordinal))
+            {
+                continue;
+            }
+
+            if (new[] { nowRows, wasRows, madeRows }.Any(rows => rows.TryGetValue(id, out var ofId) && ofId.Count > 1))
+            {
+                return new AnchorRowsTakenOut(null, $"a registry holds the row of '{id}' twice, so which is the change's is not known");
+            }
+
+            var (wasLine, madeLine) = (wasLines.SingleOrDefault(), madeLines.SingleOrDefault());
+            var holds = nowRows.TryGetValue(id, out var nowHeld) ? nowHeld[0] : null;
+            var heldLine = holds is null ? null : Unended(holds.RawLine);
+
+            if (string.Equals(heldLine, wasLine, StringComparison.Ordinal))
+            {
+                continue;
+            }
+
+            if (!string.Equals(heldLine, madeLine, StringComparison.Ordinal))
+            {
+                return new AnchorRowsTakenOut(null, $"the row of '{id}' was changed by another since the change was made, so it cannot be put back without theirs");
+            }
+
+            if (holds is null)
+            {
+                putBack.Add(wasLine!);
+            }
+            else
+            {
+                lines[holds.LineIndex] = wasLine is null ? null : wasLine + LineEndingOf(holds.RawLine);
+            }
+        }
+
+        if (lines.Count == 0 && putBack.Count == 0)
+        {
+            return new AnchorRowsTakenOut(null, null);
+        }
+
+        var text = now.Edited(lines, putBack);
+
+        return new AnchorRowsTakenOut(held.Length > 0 && held[0] == '\uFEFF' ? '\uFEFF' + text : text, null);
+    }
+
+    /// <summary>The rows of <paramref name="document"/> by their id, every row an id is held by, in file order.</summary>
+    private static Dictionary<string, List<AnchorRow>> ById(AnchorRegistryDocument document)
+    {
+        var rows = new Dictionary<string, List<AnchorRow>>(AnchorIdMatch.Comparer);
+
+        foreach (var row in document.Rows)
+        {
+            if (rows.TryGetValue(row.Id, out var held))
+            {
+                held.Add(row);
+            }
+            else
+            {
+                rows[row.Id] = [row];
+            }
+        }
+
+        return rows;
+    }
+
+    /// <summary>
+    /// The line of every row of <paramref name="id"/>, without its ending, in file order; none where there is none. An id
+    /// held twice is weighed by all its rows, so a change of one of them is never read as no change.
+    /// </summary>
+    private static List<string> LinesOf(Dictionary<string, List<AnchorRow>> rows, string id) => rows.TryGetValue(id, out var held) ? held.ConvertAll(row => Unended(row.RawLine)) : [];
+
+    /// <summary>A line without the carriage return a CRLF file leaves at its end.</summary>
+    private static string Unended(string line) => line.EndsWith('\r') ? line[..^1] : line;
+
+    /// <summary>
+    /// The text with each line of <paramref name="lines"/> put in its place - taken away where it is null - and each of
+    /// <paramref name="appended"/> at the anchor table's end, in one pass.
+    /// </summary>
+    private string Edited(Dictionary<int, string?> lines, List<string> appended)
+    {
+        var (header, end) = _tables[0];
+        var text = new List<string>(_lines.Count + appended.Count);
+
+        for (var at = 0; at <= _lines.Count; at++)
+        {
+            if (at == end)
+            {
+                text.AddRange(appended.Select(row => row + LineEndingOf(_lines[header])));
+            }
+
+            if (at == _lines.Count)
+            {
+                break;
+            }
+
+            if (!lines.TryGetValue(at, out var line))
+            {
+                text.Add(_lines[at]);
+            }
+            else if (line is not null)
+            {
+                text.Add(line);
+            }
+        }
+
+        return string.Join('\n', text);
+    }
 
     /// <summary>Appends a row at the end of the anchor table. Rows are never sorted.</summary>
     internal void AppendRow(string row)

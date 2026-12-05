@@ -140,17 +140,18 @@ public sealed record FailedUnits(
     /// is in that tree - a source a build names relative to its directory read from there - and as it is otherwise.
     /// </summary>
     /// <param name="source">The source, as the build names it: absolute, or relative to its directory.</param>
-    /// <param name="buildDirectory">The build directory, which a relative source is read from.</param>
-    /// <param name="treeRoot">The tree the leg builds.</param>
-    internal static string SourceIn(string source, string buildDirectory, string treeRoot)
+    /// <param name="buildDirectory">The build directory, whole, which a relative source is read from.</param>
+    /// <param name="treeRoot">The tree the leg builds, whole.</param>
+    /// <param name="comparison">How paths are compared in the tree.</param>
+    internal static string SourceIn(string source, string buildDirectory, string treeRoot, StringComparison comparison)
     {
         ArgumentNullException.ThrowIfNull(source);
 
-        var full = Path.IsPathRooted(source) ? source : Path.Combine(buildDirectory, source);
-        var relative = Path.GetRelativePath(treeRoot, Path.GetFullPath(full)).Replace('\\', '/');
-        var outside = Path.IsPathRooted(relative) || relative == ".." || relative.StartsWith("../", StringComparison.Ordinal);
+        var tree = Path.TrimEndingDirectorySeparator(Path.GetFullPath(treeRoot));
 
-        return outside ? source : relative;
+        return SpeltPath.Whole(source, Path.GetFullPath(buildDirectory)) is { } whole && SpeltPath.Holds(tree, whole, comparison)
+            ? SpeltPath.Relative(tree, whole, comparison).Replace('\\', '/')
+            : source;
     }
 
     /// <summary>

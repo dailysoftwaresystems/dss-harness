@@ -719,6 +719,25 @@ public sealed class ResultFileTests
         Assert.Equal(wide, digest.Diagnostics[0].Message);
     }
 
+    /// <summary>
+    /// A failure with nothing between its element and the break is given too, and so is one behind another: a TRX's, and
+    /// the JUnit form's.
+    /// </summary>
+    [Theory]
+    [InlineData(
+        "<testsuite><testcase classname=\"d\" name=\"one\"><failure message=\"m\"/></testcase><testcase classname=\"d\" name=\"two\"><failure message=\"m\"/></testcase><testca",
+        "d.one d.two")]
+    [InlineData(
+        "<TestRun><Results><UnitTestResult testName=\"d.one\" outcome=\"Failed\"/><UnitTestResult testName=\"d.two\" outcome=\"Failed\"/><UnitTestRes",
+        "d.one d.two")]
+    public void AFailureRightBeforeTheBreak_IsGiven(string cut, string failed)
+    {
+        var digest = Digest(cut, out var problem);
+
+        Assert.Equal(failed.Split(' '), digest.Failures.Select(failure => failure.Id));
+        Assert.StartsWith("it is no XML: ", problem, StringComparison.Ordinal);
+    }
+
     /// <summary>A file no form owns is said with its reason, never guessed at: no XML and no JSON, an XML root no form owns, JSON of no form's shape.</summary>
     [Theory]
     [InlineData("some output a tool printed", "it is no XML and no JSON")]
@@ -740,6 +759,62 @@ public sealed class ResultFileTests
 
         Assert.False(digest.HoldsAFinding);
         Assert.Equal("it declares a document type, which no report needs and this never reads", problem);
+    }
+
+    /// <summary>
+    /// The reports that take the place of what their runner prints are read for their failures, each test that did not pass
+    /// once, as their captures hold them: doctest's own XML - what failed said as its console says it, at its place, and an
+    /// expected failure none; Boost.Test's XML report, by its path, its messages its log's; and Mocha's JSON, each failure by
+    /// its full title with its message, its file, what it took and its V8 frames.
+    /// </summary>
+    [Fact]
+    public void The_reports_that_take_a_consoles_place_are_read_for_their_failures()
+    {
+        var doctest = Assert.Single(Digest(ShardFixtures.Text("doctest", "whole-report.xml"), out var doctestProblem).Failures);
+        var boost = Assert.Single(Digest(ShardFixtures.Text("boost", "whole-report.xml"), out var boostProblem).Failures);
+        var mocha = Digest(ShardFixtures.Text("mocha", "whole.json"), out var mochaProblem).Failures;
+
+        Assert.Null(doctestProblem);
+        Assert.Null(boostProblem);
+        Assert.Null(mochaProblem);
+        Assert.Equal(
+            ("doctest", "fails", (string?)null, "CHECK( 1 == 2 ) is NOT correct!\n  values: CHECK( 1 == 2 )", "units.cpp", (int?)87, "failed"),
+            (doctest.Framework, doctest.Id, doctest.Class, doctest.Message, doctest.File, doctest.Line, doctest.Outcome));
+        Assert.Equal(("boost", "fails", (string?)null, "failed"), (boost.Framework, boost.Id, boost.Message, boost.Outcome));
+        Assert.Equal(
+            [
+                ("mocha", "cart fails", "fails", "Expected values to be strictly equal:\n\n1 !== 2", 0.001),
+                ("mocha", "pending is pending by name", "is pending by name", "it ran", 0.0),
+            ],
+            mocha.Select(failure => (failure.Framework, failure.Id, failure.Name, failure.Message, failure.Duration)));
+        Assert.Equal(("D:\\a\\app\\app\\test\\cart.spec.js", "test\\cart.spec.js", (int?)25), (mocha[0].File, mocha[0].Stack[0].File, mocha[0].Stack[0].Line));
+    }
+
+    /// <summary>
+    /// A run's own report - what its runner was given to write in place of what it prints - is read into the digest beside
+    /// what the invocation declared, each file once though both name it, and alone where nothing is declared; one the run did
+    /// not write is passed by, for its shard's verdict says so.
+    /// </summary>
+    [Fact]
+    public void A_runs_own_report_is_read_beside_what_was_declared_each_file_once()
+    {
+        using var temp = new TempDirectory();
+        var results = temp.Combine("results");
+        temp.WriteFile(Path.Combine("results", "doctest-report.xml"), ShardFixtures.Text("doctest", "whole-report.xml"));
+        var paths = new Core.Execution.LegPaths(temp.Path, temp.Combine("build")) { ResultsDirectory = results };
+        var files = new HarnessFactory().FileSystem;
+        var (beside, alone) = (new ResultDigest.Gathering(), new ResultDigest.Gathering());
+        string[] own = [Path.Combine(results, "doctest-report.xml"), Path.Combine(results, "gone.xml")];
+
+        Assert.True(Core.Testing.TestResults.Read(files, ["{resultsDir}/*.xml"], paths, results, [], beside, null, own, TestContext.Current.CancellationToken));
+        Assert.True(Core.Testing.TestResults.Read(files, null, paths, results, [], alone, null, own, TestContext.Current.CancellationToken));
+        Assert.False(Core.Testing.TestResults.Read(files, null, paths, results, [], new ResultDigest.Gathering(), null, cancellationToken: TestContext.Current.CancellationToken));
+        var (both, only) = (beside.Digest(), alone.Digest());
+
+        Assert.Equal(["fails"], both.Failures.Select(failure => failure.Id));
+        Assert.Empty(both.Unparsed);
+        Assert.Equal(["fails"], only.Failures.Select(failure => failure.Id));
+        Assert.Empty(only.Unparsed);
     }
 
     /// <summary>
@@ -766,7 +841,7 @@ public sealed class ResultFileTests
             [],
             gathering,
             new Masking(Secret),
-            TestContext.Current.CancellationToken);
+            cancellationToken: TestContext.Current.CancellationToken);
         var digest = gathering.Digest();
 
         Assert.True(read);

@@ -68,10 +68,13 @@ public static partial class HelpTopics
         builder.AppendLine("                                every tool in the build handles long paths");
         builder.AppendLine();
         builder.AppendLine("A Ninja build leaves out of that warning the outputs ninja says no target of it");
-        builder.AppendLine("produces any more - those of a target renamed or removed - since a new worktree's");
-        builder.AppendLine("build, starting from clean, never holds them: it notes them instead, where one is");
-        builder.AppendLine("deeper than the reserve, naming 'ninja -t cleandead', which removes them. The");
-        builder.AppendLine("harness removes nothing. Another generator, or a ninja before 1.10, is measured as");
+        builder.AppendLine("produces any more, where any are there as the build ends. What a phase of a");
+        builder.AppendLine("build of this tool leaves no rule making starts the build from clean, or has");
+        builder.AppendLine("the object removed alone, so these are ones dead as the build began, which a");
+        builder.AppendLine("configure run outside this tool leaves. A new worktree's build, starting from");
+        builder.AppendLine("clean, never holds them. They are noted instead, where one is deeper than the");
+        builder.AppendLine("reserve, naming 'ninja -t cleandead', which removes them; of them the harness");
+        builder.AppendLine("removes nothing. Another generator, or a ninja before 1.10, is measured as");
         builder.AppendLine("before.");
         builder.AppendLine();
         AppendWrapped(
@@ -89,7 +92,10 @@ public static partial class HelpTopics
             + "\"kind\": \"repository\" of it and \"kind\": \"worktree\" of a linked one. The commit it stands on is kept alive here "
             + "under refs/harness/worktree-base/<address>, written before it is made, and the commit a move of its base goes to under "
             + "refs/harness/worktree-moving/<address> until the move ends; one removed by hand refuses every verb on the agent, "
-            + "naming the git update-ref that writes it again. An agent an earlier version made keeps its linked worktree, its "
+            + "naming the git update-ref that writes it again. Inside this checkout it is made, and taken back where its making "
+            + "fails, through the directories held from this checkout's root, never by their names: a link on the way to it, "
+            + "which would lead it into this checkout's git directory or out of it, refuses the making "
+            + $"({HarnessExit.Refused}), naming the link, nothing made. An agent an earlier version made keeps its linked worktree, its "
             + "record naming no tree, and is still read, folded, rebased and deleted as before, its isolated work writing its "
             + "own git directory alone - so git add and fetch fail inside it there, said at each launch over it - until "
             + "delete-agent and a new agent give it a repository of its own. The directory named for an orchestrator is never deleted as one while "
@@ -122,9 +128,14 @@ public static partial class HelpTopics
         builder.AppendLine("everything it found, on one line. A tag made inside a submodule counts as kept,");
         builder.AppendLine("and is lost with the submodule's repository. A checked-out submodule's own");
         builder.AppendLine("changes are asked of it only where its repository is among its superproject's");
-        builder.AppendLine("modules: its own git runs its own configuration, which no other place is kept");
-        builder.AppendLine("from an agent, so one whose repository is anywhere else - a .git of its own in");
-        builder.AppendLine("the work tree - is named a change never looked into.");
+        builder.AppendLine("modules, and so is that of each it is in: its own git runs its own");
+        builder.AppendLine("configuration, which no other place is kept from an agent, so one whose");
+        builder.AppendLine("repository is anywhere else - a .git of its own in the work tree - is named a");
+        builder.AppendLine("change never looked into, and so is each below it. So is one whose repository");
+        builder.AppendLine("is of another work tree, as that of a copy of a submodule's directory is: git");
+        builder.AppendLine("tells the other's changes there, and none of the copy's. No git is run in one");
+        builder.AppendLine("never looked into, nor handed a file of it: whatever writes the tree can put a");
+        builder.AppendLine("pipe in the place of any, which git would wait on for ever.");
         builder.AppendLine();
         AppendWrapped(
             builder,

@@ -5,7 +5,8 @@ namespace DssHarness.Core.Codebase.Languages;
 /// alias, namespace, function, variable, constructor and its parameter properties, method, accessor and field with its
 /// lines, signature and summary - a declaration file's each a prototype; imports and exports, a module one scope whose
 /// own names no importer sees; extends, implements and override; each member a member reads or writes without calling it, and each string literal the file holds - a template's constant parts each one of its own, a JSX attribute's text, a regular expression none - by its value as JavaScript reads its escapes, a String.raw template's as written, its line and the node it is written in; each call with what its receiver is where the file says,
-/// a value typed any marked dynamic; and a test file's describe, it and test calls as tests.
+/// a value typed any marked dynamic; the paths its code makes; and its test frameworks' groups and tests, each test with
+/// what its runner lists it by.
 /// </summary>
 public sealed class TypeScriptExtractor : ICodeGraphExtractor
 {
@@ -13,7 +14,7 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public string Language => "typescript";
 
     /// <inheritdoc/>
-    public int Version => 4;
+    public int Version => 8;
 
     /// <inheritdoc/>
     public CodeGraphClaims Claims { get; } = CodeGraphClaims.OfExtensions(".ts", ".mts", ".cts", ".tsx");
@@ -22,8 +23,11 @@ public sealed class TypeScriptExtractor : ICodeGraphExtractor
     public bool Outlines => false;
 
     /// <inheritdoc/>
+    public IReadOnlyList<string>? BuiltBy { get; } = ["npm", "tsconfig"];
+
+    /// <inheritdoc/>
     public CodeGraphExtractorHelp Help { get; } = new(
-        "TypeScript (.ts, .mts, .cts, .tsx), through the reader JavaScript is read by, with its types: every class, interface, enum, type alias, namespace, function, variable, constructor and its parameter properties, method, accessor and field with its signature, summary and body - a declaration file's (.d.ts) each a prototype; imports and exports, each tried as TypeScript tries it, a module one scope whose own names no importer sees; extends, implements and override; each member a member reads or writes without calling it, and each string literal the file holds - a template's constant parts each one of its own, a JSX attribute's text, a regular expression none - by its value as JavaScript reads its escapes, a String.raw template's as written, its line and the node it is written in; each call with what its receiver is where the file says, a JSX element's component among them, and a JSX attribute's className, class and id a use of each rule it names; " + JsHelp.Frameworks + "; a value typed any marked dynamic; describe, it and test calls in test files",
+        "TypeScript (.ts, .mts, .cts, .tsx), through the reader JavaScript is read by, with its types: every class, interface, enum, type alias, namespace, function, variable, constructor and its parameter properties, method, accessor and field with its signature, summary and body - a declaration file's (.d.ts) each a prototype; imports and exports, each tried as TypeScript tries it, a module one scope whose own names no importer sees; extends, implements and override; each member a member reads or writes without calling it, and each string literal the file holds - a template's constant parts each one of its own, a JSX attribute's text, a regular expression none - by its value as JavaScript reads its escapes, a String.raw template's as written, its line and the node it is written in; each call with what its receiver is where the file says, a JSX element's component among them, and a JSX attribute's className, class and id a use of each rule it names; " + JsHelp.Frameworks + "; a value typed any marked dynamic; " + JsHelp.Seen,
         [.. JsHelp.Unseen, .. TypesUnseen]);
 
     /// <summary>

@@ -25,12 +25,6 @@ internal static class OpenedFiles
     /// <summary>FILE_NAME_NORMALIZED and VOLUME_NAME_DOS: the path as its drive letter or share names it, every link followed.</summary>
     private const uint NormalizedDosName = 0;
 
-    /// <summary>The prefix Windows puts before a drive path it answers whole.</summary>
-    private const string DevicePrefix = @"\\?\";
-
-    /// <summary>The prefix Windows puts before a share's path it answers whole, which stands for the share's own <c>\\</c>.</summary>
-    private const string SharePrefix = @"\\?\UNC\";
-
     /// <summary>PROC_PIDFDVNODEPATHINFO: what <c>proc_pidfdinfo</c> answers of a descriptor on a vnode, its path among it.</summary>
     private const int VnodePathInfo = 2;
 
@@ -60,24 +54,36 @@ internal static class OpenedFiles
     }
 
     /// <summary>
-    /// The whole path of the directory <paramref name="directory"/>, as Windows names it opened - by a handle opened with
-    /// backup semantics, which a directory takes, sharing every access so nothing it holds is kept from anyone.
+    /// The whole path of the directory or the file at <paramref name="path"/>, every link followed, as the system names it
+    /// opened to read nothing: Windows by a handle with backup semantics, which a directory takes, sharing every access so
+    /// nothing it holds is kept from anyone; macOS by a descriptor for events alone (<see cref="UnixFiles.OpenToName"/>).
+    /// Each takes a name under spellings of its own - another letter case, a short name, an accent written apart from its
+    /// letter - which only the system tells. Linux takes a name as it is, so there it is where its links lead.
     /// </summary>
-    /// <param name="directory">The directory, absolute.</param>
-    /// <exception cref="IOException">The directory could not be opened, or Windows would not name it.</exception>
-    [SupportedOSPlatform("windows")]
-    public static string FinalDirectoryPath(string directory)
+    /// <param name="path">The directory or the file, absolute.</param>
+    /// <exception cref="IOException">It could not be opened, or the system would not name it.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not open it.</exception>
+    public static string FinalPathAt(string path)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(directory);
+        ArgumentException.ThrowIfNullOrWhiteSpace(path);
 
-        using var handle = CreateFileW(directory, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
-
-        if (handle.IsInvalid)
+        if (!OperatingSystem.IsWindows() && !OperatingSystem.IsMacOS())
         {
-            throw new IOException($"Windows would not open the directory '{directory}'", new Win32Exception(Marshal.GetLastPInvokeError()));
+            return LinkPaths.Resolve(path);
         }
 
+        using var handle = OperatingSystem.IsWindows() ? OpenToName(path) : UnixFiles.OpenToName(path);
+
         return FinalPath(handle);
+    }
+
+    /// <summary>A handle of what is at <paramref name="path"/>, every link followed, which reads nothing of it.</summary>
+    [SupportedOSPlatform("windows")]
+    private static SafeFileHandle OpenToName(string path)
+    {
+        var handle = CreateFileW(path, 0, ShareAll, IntPtr.Zero, OpenExisting, BackupSemantics, IntPtr.Zero);
+
+        return handle.IsInvalid ? throw new IOException($"Windows would not open '{path}'", new Win32Exception(Marshal.GetLastPInvokeError())) : handle;
     }
 
     /// <summary>FILE_SHARE_READ, FILE_SHARE_WRITE and FILE_SHARE_DELETE.</summary>
@@ -117,22 +123,30 @@ internal static class OpenedFiles
 
             var named = new string(buffer, 0, (int)length);
 
-            return named.StartsWith(SharePrefix, StringComparison.OrdinalIgnoreCase) ? @"\\" + named[SharePrefix.Length..]
-                : named.StartsWith(DevicePrefix, StringComparison.Ordinal) ? named[DevicePrefix.Length..]
-                : named;
+            // Answered whole by a device's prefix - \\?\C:\ or \\?\UNC\ - and read as every such prefix is: the drive's or the
+            // share's path (PlatformPaths.WindowsUndeviced); one naming neither is kept as Windows gave it.
+            return PlatformPaths.WindowsUndeviced(named) ?? named;
         }
+    }
+
+    /// <summary>
+    /// The link Linux keeps to what <paramref name="handle"/> is open on, whatever was put at its path since: there for as
+    /// long as that is open, and short however deep it is.
+    /// </summary>
+    /// <param name="handle">An open descriptor.</param>
+    public static string DescriptorPath(SafeFileHandle handle)
+    {
+        ArgumentNullException.ThrowIfNull(handle);
+
+        return "/proc/self/fd/" + handle.DangerousGetHandle().ToInt32().ToString(CultureInfo.InvariantCulture);
     }
 
     /// <summary>The path the link <c>/proc/self/fd/&lt;descriptor&gt;</c> names, its removal mark taken off.</summary>
     [UnsupportedOSPlatform("windows")]
     private static string OnLinux(SafeFileHandle handle)
-    {
-        var descriptor = handle.DangerousGetHandle().ToInt32().ToString(CultureInfo.InvariantCulture);
-
-        return new FileInfo(Path.Combine("/proc/self/fd", descriptor)).LinkTarget is { Length: > 0 } target
+        => DescriptorPath(handle) is var link && new FileInfo(link).LinkTarget is { Length: > 0 } target
             ? ProcessKernel.Unmarked(target)
-            : throw new IOException($"the link of descriptor {descriptor} under /proc/self/fd names nothing");
-    }
+            : throw new IOException($"the link '{link}' of an open descriptor names nothing");
 
     /// <summary>The path libproc keeps for the descriptor's vnode.</summary>
     [SupportedOSPlatform("macos")]

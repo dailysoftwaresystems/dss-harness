@@ -1,3 +1,6 @@
+using DssHarness.Core.Execution;
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -53,6 +56,74 @@ public static class UnfollowedFiles
     }
 
     /// <summary>
+    /// The first entry on the way to <paramref name="path"/> from <paramref name="root"/> down, <paramref name="path"/>
+    /// itself among them, that is a link - a symbolic link or a junction alike - walked by handles held from the root as the
+    /// system has it (<see cref="IFileSystem.Hold"/>): each entry asked of the directory held above it, each directory
+    /// entered by its handle, never named from the root again, so the way is the one the system takes, whatever its names
+    /// say. Null where none is: every entry a directory, or the way ending at nothing yet - which a maker makes - or at what
+    /// is no directory, which whatever follows the way refuses itself.
+    /// </summary>
+    /// <param name="fileSystem">Holds the directories.</param>
+    /// <param name="root">The place's root, which is never asked about itself.</param>
+    /// <param name="path">A path below it.</param>
+    /// <exception cref="ArgumentException"><paramref name="path"/> is not below <paramref name="root"/>.</exception>
+    /// <exception cref="IOException">The root, or a directory on the way, could not be held.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not hold one.</exception>
+    public static string? HeldLinkOnTheWay(IFileSystem fileSystem, string root, string path)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+
+        var parts = Below(root, path);
+        var place = root;
+        var held = fileSystem.Hold(root, root, make: false);
+
+        try
+        {
+            foreach (var part in parts)
+            {
+                place = Path.Combine(place, part);
+
+                switch (held.KindOf(part))
+                {
+                    case PathKind.Link:
+                        return place;
+
+                    case PathKind.Directory:
+                        var below = held.Below(part, make: false, place);
+                        held.Dispose();
+                        held = below;
+                        break;
+
+                    default:
+                        return null;
+                }
+            }
+
+            return null;
+        }
+        catch (LinkOnTheWayException)
+        {
+            // Made a link between the look and the hold: a link all the same.
+            return place;
+        }
+        finally
+        {
+            held.Dispose();
+        }
+    }
+
+    /// <summary>
+    /// Whether <paramref name="path"/> lies below a link in the tree at <paramref name="tree"/>: the tree then holds
+    /// nothing there, whatever the link leads to. Asked of a path before anything else is - of the file system or of git -
+    /// for whatever looks it up goes through the link, out of the tree.
+    /// </summary>
+    /// <param name="fileSystem">Reads what each entry is.</param>
+    /// <param name="tree">The tree's root.</param>
+    /// <param name="path">The path, relative to the tree.</param>
+    internal static bool IsBelowLink(IFileSystem fileSystem, string tree, string path)
+        => LinkOnTheWay(fileSystem, tree, Path.Combine(tree, path), itself: false) is not null;
+
+    /// <summary>
     /// Opens the file at <paramref name="path"/>, below <paramref name="root"/>, for reading - refused where a link stands
     /// on its way or at it, and where it is no regular file, before a byte is read.
     /// </summary>
@@ -73,6 +144,35 @@ public static class UnfollowedFiles
 
         return held.OpenRead(name);
     }
+
+    /// <summary>
+    /// Opens the file at <paramref name="path"/> for reading as <see cref="OpenRead"/> does: below <paramref name="tree"/>
+    /// where it is in it (<see cref="SpeltPath.Holds"/>), else below its own root as this system reads it
+    /// (<see cref="PlatformPaths.Root"/>) - refused where its text cannot place that root, as nothing on it is walked.
+    /// </summary>
+    /// <param name="fileSystem">Holds the file's directory.</param>
+    /// <param name="tree">The tree it may be in, whole.</param>
+    /// <param name="path">The file, whole.</param>
+    /// <param name="comparison">How paths compare where they are.</param>
+    /// <returns>The open file, which the caller disposes.</returns>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way, or at the file.</exception>
+    /// <exception cref="FileNotFoundException">No file is there.</exception>
+    /// <exception cref="DirectoryNotFoundException">A directory on the way is not there.</exception>
+    /// <exception cref="IOException">It is no regular file, could not be opened, or is from a root its text cannot place.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    public static Stream OpenReadFrom(IFileSystem fileSystem, string tree, string path, StringComparison comparison)
+        => OpenRead(
+            fileSystem,
+            SpeltPath.Holds(tree, path, comparison) ? tree
+                : PlatformPaths.Root(path) ?? throw new IOException($"'{path}' is from a root its text cannot place, so it is not read"),
+            path);
+
+    /// <summary>
+    /// Opens the file at <paramref name="path"/> for reading: as <see cref="OpenRead"/> does where it is of a place an
+    /// isolated process writes, and as it is where <paramref name="root"/> is null, for no such process can move it.
+    /// </summary>
+    internal static Stream OpenReadIn(IFileSystem fileSystem, string? root, string path)
+        => root is null ? fileSystem.OpenRead(path) : OpenRead(fileSystem, root, path);
 
     /// <summary>
     /// Writes the file at <paramref name="path"/>, below <paramref name="root"/>, whole and atomically: a file made new in its
@@ -130,16 +230,20 @@ public static class UnfollowedFiles
 
     /// <summary>The mode <paramref name="read"/>'s file has, as a copy of it is given it on Linux and macOS; null on Windows, which keeps none.</summary>
     /// <param name="read">A file opened by <see cref="OpenRead"/>.</param>
-    internal static Func<UnixFileMode, UnixFileMode>? ModeOf(Stream read)
+    internal static Func<UnixFileMode, UnixFileMode>? ModeOf(Stream read) => HeldModeOf(read) is { } mode ? _ => mode : null;
+
+    /// <summary>Whether <paramref name="read"/>'s file can be run, on Linux and macOS; never on Windows, which keeps no such bit.</summary>
+    /// <param name="read">A file opened by <see cref="OpenRead"/>.</param>
+    internal static bool IsExecutable(Stream read) => !OperatingSystem.IsWindows() && HeldModeOf(read) is { } mode && PosixFilePermissions.IsExecutable(mode);
+
+    private static UnixFileMode? HeldModeOf(Stream read)
     {
         if (OperatingSystem.IsWindows() || read is not FileStream { SafeFileHandle: var handle })
         {
             return null;
         }
 
-        var mode = File.GetUnixFileMode(handle);
-
-        return _ => mode;
+        return File.GetUnixFileMode(handle);
     }
 
     /// <summary>
@@ -264,12 +368,15 @@ public static class UnfollowedFiles
         return fileSystem.Hold(root, directory, make, asked);
     }
 
-    /// <summary><paramref name="path"/>'s directory and its own name, where it is below <paramref name="root"/>.</summary>
+    /// <summary>
+    /// <paramref name="path"/>'s directory and its own name, where it is below <paramref name="root"/>: made whole by what it
+    /// says alone, as <see cref="HeldDirectory.Names"/> makes it, so no short name below the root is looked up.
+    /// </summary>
     private static (string Directory, string Name) Split(string root, string path)
     {
         Below(root, path);
 
-        var full = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path));
+        var full = Path.TrimEndingDirectorySeparator(SpeltPath.ByName(path));
 
         return (Path.GetDirectoryName(full)!, Path.GetFileName(full));
     }

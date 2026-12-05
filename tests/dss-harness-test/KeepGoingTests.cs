@@ -318,7 +318,8 @@ public sealed class KeepGoingTests
 
     /// <summary>
     /// A unit's source is named relative to the leg's tree with forward slashes where it is in the tree - absolute as CMake
-    /// names it, or relative to the build directory - and as the build names it where it is outside the tree.
+    /// names it, or relative to the build directory, in any letter case where the tree's names are found in any - and as
+    /// the build names it where it is outside the tree, in one whose name begins as the tree's does too, or can be no path.
     /// </summary>
     [Fact]
     public void AUnitsSource_IsNamedRelativeToTheTree_WhereItIsInIt()
@@ -328,9 +329,15 @@ public sealed class KeepGoingTests
         var tree = temp.Path;
         var build = temp.Combine("build", "x");
 
-        Assert.Equal("src/a.c", FailedUnits.SourceIn(Path.Combine(tree, "src", "a.c").Replace('\\', '/'), build, tree));
-        Assert.Equal("build/x/gen/b.c", FailedUnits.SourceIn("gen/b.c", build, tree));
-        Assert.Equal(outside.Combine("c.c"), FailedUnits.SourceIn(outside.Combine("c.c"), build, tree));
+        string SourceIn(string source, StringComparison comparison = StringComparison.Ordinal) => FailedUnits.SourceIn(source, build, tree + Path.DirectorySeparatorChar, comparison);
+
+        Assert.Equal("src/a.c", SourceIn(Path.Combine(tree, "src", "a.c").Replace('\\', '/')));
+        Assert.Equal("build/x/gen/b.c", SourceIn("gen/b.c"));
+        Assert.All(new[] { outside.Combine("c.c"), tree + "s/c.c", "gen/\0.c" }, source => Assert.Equal(source, SourceIn(source)));
+
+        var otherCase = Path.Combine(tree.ToUpperInvariant(), "c.c");
+
+        Assert.Equal((otherCase, "c.c"), (SourceIn(otherCase), SourceIn(otherCase, StringComparison.OrdinalIgnoreCase)));
     }
 
     /// <summary>

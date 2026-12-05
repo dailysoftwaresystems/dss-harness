@@ -32,6 +32,7 @@ public static class FlowStepTemplates
 
         return key switch
         {
+            "filterFrom" => step.FilterFrom is null ? [] : [step.FilterFrom],
             "affected" => step.Affected is null ? [] : [step.Affected],
             "noTests" => step.NoTests is null ? [] : [step.NoTests],
             "exclude" => step.Exclude,
@@ -92,6 +93,7 @@ public static class FlowStepTemplates
 
             filled = templateKey switch
             {
+                "filterFrom" => filled with { FilterFrom = texts.SingleOrDefault() },
                 "affected" => filled with { Affected = texts.SingleOrDefault() },
                 "noTests" => filled with { NoTests = texts.SingleOrDefault() },
                 "exclude" => filled with { Exclude = [.. texts.Where(text => text.Length > 0)] },

@@ -97,8 +97,10 @@ public sealed record GraphEdge(GraphCard Card, string Confidence)
 /// <param name="References">The types it names or makes, and what names or makes it.</param>
 /// <param name="Users">The members that read or write it without calling it.</param>
 /// <param name="Uses">The members it reads or writes without calling them.</param>
+/// <param name="Readers">What reads the file it is: the code that names it by a path, by a folder or a pattern it is in, or by the name it is embedded by.</param>
+/// <param name="Reads">The files it reads, each file of a folder or a pattern among them.</param>
 /// <param name="Tests">The tests that exercise it.</param>
-/// <param name="Includes">What it imports or names as a project, and what imports or names it.</param>
+/// <param name="Includes">What it imports, names as a project or takes in, and what imports, names or takes it in.</param>
 /// <param name="Parts">The other parts of its declaration: a view and the type its <c>x:Class</c> names, a component and its code-behind.</param>
 public sealed record GraphEdges(
     IReadOnlyList<GraphEdge> Callers,
@@ -110,6 +112,8 @@ public sealed record GraphEdges(
     IReadOnlyList<GraphEdge> References,
     IReadOnlyList<GraphEdge> Users,
     IReadOnlyList<GraphEdge> Uses,
+    IReadOnlyList<GraphEdge> Readers,
+    IReadOnlyList<GraphEdge> Reads,
     IReadOnlyList<GraphEdge> Tests,
     IReadOnlyList<GraphEdge> Includes,
     IReadOnlyList<GraphEdge> Parts)
@@ -129,6 +133,8 @@ public sealed record GraphEdges(
         ("references", References),
         ("users", Users),
         ("uses", Uses),
+        ("readers", Readers),
+        ("reads", Reads),
         ("tests", Tests),
         ("includes", Includes),
         ("parts", Parts),
@@ -140,7 +146,10 @@ public sealed record GraphEdges(
 /// <param name="Distance">How many hops from the node asked about, from 1.</param>
 public sealed record GraphReached(GraphCard Card, int Distance)
 {
-    /// <summary>Whether an edge it was reached by is of <c>candidates</c>, and no use: the walk is not sure it goes there.</summary>
+    /// <summary>
+    /// Whether every way it was reached by is of <c>candidates</c> - the surest of them so - and not every one a use: the walk
+    /// is not sure it goes there. A node an edge sure of it reaches is sure, however many sets of candidates reach it too.
+    /// </summary>
     public bool Candidates { get; init; }
 
     /// <summary>
@@ -314,6 +323,12 @@ public static class GraphRelations
     /// <summary>What the node reads or writes, or names, without calling it.</summary>
     public const string Uses = "uses";
 
+    /// <summary>What reads the file the node is: the code that names it by a path, by a folder or a pattern it is in, or by the name a project embeds it by.</summary>
+    public const string Readers = "readers";
+
+    /// <summary>The files the node reads, each file of a folder or a pattern it names among them.</summary>
+    public const string Reads = "reads";
+
     /// <summary>
     /// The other parts of the node's declaration - a view and the type its <c>x:Class</c> names, a component and its
     /// code-behind - which every other relation walks as the node itself.
@@ -332,7 +347,7 @@ public static class GraphRelations
         (Implementations, "what implements it or answers it for a type"),
         (References, "what names or makes it"),
         (Tests, "the tests that exercise it"),
-        (IncludedBy, "what imports it"),
+        (IncludedBy, "what imports it or takes it in"),
         (StyledBy, "the rules that style it"),
         (Styles, "what a rule styles"),
         (Bases, "the types it is built on"),
@@ -341,6 +356,8 @@ public static class GraphRelations
         (Dispatchers, "the interface members it answers"),
         (Users, "what reads or writes it"),
         (Uses, "what it reads or writes"),
+        (Readers, "what reads the file"),
+        (Reads, "the files it reads"),
         (Parts, "the other parts of its declaration"),
         (Tested, "what a test exercises"),
     ];
@@ -351,10 +368,17 @@ public static class GraphRelations
     /// <summary>
     /// The relations a change of a node reaches what it reaches by, in the order its walk follows them
     /// (<see cref="CodebaseContextPack.Impact"/>): its tests, its callers, what it overrides and what overrides it, its
-    /// implementations, the interface members that dispatch to it and the types derived from it - each from every node
-    /// reached, to the end of the walk.
+    /// implementations, the interface members that dispatch to it, the types derived from it, what reads the file it is and
+    /// what imports it or takes it in - each from every node reached, to the end of the walk.
     /// </summary>
-    public static IReadOnlyList<string> Impact { get; } = [Tests, Callers, Overrides, OverriddenBy, Implementations, Dispatchers, Derived];
+    public static IReadOnlyList<string> Impact { get; } = [Tests, Callers, Overrides, OverriddenBy, Implementations, Dispatchers, Derived, Readers, IncludedBy];
+
+    /// <summary>
+    /// The relations the tests a change affects are reached by (<see cref="CodebaseAffected"/>): those its impact is, with
+    /// what reads or writes a node, what makes or names it, and the other parts of its declaration. Which of them a node
+    /// is gone on from by is told by how it was reached.
+    /// </summary>
+    public static IReadOnlyList<string> Affected { get; } = [.. Impact, Users, References, Parts];
 
     /// <summary>The edges <paramref name="relation"/> follows: each kind, and which way from the node.</summary>
     /// <param name="relation">One of <see cref="All"/>.</param>
@@ -367,7 +391,7 @@ public static class GraphRelations
         Implementations => [(GraphSide.In, CodeEdgeKinds.Implements), (GraphSide.Out, CodeEdgeKinds.Dispatches)],
         References => [(GraphSide.In, CodeEdgeKinds.References), (GraphSide.In, CodeEdgeKinds.Instantiates)],
         Tests => [(GraphSide.In, CodeEdgeKinds.Tests)],
-        IncludedBy => [(GraphSide.In, CodeEdgeKinds.Imports), (GraphSide.In, CodeEdgeKinds.ProjectReference)],
+        IncludedBy => [(GraphSide.In, CodeEdgeKinds.Imports), (GraphSide.In, CodeEdgeKinds.ProjectReference), (GraphSide.In, CodeEdgeKinds.Includes)],
         StyledBy => [(GraphSide.Out, CodeEdgeKinds.Uses)],
         Styles => [(GraphSide.In, CodeEdgeKinds.Uses)],
         Bases => [(GraphSide.Out, CodeEdgeKinds.Inherits), (GraphSide.Out, CodeEdgeKinds.Implements), (GraphSide.Out, CodeEdgeKinds.MixesIn)],
@@ -376,6 +400,8 @@ public static class GraphRelations
         Dispatchers => [(GraphSide.In, CodeEdgeKinds.Dispatches)],
         Users => [(GraphSide.In, CodeEdgeKinds.Uses)],
         Uses => [(GraphSide.Out, CodeEdgeKinds.Uses)],
+        Readers => [(GraphSide.In, CodeEdgeKinds.Reads)],
+        Reads => [(GraphSide.Out, CodeEdgeKinds.Reads)],
         Parts => [(GraphSide.Out, CodeEdgeKinds.PartOf), (GraphSide.In, CodeEdgeKinds.PartOf)],
         Tested => [(GraphSide.Out, CodeEdgeKinds.Tests)],
         _ => throw new ArgumentOutOfRangeException(nameof(relation), relation, "Not a relation a related walk follows."),

@@ -343,6 +343,41 @@ public static class JsonWalk
     }
 
     /// <summary>
+    /// Tells nodes apart by what they say, as <see cref="Same"/> does, so a set or a lookup of any number of them finds the
+    /// same JSON in time linear in what they hold.
+    /// </summary>
+    public static IEqualityComparer<JsonNode?> BySaid { get; } = EqualityComparer<JsonNode?>.Create(Same, HashOf);
+
+    /// <summary>
+    /// A hash any two nodes <see cref="Same"/> finds alike share: each place's own name or index and what stands there,
+    /// added up, for an object's members stand in any order and a number is the same however it is written.
+    /// </summary>
+    private static int HashOf(JsonNode? root)
+    {
+        var sum = 0;
+
+        foreach (var (place, node) in Descendants(root))
+        {
+            var said = node switch
+            {
+                null => -1,
+                JsonObject => 1,
+                JsonArray => 2,
+                _ => node.GetValueKind() switch
+                {
+                    JsonValueKind.String => node.Deserialize<string>()!.GetHashCode(StringComparison.Ordinal),
+                    JsonValueKind.Number => double.Parse(node.ToJsonString(), NumberStyles.Float, CultureInfo.InvariantCulture).GetHashCode(),
+                    var kind => kind.GetHashCode(),
+                },
+            };
+
+            sum = unchecked(sum + HashCode.Combine(place.Name, place.Index, said));
+        }
+
+        return sum;
+    }
+
+    /// <summary>
     /// An object or an array being copied (<see cref="Copy"/>): what it is copied from, gone through one member or item at a
     /// time, the copy made so far, and where the copy goes in the one that holds it.
     /// </summary>

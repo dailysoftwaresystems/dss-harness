@@ -40,7 +40,7 @@ internal static class MisplacedKeys
         {
             // Read as the serializer reads it - at any depth, its comments and trailing commas let by - so a file it
             // accepts is one this can look through.
-            document = JsonDocument.Parse(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
+            document = Json.JsonDepth.ParseDocument(json, Json.JsonDepth.Document with { CommentHandling = JsonCommentHandling.Skip, AllowTrailingCommas = true });
         }
         catch (JsonException)
         {
@@ -64,6 +64,17 @@ internal static class MisplacedKeys
     /// <summary>The time a call of a command could name at most, a key of the plan before 2026-11-19 under <c>agentPolicy</c>.</summary>
     internal const string MaxCommandTimeoutSeconds = "maxCommandTimeoutSeconds";
 
+    /// <summary>
+    /// The time a command an agent ran took where its call named none, a key of <c>agentPolicy</c> up to 0.7.2: no agent
+    /// runs a command since.
+    /// </summary>
+    internal const string CommandTimeoutSeconds = "commandTimeoutSeconds";
+
+    /// <summary>What a retired key of a command's time is refused with, after its name: no agent runs a command, and what bounds a leg tool's run.</summary>
+    internal const string NoCommandRuns =
+        "is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its legs' own bounds, "
+        + "the step's stallSeconds, timeoutMinutes and budget";
+
     /// <summary>The continuation record's bounds, a section of the plan before 2026-11-19 under <c>agentContext</c>.</summary>
     internal const string Continuation = "continuation";
 
@@ -73,13 +84,13 @@ internal static class MisplacedKeys
     /// </summary>
     private static IEnumerable<string> RetiredAgentBounds(JsonElement root)
     {
-        if (Property(root, "agentPolicy") is { ValueKind: JsonValueKind.Object } policy && Property(policy, MaxCommandTimeoutSeconds) is not null)
+        // A command's times, each said: one never hides the other.
+        if (Property(root, "agentPolicy") is { ValueKind: JsonValueKind.Object } policy)
         {
-            yield return $"agentPolicy.{MaxCommandTimeoutSeconds} is no longer read: a call's timeout_seconds names any time a "
-                + $"command's timer holds ({Agents.AgentCommandSettings.MostTimeoutSeconds.ToString(System.Globalization.CultureInfo.InvariantCulture)} s at most), "
-                + "and a command whose call names none runs for agentPolicy.commandTimeoutSeconds where it is given, else until "
-                + "it ends - stopped where it prints nothing for the step's stallSeconds, and by the step's own bounds, its "
-                + "timeoutMinutes and its budget";
+            foreach (var key in new[] { CommandTimeoutSeconds, MaxCommandTimeoutSeconds }.Where(key => Property(policy, key) is not null))
+            {
+                yield return $"agentPolicy.{key} {NoCommandRuns}";
+            }
         }
 
         if (Property(root, "agentContext") is { ValueKind: JsonValueKind.Object } context && Property(context, Continuation) is not null)

@@ -331,6 +331,7 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "ci": { "testStep": "" } }""", "ci.testStep is given empty, or as spaces alone")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "minutes: (?<budget>[0-9]+)" } }""", "ci.workflowBudgetPattern has no {leg}")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "{leg}: (?<minutes>[0-9]+)" } }""", "ci.workflowBudgetPattern has no named group 'budget'")]
+    [InlineData("""{ "projects": [{ "name": "a", "type": "dart", "path": ".", "test": { "all": { "runner": "x", "successPattern": "ok", "countPattern": "(?<count>[0-9]+)" } } }] }""", "test.all.countPattern has no named group 'total' or 'part' to capture how many tests ran")]
     [InlineData("""{ "ci": { "workflowBudgetPattern": "{leg}: (?<budget>[0-9]+" } }""", "ci.workflowBudgetPattern is not a valid regular expression")]
     [InlineData("""{ "ci": { "legBudgetMinutes": -1 } }""", "ci.legBudgetMinutes cannot be negative, found -1")]
     public void Load_RejectsCiConventionsThatCannotBeRead(string json, string expected)
@@ -551,6 +552,30 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "/" } } } }""", "is a home or root directory")]
     [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\C:" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\UNC\\machine.invalid\\share" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\machine.invalid\\share\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\Volume{00000000-0000-0000-0000-000000000000}\\" } } } }""", "is a home or root directory")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\ " } } } }""", @"repositoryPath 'C:\ ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\..." } } } }""", @"repositoryPath 'C:\...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\..." } } } }""", @"repositoryPath '\\?\C:\...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\machine.invalid\\share\\ " } } } }""", @"repositoryPath '\\machine.invalid\share\ ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/..." } } } }""", "repositoryPath '~/...' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/. " } } } }""", "repositoryPath '~/. ' is a home or root directory; name a directory of its own for the copy")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/.../" } } } }""", @"repositoryPath '~/.../' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "~/ /" } } } }""", @"repositoryPath '~/ /' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\ \\" } } } }""", @"repositoryPath 'C:\ \' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\src\\...\\" } } } }""", @"repositoryPath 'C:\src\...\' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\C:\\src\\repo." } } } }""", @"repositoryPath '\\?\C:\src\repo.' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\src\\repo " } } } }""", @"repositoryPath 'C:\src\repo ' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "C:\\src\\repo.." } } } }""", @"repositoryPath 'C:\src\repo..' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "/.../" } } } }""", @"repositoryPath '/.../' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "/ /" } } } }""", @"repositoryPath '/ /' names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\\\?\\GLOBALROOT\\Device\\HarddiskVolume3\\work" } } } }""", @"repositoryPath '\\?\GLOBALROOT\Device\HarddiskVolume3\work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\??\\GLOBALROOT\\Device\\HarddiskVolume3\\work" } } } }""", @"repositoryPath '\??\GLOBALROOT\Device\HarddiskVolume3\work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
+    [InlineData("""{ "hosts": { "ssh": { "vps": { "repositoryPath": "\\?work" } } } }""", @"repositoryPath '\?work' starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share")]
     [InlineData("""{ "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "C:\\src\\repo" } } } }""", "start with ~/ for the home directory inside the distribution")]
     [InlineData("""{ "hosts": { "ssh": { "-oProxyCommand=x": { "repositoryPath": "/r" } } } }""", "is not a usable name")]
     [InlineData("""{ "hosts": { "wsl": { "my distro": { "repositoryPath": "/r" } } } }""", "is not a usable name")]
@@ -568,11 +593,33 @@ public sealed class ConfigStoreTests
     [InlineData("~/src/repo")]
     [InlineData("C:\\\\src\\\\repo")]
     [InlineData("D:/src/repo")]
+    [InlineData("\\\\\\\\?\\\\C:\\\\src\\\\repo")]
+    [InlineData("\\\\\\\\?\\\\Volume{00000000-0000-0000-0000-000000000000}\\\\src\\\\repo")]
+    [InlineData("C:\\\\src\\\\repo.")]
+    [InlineData("\\\\\\\\?\\\\C:\\\\src\\\\repo\\\\")]
+    [InlineData("C:\\\\src\\\\a \\\\repo")]
+    [InlineData("/srv/repo.")]
     public void Load_AcceptsAnSshRepositoryPath_ThatNamesItsDirectory(string path)
     {
         var config = LoadValid($$"""{ "sshItems": ["vps"], "hosts": { "ssh": { "vps": { "repositoryPath": "{{path}}" } } } }""");
 
         Assert.True(config.Hosts.Ssh.ContainsKey("vps"));
+    }
+
+    /// <summary>
+    /// A WSL distribution's repositoryPath is read as Linux reads it, never as Windows does: <c>//srv/repo</c> is Linux's
+    /// <c>/srv/repo</c>, where Windows would read a share's root, and <c>~/...</c> and <c>~/.../</c> a directory in the home,
+    /// which Windows would trim to the home itself.
+    /// </summary>
+    [Theory]
+    [InlineData("//srv/repo")]
+    [InlineData("~/...")]
+    [InlineData("~/.../")]
+    public void Load_AcceptsAWslRepositoryPath_ThatLinuxReadsAsItsDirectory(string path)
+    {
+        var config = LoadValid($$"""{ "wslDistros": ["Ubuntu"], "hosts": { "wsl": { "Ubuntu": { "repositoryPath": "{{path}}" } } } }""");
+
+        Assert.Equal(path, config.Hosts.Wsl["Ubuntu"].RepositoryPath);
     }
 
     [Theory]
@@ -1182,12 +1229,73 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-L" }""", "test on windows, linux, macos: excludeArg '-L' chooses tests to ctest, so --exclude would run only the tests it names; declare an option that leaves them out, such as '-LE'")]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-LE", "excludeJoin": ";" }""", "test on windows, linux, macos: excludeJoin ';' joins nothing to ctest, which reads what it joins as one pattern holding ';', so joined exclusions would leave out no test; declare \"excludeJoin\": \"|\"")]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R", "filterJoin": ";" }""", "test on windows, linux, macos: filterJoin ';' joins nothing to ctest, which reads what it joins as one regular expression holding ';', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "filterArg": "--gtest_filter" }""", "test on windows, linux, macos: filterArg '--gtest_filter' is an option of GoogleTest's, which reads its value only after a '=': given it apart, it prints its help, runs no test and exits 0; declare '--gtest_filter='")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "filterArg": "--gtest_filter=", "filterJoin": "|" }""", "test on windows, linux, macos: filterJoin '|' joins nothing to GoogleTest, which reads what it joins as one filter holding '|', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by ':'")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "excludeArg": "--gtest_filter=" }""", "test on windows, linux, macos: excludeArg '--gtest_filter=' chooses tests by name to GoogleTest, so --exclude would run only the tests it names; leave it out, for GoogleTest has no option of its own for that")]
+    [InlineData("""{ "runner": "./unit", "successPattern": "ok", "labelArg": "--gtest_filter" }""", "test on windows, linux, macos: labelArg '--gtest_filter' chooses tests by name to GoogleTest, so --label would read a label as a name; leave it out, for GoogleTest has no option of its own for that")]
+    [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R=" }""", "test on windows, linux, macos: filterArg '-R=' ends with a '=', which is for a runner that reads a value only after one, and this one's option is known as '-R' alone, which it reads a value after; declare '-R'")]
+    [InlineData("""{ "runner": "ctest", "successPattern": "ok", "excludeArg": "-LE=" }""", "test on windows, linux, macos: excludeArg '-LE=' ends with a '='")]
+    [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--name=" }""", "test on windows, linux, macos: filterArg '--name=' ends with a '='")]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "--grep=" }""", "test on windows, linux, macos: filterArg '--grep=' ends with a '=', which is for a runner that reads a value only after one, and this one's option is known as '--grep' alone, which it reads a value after; declare '--grep'")]
     public void Load_RejectsATestInvocationThatCannotWork(string invocation, string expected)
     {
         var exception = LoadInvalid(
             $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": {{invocation}} } } ] }""");
 
         Assert.Contains(expected, exception.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A shard form that could not list its tests, give a shard its own or say where a report goes is refused as the file
+    /// is read, and so is a name nothing fills in there, whether another part of the form may hold it or not. One that can
+    /// do each loads, whichever of its parts says where its report goes.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": [], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form has no list, the arguments that have its runner name each test and run none: without them nothing would show that its shards ran every test between them")]
+    [InlineData("""{ "list": ["--list={units}"], "run": ["{units}"], "report": ["{resultsDir}"] }""", "its shard form's list names '{units}', and nothing is filled in there; a brace it means is written twice")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}", "{resultsDir}"], "report": ["{resultsDir}"] }""", "its shard form's run names '{resultsDir}', and it can hold only {units}, {shard}, {shards}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["{resultsDir}/{shard}"] }""", "its shard form's report names '{shard}', and it can hold only {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "OUT": "{buildDir}" }, "report": ["{resultsDir}"] }""", "its shard form's env names '{buildDir}', and it can hold only {units}, {shard}, {shards}, {resultsDir}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{shard}/{shards}"], "env": { "ONLY": "{{units}}" }, "report": ["{resultsDir}"] }""", "its shard form never names {units}, the file of the units a shard runs, so each shard would run every test; name it in the form's run or its env")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "env": { "BOTH": "{units} {resultsDir}" } }""", "nothing of it names {resultsDir}, where the report that shows what a process ran must go; name it in args, in its shard form's report, or in a value of the form's env that does not name {units}")]
+    [InlineData("""{ "list": ["--list"], "run": ["{units}"], "report": ["--report={resultsDir}"] }""", null)]
+    [InlineData("""{ "list": ["--list"], "env": { "ONLY": "{shard} of {shards}: {units}", "REPORT": "{resultsDir}/r.xml" } }""", null)]
+    public void Load_RejectsAShardFormThatCannotWork(string form, string? problem)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "cmake", "test": { "all": { "runner": "mytool", "successPattern": "ok", "shard": {{form}} } } } ] }""";
+
+        if (problem is null)
+        {
+            Assert.Equal(["--list"], Assert.Single(LoadValid(json).Projects).Test!.All!.Shard!.List);
+
+            return;
+        }
+
+        Assert.Contains($"test on windows, linux, macos: {problem}\n", LoadInvalid(json).Message + "\n", StringComparison.Ordinal);
+    }
+
+    /// <summary>A form is held to the args of each system it is for: where one's name a directory for its report and another's do not, the other is named.</summary>
+    [Fact]
+    public void Load_HoldsAShardFormToTheArgsOfEachSystem()
+    {
+        var exception = LoadInvalid("""
+            {
+              "projects": [
+                {
+                  "name": "main",
+                  "type": "cmake",
+                  "test": {
+                    "all": { "runner": "mytool", "args": ["--report={resultsDir}"], "successPattern": "ok", "shard": { "list": ["--list"], "run": ["{units}"] } },
+                    "macos": { "args": ["--all"] }
+                  }
+                }
+              ]
+            }
+            """);
+
+        Assert.Contains("test on macos: nothing of it names {resultsDir}", exception.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("test on windows", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -1226,11 +1334,13 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// ctest, dotnet test and dart test are refused, when the file is read, an invocation that declares a filterJoin that
-    /// would give them several filter units as anything but the tests any of them names: an empty one - each unit after
-    /// an option of its own, of which ctest keeps the last, dotnet test refuses a second and dart test runs only a test
-    /// every one matches - and a join but '|', each problem naming the join a filterJoin left out gives them; and dart's
-    /// --plain-name, which takes several units neither way, naming --name.
+    /// Each runner the harness knows a filter of by its command - ctest, dotnet test, package:test however it is started,
+    /// jest, vitest, Playwright, PHPUnit - is refused, when the file is read, an invocation that declares a filterJoin that
+    /// would give it several filter units as anything but the tests any of them names: an empty one - each unit after an
+    /// option of its own, of which ctest keeps the last, dotnet test refuses a second, package:test runs only a test every
+    /// one matches, vitest refuses a second and Playwright keeps the last - and a join but '|', each problem naming the
+    /// join a filterJoin left out gives it; and package:test's --plain-name, which takes several units neither way,
+    /// naming --name.
     /// </summary>
     [Theory]
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "--label-regex", "filterJoin": "" }""", "filterArg '--label-regex' would reach ctest once for each filter unit, an empty filterJoin joining none of them, and of --label-regex it reads each as one more that a test must match - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
@@ -1239,6 +1349,13 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "-n", "filterJoin": "," }""", "filterJoin ',' joins nothing to dart test, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--plain-name" }""", "filterArg '--plain-name' gives dart test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--plain-name", "filterJoin": "|" }""", "filterArg '--plain-name' gives dart test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "flutter", "args": ["test"], "successPattern": "ok", "filterArg": "--name", "filterJoin": "" }""", "filterArg '--name' would reach flutter test once for each filter unit, an empty filterJoin joining none of them, and of --name it runs only a test whose name matches every one - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "fvm", "args": ["flutter", "test"], "successPattern": "ok", "filterArg": "--plain-name" }""", "filterArg '--plain-name' gives flutter test plain text, so several filter units would reach it neither apart, where it runs only a test whose name holds every one, nor joined, where it would look for the join as text; declare '--name', which reads a regular expression, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "dart", "args": ["run", "test"], "successPattern": "ok", "filterArg": "-n", "filterJoin": "," }""", "filterJoin ',' joins nothing to dart test, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["jest"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "," }""", "filterJoin ',' joins nothing to jest, which reads what it joins as one regular expression holding ',', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["vitest", "run"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "" }""", "filterArg '-t' would reach vitest once for each filter unit, an empty filterJoin joining none of them, and of -t it refuses more than one, running no test - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "--grep", "filterJoin": "" }""", "filterArg '--grep' would reach Playwright once for each filter unit, an empty filterJoin joining none of them, and of --grep it keeps only the last - never the tests any unit names; leave filterJoin out, and they reach it as one regular expression, joined by '|'")]
+    [InlineData("""{ "runner": "vendor/bin/phpunit", "successPattern": "ok", "filterArg": "--filter", "filterJoin": ";" }""", "filterJoin ';' joins nothing to PHPUnit, which reads what it joins as one expression holding ';', so joined filter units would not choose the tests any of them names; leave filterJoin out, and they reach it joined by '|'")]
     public void Load_RefusesAFilterArgSeveralUnitsWouldNotReachAsAlternatives_NamingTheJoin(string invocation, string problem)
     {
         var exception = LoadInvalid(
@@ -1248,12 +1365,55 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
+    /// What a leg's build is given is named in a test invocation's args alone, by a dotnet test alone, and {buildArgs} as
+    /// an argument of its own. With it, dotnet test must build nothing and be of the file the leg builds, both before any
+    /// -- that hands the rest to the test application. What coresArgs add, after the rest, counts as the args do where a run
+    /// adds it, and not where the args already set its option. Each problem is found as the file is read, before a leg is
+    /// built for it, on each system whose args have it. What else the args could have it do is told as it runs.
+    /// </summary>
+    [Theory]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "--", "x", "@y", "--no-build=false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "--solution", "{buildProject}", "{buildArgs}", "--no-build"], "coresArgs": ["-m:{cores}"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}"], "coresArgs": ["-m:{cores}", "--no-build"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "-m:1"], "coresArgs": ["-m", "{cores}", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}"], "coresArgs": ["--", "{cores}", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}", "-p:CollectCoverage=true", "@more.rsp", "-t:Build"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "false"], "successPattern": "ok" } }""", null)]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["--with={buildArgs}"], "successPattern": "ok" } }""", "test.all.args holds '--with={buildArgs}', and '{buildArgs}' stands for several arguments; write it as an argument of its own")]
+    [InlineData("""{ "all": { "runner": "run-suite", "args": ["{buildArgs}", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and '{buildProject}', which are for 'dotnet test' alone: nothing says what another command would build, and test")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["run", "{buildArgs}"], "successPattern": "ok" } }""", "its args name '{buildArgs}', which are for 'dotnet test' alone")]
+    [InlineData("""{ "all": { "runner": "run-suite", "workingDirectory": "{buildProject}", "successPattern": "ok" } }""", "test.all.workingDirectory names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "coresArgs": ["-m:{cores}", "{buildArgs}"], "successPattern": "ok" } }""", "test.all.coresArgs names '{buildArgs}', which nothing")]
+    [InlineData("""{ "all": { "runner": "run-suite", "results": ["{buildProject}/x.trx"], "successPattern": "ok" } }""", "test.all.results names '{buildProject}', which nothing")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "{buildArgs}", "--", "--no-build"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' with no --no-build before any --, so dotnet test would build in the leg's own directory, where no record knows of what it makes; add --no-build")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "App.slnx", "--no-build", "{buildArgs}", "--", "{buildProject}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' and do not name '{buildProject}' as an argument of its own before any --, so dotnet test could be of another project than the leg builds; name it as what is tested - on Microsoft.Testing.Platform, after --solution or --project - and choose fewer tests with a filter")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "--", "{buildArgs}"], "successPattern": "ok" } }""", "test on windows, linux, macos: its args name '{buildArgs}' after --, where dotnet test hands it to the test application and reads none of it; name it before --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "linux": { "args": ["test", "{buildProject}", "{buildArgs}"] } }""", "test on linux: its args name '{buildArgs}' with no --no-build before any --")]
+    [InlineData("""{ "all": { "runner": "dotnet", "args": ["test", "{buildProject}", "--no-build", "{buildArgs}"], "successPattern": "ok" }, "macos": { "runner": "run-suite" } }""", "test on macos: its args name '{buildProject}' and '{buildArgs}', which are for 'dotnet test' alone")]
+    public void Load_HoldsWhatALegsBuildIsGiven_ToATestInvocationsArgs(string test, string? refused)
+    {
+        var json = $$"""{ "projects": [ { "name": "main", "type": "dotnet", "path": "App.slnx", "test": {{test}} } ] }""";
+
+        if (refused is null)
+        {
+            Assert.NotNull(LoadValid(json));
+
+            return;
+        }
+
+        Assert.Contains(refused, LoadInvalid(json).Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A runner the harness does not know reads its filter option given twice as its own, so a filterArg with no join
     /// loads for it - dotnet and dart run with a command other than test among them - as it does for a known runner whose
     /// filterJoin is '|', or left out (<see cref="Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives"/>).
+    /// A runner a script of its project starts is not known while the file is read, which sees no tree: its join is held
+    /// as a run starts (<see cref="TestInvocationResolverTests.SeveralFilterUnits_ReachARunnerAScriptStartsJoined_WhereTheTreeIsKnown"/>).
     /// </summary>
     [Theory]
     [InlineData("""{ "runner": "run-suite", "successPattern": "ok", "filterArg": "--name" }""")]
+    [InlineData("""{ "runner": "npm", "args": ["test", "--"], "successPattern": "ok", "filterArg": "-t", "filterJoin": "," }""")]
     [InlineData("""{ "runner": "dotnet", "args": ["run", "--project", "tests"], "successPattern": "ok", "filterArg": "--filter" }""")]
     [InlineData("""{ "runner": "dart", "args": ["run", "tool/test.dart"], "successPattern": "ok", "filterArg": "--name" }""")]
     [InlineData("""{ "runner": "dotnet", "args": ["test"], "successPattern": "ok", "filterArg": "--filter-class" }""")]
@@ -1269,8 +1429,9 @@ public sealed class ConfigStoreTests
     }
 
     /// <summary>
-    /// The harness owns the join of each runner it knows, so an invocation of ctest, dotnet test or dart test that
-    /// declares a filterArg and no filterJoin - every config.json an earlier init wrote - loads, and several filter units
+    /// The harness owns the join of each runner it knows, so an invocation of ctest, dotnet test, package:test, jest,
+    /// vitest, Playwright or PHPUnit that declares a filterArg and no filterJoin - every config.json an earlier init wrote
+    /// among them - loads, and several filter units
     /// reach the runner as one value joined by '|', the tests any of them names, on every operating system: a key left
     /// out reads as the one value that works, never as a refusal of the whole file.
     /// </summary>
@@ -1280,6 +1441,10 @@ public sealed class ConfigStoreTests
     [InlineData("""{ "runner": "ctest", "successPattern": "ok", "filterArg": "-R" }""", new[] { "-R", "parser|lexer" })]
     [InlineData("""{ "runner": "dotnet", "args": ["test"], "successPattern": "ok", "filterArg": "--filter" }""", new[] { "test", "--filter", "parser|lexer" })]
     [InlineData("""{ "runner": "dart", "args": ["test"], "successPattern": "ok", "filterArg": "--name" }""", new[] { "test", "--name", "parser|lexer" })]
+    [InlineData("""{ "runner": "flutter", "args": ["test"], "successPattern": "ok", "filterArg": "--name" }""", new[] { "test", "--name", "parser|lexer" })]
+    [InlineData("""{ "runner": "npx", "args": ["jest"], "successPattern": "ok", "filterArg": "--testNamePattern" }""", new[] { "jest", "--testNamePattern", "parser|lexer" })]
+    [InlineData("""{ "runner": "npx", "args": ["playwright", "test"], "successPattern": "ok", "filterArg": "-g" }""", new[] { "playwright", "test", "-g", "parser|lexer" })]
+    [InlineData("""{ "runner": "php", "args": ["vendor/bin/phpunit"], "successPattern": "ok", "filterArg": "--filter" }""", new[] { "vendor/bin/phpunit", "--filter", "parser|lexer" })]
     public void Load_AFilterArgWithNoFilterJoin_OfARunnerTheHarnessKnows_LoadsAndJoinsSeveralUnitsAsAlternatives(string invocation, string[] expected)
     {
         var config = LoadValid(
@@ -3492,7 +3657,7 @@ public sealed class ConfigStoreTests
                 { "name": "zai", "type": "zai", "api": "api.z.ai", "apiKeyNames": ["ZAI_API_KEY"], "client": "glm",
                   "models": [{ "code": "glm-5.3", "name": "GLM 5.3", "tiers": [], "efforts": ["low"], "contextTokens": 1000, "maxOutputTokens": 100 }] }
               ],
-              "agentPolicy": { "restrictions": ["Run(a*b)"] }
+              "agentPolicy": { "restrictions": ["Fly(a*b)"] }
             }
             """);
 
@@ -3500,8 +3665,54 @@ public sealed class ConfigStoreTests
 
         Assert.Equal(
             $"'{path}' could not be read: providers[0] 'zai' api 'api.z.ai' is no absolute https address; an address is the company's own or a gateway's, and http only for localhost "
-                + "agentPolicy.restrictions[0] 'Run(a*b)' does not read: a Run rule's '*' stands for any arguments, at its end",
+                + "agentPolicy.restrictions[0] 'Fly(a*b)' is no rule this tool reads: the verbs are Write, Read and Web",
             exception.Message);
+    }
+
+    /// <summary>
+    /// agentPolicy.commandTimeoutSeconds and maxCommandTimeoutSeconds are retired, for no agent runs a command: a
+    /// configuration that names either is refused, each said - one never hides the other - naming what bounds a leg tool's
+    /// run, and nothing of it is read.
+    /// </summary>
+    [Fact]
+    public void CommandTimeoutSeconds_IsRefusedNamingWhatBoundsALegTool()
+    {
+        var both = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60, "maxCommandTimeoutSeconds": 3600 } }""");
+
+        foreach (var key in new[] { "commandTimeoutSeconds", "maxCommandTimeoutSeconds" })
+        {
+            Assert.Contains(
+                $"agentPolicy.{key} is no longer read: no agent runs a command. A leg tool's run is bounded as a leg step's is - its "
+                    + "legs' own bounds, the step's stallSeconds, timeoutMinutes and budget",
+                both.Message,
+                StringComparison.Ordinal);
+        }
+
+        var one = LoadInvalid("""{ "agentPolicy": { "commandTimeoutSeconds": 60 } }""");
+
+        Assert.Contains("agentPolicy.commandTimeoutSeconds is no longer read: no agent runs a command.", one.Message, StringComparison.Ordinal);
+        Assert.DoesNotContain("maxCommandTimeoutSeconds", one.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A Run(...) rule is retired, for no agent runs a command: one the configuration declares is refused by its index,
+    /// whatever its pattern says, saying to delete it - and a rule of another verb beside it reads.
+    /// </summary>
+    [Fact]
+    public void ARunRule_IsRefusedAsRetired()
+    {
+        var exception = LoadInvalid("""{ "agentPolicy": { "restrictions": ["Write(.github/**)", "Run(git push *)", "Run(a*b)"] } }""");
+
+        foreach (var (at, rule) in new[] { (1, "Run(git push *)"), (2, "Run(a*b)") })
+        {
+            Assert.Contains(
+                $"agentPolicy.restrictions[{at}] '{rule}' is no longer read: no agent runs a command - the leg tools run only what "
+                    + "config.json declares; delete the rule",
+                exception.Message,
+                StringComparison.Ordinal);
+        }
+
+        Assert.DoesNotContain("restrictions[0]", exception.Message, StringComparison.Ordinal);
     }
 
     /// <summary>An unknown key that was never read is refused as unknown, with nothing said to take its place.</summary>

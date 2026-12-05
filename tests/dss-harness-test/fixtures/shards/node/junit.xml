@@ -1,0 +1,110 @@
+<?xml version="1.0" encoding="utf-8"?>
+<testsuites>
+	<testsuite name="cart" time="0.004956" disabled="0" errors="0" tests="6" failures="3" skipped="2" hostname="runner-host">
+		<testcase name="adds" time="0.001402" classname="test"/>
+		<testcase name="removes" time="0.000111" classname="test"/>
+		<testsuite name="when empty" time="0.001204" disabled="0" errors="0" tests="3" failures="1" skipped="2" hostname="runner-host">
+			<testcase name="counts nothing" time="0.000211" classname="test"/>
+			<testcase name="is pending by option" time="0.000138" classname="test">
+				<skipped type="skipped" message="not today"/>
+			</testcase>
+			<testcase name="is a todo" time="0.000584" classname="test" failure="it ran">
+				<skipped type="todo" message="true"/>
+				<failure type="testCodeFailure" message="it ran">
+[Error [ERR_TEST_FAILURE]: it ran] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: it ran
+      at TestContext.&lt;anonymous> (file:///D:/a/app/app/test/a.test.mjs:24:14)
+      at Test.runInAsyncScope (node:async_hooks:211:14)
+      at Test.run (node:internal/test_runner/test:934:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:633:18)
+      at Test.postRun (node:internal/test_runner/test:1045:19)
+      at Test.run (node:internal/test_runner/test:973:12)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail'
+  }
+}
+				</failure>
+			</testcase>
+		</testsuite>
+		<testcase name="waits" time="0.000155" classname="test"/>
+		<testcase name="fails" time="0.000531" classname="test" failure="Expected values to be strictly equal:1 !== 2">
+			<failure type="testCodeFailure" message="Expected values to be strictly equal:1 !== 2">
+[Error [ERR_TEST_FAILURE]: Expected values to be strictly equal:
+
+1 !== 2
+] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: Expected values to be strictly equal:
+  
+  1 !== 2
+  
+      at TestContext.&lt;anonymous> (file:///D:/a/app/app/test/a.test.mjs:34:12)
+      at Test.runInAsyncScope (node:async_hooks:211:14)
+      at Test.run (node:internal/test_runner/test:934:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:633:18)
+      at Test.postRun (node:internal/test_runner/test:1045:19)
+      at Test.run (node:internal/test_runner/test:973:12)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: true,
+    code: 'ERR_ASSERTION',
+    actual: 1,
+    expected: 2,
+    operator: 'strictEqual'
+  }
+}
+			</failure>
+		</testcase>
+		<testcase name="skips itself" time="0.000231" classname="test" failure="it ran">
+			<skipped type="skipped" message="true"/>
+			<failure type="testCodeFailure" message="it ran">
+[Error [ERR_TEST_FAILURE]: it ran] {
+  code: 'ERR_TEST_FAILURE',
+  failureType: 'testCodeFailure',
+  cause: AssertionError [ERR_ASSERTION]: it ran
+      at TestContext.&lt;anonymous> (file:///D:/a/app/app/test/a.test.mjs:39:12)
+      at Test.runInAsyncScope (node:async_hooks:211:14)
+      at Test.run (node:internal/test_runner/test:934:25)
+      at Suite.processPendingSubtests (node:internal/test_runner/test:633:18)
+      at Test.postRun (node:internal/test_runner/test:1045:19)
+      at Test.run (node:internal/test_runner/test:973:12)
+      at async Suite.processPendingSubtests (node:internal/test_runner/test:633:7) {
+    generatedMessage: false,
+    code: 'ERR_ASSERTION',
+    actual: undefined,
+    expected: undefined,
+    operator: 'fail'
+  }
+}
+			</failure>
+		</testcase>
+	</testsuite>
+	<testsuite name="special (chars) [here] + * ? ^ $ | \ /" time="0.000726" disabled="0" errors="0" tests="3" failures="0" skipped="0" hostname="runner-host">
+		<testcase name="a.b|c (d) [e] f+ g* h? i$ j^ k\l /m" time="0.000183" classname="test"/>
+		<testcase name="adds" time="0.000240" classname="test"/>
+		<testcase name="café ✓" time="0.000094" classname="test"/>
+	</testsuite>
+	<testcase name="counts" time="0.000601" classname="test"/>
+	<testcase name="test\helper.js" time="0.038505" classname="test"/>
+	<testsuite name="order" time="0.002028" disabled="0" errors="0" tests="2" failures="0" skipped="0" hostname="runner-host">
+		<testsuite name="holds rows" time="0.001029" disabled="0" errors="0" tests="2" failures="0" skipped="0" hostname="runner-host">
+			<testcase name="a|b" time="0.000464" classname="test"/>
+			<testcase name="c &amp; d" time="0.000067" classname="test"/>
+		</testsuite>
+		<testcase name="multiplies" time="0.000176" classname="test"/>
+	</testsuite>
+	<!-- tests 17 -->
+	<!-- suites 4 -->
+	<!-- pass 13 -->
+	<!-- fail 1 -->
+	<!-- cancelled 0 -->
+	<!-- skipped 2 -->
+	<!-- todo 1 -->
+	<!-- duration_ms 84.0801 -->
+</testsuites>

@@ -18,7 +18,7 @@ internal static class JsonOutline
     public const string NotAnObject = "no-object";
 
     /// <summary>What a file that is no object gives, as an extractor's help says it, under its short name, with the sign of its mark.</summary>
-    public static CodeGraphLimit Unread { get; } = new("non-object-files", "a file that is no JSON object - one that does not parse or holds another value: nothing in it is read, the line it stops at marked dynamic") { Signs = [NotAnObject] };
+    public static CodeGraphLimit Unread { get; } = new("non-object-files", "a file that is no JSON object - one that does not parse or holds another value: nothing in it is read, the line it stops at marked dynamic - of a package's manifest a doubt of every change below its project, for what its tools load first is not read") { Signs = [NotAnObject] };
 
     /// <summary>Why a file that stops parsing is no object.</summary>
     private const string NoJson = "the file stops reading as JSON here";
@@ -98,8 +98,9 @@ internal static class JsonOutline
 
             return value;
         }
-        catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+        catch (JsonException exception)
         {
+            // A break of the syntax, or a string that is no Unicode text (JsonDepth.TextOf): both are where it stops reading as JSON.
             stop = new JsonOutlineStop(lines.LineAt(tokens.Stopped + skipped), NoJson) { Detail = Reason(exception.Message) };
             return null;
         }
@@ -358,7 +359,8 @@ internal static class JsonOutline
                     var character = CharacterAt(_from + (int)reader.TokenStartIndex);
                     var text = reader.TokenType switch
                     {
-                        JsonTokenType.PropertyName or JsonTokenType.String => reader.GetString(),
+                        // Its text as the one owner of what is no Unicode text takes it: one that is none breaks the file as any break does.
+                        JsonTokenType.PropertyName or JsonTokenType.String => JsonDepth.TextOf(ref reader),
                         JsonTokenType.StartObject or JsonTokenType.EndObject or JsonTokenType.StartArray or JsonTokenType.EndArray => null,
                         _ => Encoding.UTF8.GetString(reader.ValueSpan),
                     };
@@ -366,7 +368,7 @@ internal static class JsonOutline
                     _read.Enqueue((reader.TokenType, character, text));
                 }
             }
-            catch (Exception exception) when (exception is JsonException or InvalidOperationException or ArgumentException)
+            catch (JsonException exception)
             {
                 // Where the reader stopped: the token it began, or the last one it read where it stopped before beginning
                 // one in this block - the place a single reader of the whole text would say.

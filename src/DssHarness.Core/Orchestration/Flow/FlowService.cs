@@ -410,7 +410,7 @@ public sealed class FlowService(
             return refused;
         }
 
-        var (entry, changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
+        var (entry, changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, ResumeCommand, cancellationToken).ConfigureAwait(false);
 
         if (changed is not null)
         {
@@ -531,7 +531,7 @@ public sealed class FlowService(
 
             // The session is held to the definition it began with, as a resume is, and begins with the change: the
             // engine holds the set to its window and to once, and the change goes by the gates every update passes.
-            var (entryOfChange, changedDefinition) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
+            var (entryOfChange, changedDefinition) = await EntryAsync(context.Layout.RepositoryRoot, layout, AnswerCommand, cancellationToken).ConfigureAwait(false);
 
             if (changedDefinition is not null)
             {
@@ -665,7 +665,7 @@ public sealed class FlowService(
 
             try
             {
-                (declared, var changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, cancellationToken).ConfigureAwait(false);
+                (declared, var changed) = await EntryAsync(context.Layout.RepositoryRoot, layout, AnswerCommand, cancellationToken).ConfigureAwait(false);
 
                 if (changed is not null)
                 {
@@ -1102,9 +1102,10 @@ public sealed class FlowService(
     /// <summary>
     /// A run's records as they stand, for its report - the one place the read verb, the analysis and the session's end
     /// read them: its state, questions, updates, events (a torn last line said in its notes), its item agents' closure
-    /// ledgers, the issues it owed a later round and its frozen definition - read as the definition or why it cannot be
-    /// read, so the report says which it was rather than the read refusing the whole report - with what its engine is
-    /// doing and the thresholds every report of the run is computed by.
+    /// ledgers, the issues it owed a later round, its frozen definition, its record of affected tests and each test step's
+    /// proof of who broke its red tests - the last three each read as itself or why it cannot be read, so the report says
+    /// which it was rather than the read refusing the whole report - with what its engine is doing and the thresholds every
+    /// report of the run is computed by.
     /// </summary>
     /// <param name="layout">The run's layout.</param>
     /// <param name="flow">The run's state.</param>
@@ -1116,6 +1117,24 @@ public sealed class FlowService(
     {
         var (events, torn) = FlowEventLog.Read(_fileSystem, layout.EventsFile);
         var (definition, why) = _store.ReadDefinitionOrWhy(layout);
+        var (affected, affectedWhy) = _store.ReadAffectedTestsOrWhy(layout);
+        var proofs = new List<FlowProof>();
+        var proofsUnread = new List<(string File, string Why)>();
+
+        foreach (var step in flow.Steps.Where(step => step.Type == "test"))
+        {
+            var file = Path.Combine(layout.InstanceDirectory(step.Instance, step.Agent), OrchestratorLayout.ProofFileName);
+            var (proof, proofWhy) = _store.ReadProofOrWhy(file);
+
+            if (proof is not null)
+            {
+                proofs.Add(proof);
+            }
+            else if (proofWhy is not null)
+            {
+                proofsUnread.Add((file, proofWhy));
+            }
+        }
 
         return new FlowRunReportSource(
             layout,
@@ -1131,7 +1150,11 @@ public sealed class FlowService(
             Steps: steps,
             NextRound: _store.ReadNextRound(layout),
             DefinitionWhy: why,
-            Engine: engine);
+            Engine: engine,
+            Affected: affected,
+            AffectedWhy: affectedWhy,
+            Proofs: proofs,
+            ProofsUnread: proofsUnread);
     }
 
     /// <inheritdoc/>
@@ -1632,11 +1655,14 @@ public sealed class FlowService(
     /// (13) where the entry is no longer one that holds: a run goes on only under the definition it began with. The remote
     /// workflows the check resolved, each at the commit the run began with and read from the run's own copy first, are
     /// kept again in that copy where it does not hold them whole, so a session reads every file it began with whatever a
-    /// pruning did meanwhile.
+    /// pruning did meanwhile. What an earlier release kept that this build retired - in the frozen definition, and in the
+    /// agents' files of the remote workflows the run began with - is dropped, never refused, and said once the entry holds,
+    /// each a warning under <paramref name="command"/> (<see cref="FrozenDefinition.Dropped"/>).
     /// </summary>
-    private async Task<(WorkflowDefinition? Entry, CommandOutcome? Refused)> EntryAsync(string definitionTree, OrchestratorLayout layout, CancellationToken cancellationToken)
+    private async Task<(WorkflowDefinition? Entry, CommandOutcome? Refused)> EntryAsync(string definitionTree, OrchestratorLayout layout, string command, CancellationToken cancellationToken)
     {
-        var frozen = _store.ReadDefinition(layout);
+        var dropped = new List<string>();
+        var frozen = _store.ReadDefinition(layout, dropped.Add);
 
         if (frozen is null)
         {
@@ -1681,6 +1707,11 @@ public sealed class FlowService(
         catch (HarnessException ex)
         {
             return (null, CommandOutcome.Failed(ex.ExitCode, $"run '{layout.Name}' began of workflow '{frozen.Name}', and the remote workflows it began with could not be kept with it again in '{layout.RemoteWorkflowsDirectory}': {ex.Message.TrimEnd('.')}. Nothing else of the run was changed."));
+        }
+
+        foreach (var sentence in dropped.Concat(check.Dropped))
+        {
+            FlowTerminal.Warn(_output, command, sentence);
         }
 
         return (entry, null);
@@ -1833,7 +1864,8 @@ public sealed class FlowService(
                     ? WorkflowValidator.AgentModels(
                         definition,
                         providers,
-                        (named, owner) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "an agent definition"))
+                        (named, owner) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "an agent definition"),
+                        DefinitionReading.OfRun)
                     : null,
                 (owner, named) => WorkflowNamedFiles.OfRun(_fileSystem, _platform.PathComparison, layout).ReadText(context.Layout, owner ?? definition.Name, named, "a workflow file"),
                 async (run, agent, token) =>

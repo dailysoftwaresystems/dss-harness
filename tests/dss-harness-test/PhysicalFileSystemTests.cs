@@ -445,9 +445,10 @@ public sealed class PhysicalFileSystemTests
 
     /// <summary>
     /// A path is written as Windows reads it past 260 characters: a drive path and a UNC path each with the prefix it
-    /// takes, and a path that already names a device left as it is. The prefix turns off Windows' own tidying of a
-    /// path, so a '.' or '..' part is resolved, and a forward slash made a backslash, first - and a name ending in a dot,
-    /// which only the prefix reaches, is kept.
+    /// takes, and a path that already names a device, by either separator, or is from a root its text cannot place, left as
+    /// it is. The prefix turns off Windows'
+    /// own tidying of a path, so a '.' or '..' part is resolved, and a forward slash made a backslash, first - and a name
+    /// ending in a dot, which only the prefix reaches, is kept.
     /// </summary>
     [Theory]
     [SupportedOSPlatform("windows")]
@@ -459,6 +460,10 @@ public sealed class PhysicalFileSystemTests
     [InlineData(@"\\server\share\repo", @"\\?\UNC\server\share\repo")]
     [InlineData(@"\\?\C:\repo", @"\\?\C:\repo")]
     [InlineData(@"\\.\C:\repo", @"\\.\C:\repo")]
+    [InlineData(@"\??\C:\repo", @"\??\C:\repo")]
+    [InlineData(@"\??\UNC\machine.invalid\share", @"\??\UNC\machine.invalid\share")]
+    [InlineData("//./C:/repo", "//./C:/repo")]
+    [InlineData(@"\?repo", @"\?repo")]
     public void Extended_WritesAPathAsWindowsReadsItPastTheShortLimit(string path, string expected)
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows reads a path this way.");
@@ -735,6 +740,15 @@ public sealed class PhysicalFileSystemTests
     /// handles with the anchor's. Made and removed in a child on a small stack, so a removal that recursed once a level
     /// would end that child, never this run.
     /// </summary>
+    /// <remarks>
+    /// Seconds on Linux, minutes on macOS and Windows - the systems' own, measured by
+    /// <see cref="ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured"/>: the held directories make the same calls of the
+    /// system at every depth (a listing, an identity, a check for a mount, a directory made, one opened above and one removed
+    /// a level) and take as long as those calls made alone, which there take longer than the depth grows. Made, then removed,
+    /// 2,500 / 5,000 / 10,000 deep, in seconds (2026-12-04): macOS 7.5 + 15.7 / 35.8 + 74.9 / 155 + 323 held, 7.4 + 15.6 /
+    /// 35.7 + 75.0 / 155 + 326 by the calls alone; Windows 5.6 + 4.5 / 24 + 35 / 179 + 149 held, 5.4 + 4.2 / 30 + 35 /
+    /// 171 + 148 by the calls alone. So no time bounds it.
+    /// </remarks>
     [Fact]
     public async Task ATenThousandDeepTree_IsDeletedOneHandleAtATime()
     {
@@ -769,6 +783,115 @@ public sealed class PhysicalFileSystemTests
 
         return $"removed: {anchor.KindOf("tree") == PathKind.None}; the most directories held at once: {native.Most}\n";
     });
+
+    /// <summary>
+    /// A measurement, never an assertion, run only when asked for by name (<c>--explicit on</c>): how long making and then
+    /// removing a tree 2,500, 5,000 and 10,000 directories deep takes on this machine - through the held directories, as
+    /// <see cref="ATenThousandDeepTree_IsDeletedOneHandleAtATime"/> makes and removes one, and through the system's own calls
+    /// alone, made as the held directories make them (each directory made, opened and listed below the one held, the one
+    /// above it opened by <c>..</c>, and each removed by its name from it) with no path spelt - and how many calls of each
+    /// the held directories make of the system a level. Told as the reason it is skipped, so the log of any run shows it:
+    /// what takes four times as long each time the depth doubles through the system's calls alone is the system's; through
+    /// the held directories alone, the tool's.
+    /// </summary>
+    [Fact(Explicit = true)]
+    public void ADeepTree_HowLongItsMakingAndRemovalTake_IsMeasured()
+    {
+        var told = new StringBuilder();
+
+        foreach (var depth in (int[])[2_500, 5_000, 10_000])
+        {
+            var (made, removed, calls) = HeldDeepTree(depth);
+            var (bareMade, bareRemoved) = BareDeepTree(depth);
+            var each = string.Join(", ", calls.OrderBy(call => call.Key, StringComparer.Ordinal).Select(call => FormattableString.Invariant($"{call.Key} {(double)call.Value / depth:F2}")));
+
+            told.Append(FormattableString.Invariant(
+                $"{depth} deep: held, made {made.TotalMilliseconds:F0} ms, removed {removed.TotalMilliseconds:F0} ms; the system's calls alone, made {bareMade.TotalMilliseconds:F0} ms, removed {bareRemoved.TotalMilliseconds:F0} ms; the held directories' calls a level: {each}\n"));
+        }
+
+        Assert.Skip(told.ToString());
+    }
+
+    /// <summary>
+    /// A tree <paramref name="depth"/> directories deep made one directory at a time below a held anchor, then removed whole
+    /// (<see cref="HeldDirectory.DeleteDirectory(string)"/>): how long each took, and every call made of the system counted.
+    /// </summary>
+    private static (TimeSpan Made, TimeSpan Removed, IReadOnlyDictionary<string, int> Calls) HeldDeepTree(int depth)
+    {
+        using var temp = new TempDirectory();
+        var native = System.Reflection.DispatchProxy.Create<IHeldNative, CountedNative>();
+        using var anchor = HeldDirectory.Hold(native, temp.Path, temp.Path, make: false);
+        var clock = Stopwatch.StartNew();
+        var level = anchor.Below("tree", make: true);
+
+        for (var below = 1; below < depth; below++)
+        {
+            var next = level.Below("d", make: true);
+            level.Dispose();
+            level = next;
+        }
+
+        level.Dispose();
+        var made = clock.Elapsed;
+        clock.Restart();
+        anchor.DeleteDirectory("tree");
+        var removed = clock.Elapsed;
+
+        return (made, removed, ((CountedNative)(object)native).Calls);
+    }
+
+    /// <summary>
+    /// A tree <paramref name="depth"/> directories deep made and removed by the system's own calls alone, as the held
+    /// directories make them, with no path spelt: each directory made below the one held; then, from the top, each opened
+    /// below the one held and listed, and once at the bottom, the one above each opened by <c>..</c> and the one below
+    /// removed from it by its name. How long each took.
+    /// </summary>
+    private static (TimeSpan Made, TimeSpan Removed) BareDeepTree(int depth)
+    {
+        const string Said = "a level";
+        using var temp = new TempDirectory();
+        var native = HeldDirectory.SystemNative;
+        using var anchor = native.OpenAnchor(temp.Path);
+        var clock = Stopwatch.StartNew();
+        var held = native.MakeDirectory(anchor, "tree", Said);
+
+        for (var below = 1; below < depth; below++)
+        {
+            var next = native.MakeDirectory(held, "d", Said);
+            held.Dispose();
+            held = next;
+        }
+
+        held.Dispose();
+        var made = clock.Elapsed;
+        clock.Restart();
+        var above = new List<byte[]> { native.IdentityOf(anchor, Said)! };
+        held = native.OpenDirectory(anchor, "tree", Said).Handle!;
+
+        for (var below = 1; below < depth; below++)
+        {
+            _ = native.Entries(held, Said);
+            above.Add(native.IdentityOf(held, Said)!);
+            var next = native.OpenDirectory(held, "d", Said).Handle!;
+            held.Dispose();
+            held = next;
+        }
+
+        _ = native.Entries(held, Said);
+
+        for (var level = depth - 1; level >= 1; level--)
+        {
+            var up = native.OpenAbove(held, above[level], Said);
+            held.Dispose();
+            native.Remove(up, "d", directory: true, Said);
+            held = up;
+        }
+
+        held.Dispose();
+        native.Remove(anchor, "tree", directory: true, Said);
+
+        return (made, clock.Elapsed);
+    }
 
     /// <summary>
     /// What a measure of room is taken at is where the path leads, every link along it followed by the one walk of links
@@ -955,20 +1078,33 @@ public sealed class PhysicalFileSystemTests
         Assert.True(Directory.Exists(Path.Combine(behind, "deeper", "inner")));
     }
 
-    /// <summary>A volume mounted on a directory has a junction's tag, and is told apart by the volume its target names.</summary>
-    [Theory]
+    /// <summary>
+    /// A volume mounted on a directory has a junction's tag, and is told apart by what it says it leads to: that volume, by
+    /// its number, where a junction says a path, whatever that is called. Each is a link, and a directory is neither.
+    /// </summary>
+    [Fact]
     [SupportedOSPlatform("windows")]
-    [InlineData(@"\\?\Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"\??\Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"Volume{0c1d3a5e-0000-0000-0000-100000000000}\", true)]
-    [InlineData(@"C:\Users\someone\Volume{x}", false)]
-    [InlineData(@"C:\target", false)]
-    [InlineData(null, false)]
-    public void NamesAVolume_TellsAMountedVolumeFromAJunction(string? target, bool volume)
+    public void AMountedVolume_IsToldFromAJunction_ByWhatItSays()
     {
         Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows mounts a volume on a directory.");
 
-        Assert.Equal(volume, WindowsJunctions.NamesAVolume(target));
+        using var temp = new TempDirectory();
+
+        Directory.CreateDirectory(temp.Combine("Volume{x}"));
+        TestLinks.Junction(temp.Combine("junction"), temp.Combine("Volume{x}"));
+        TestLinks.Junction(temp.Combine("mounted"), TestLinks.OnItsVolume(temp.Combine("Volume{x}")));
+
+        try
+        {
+            Assert.Equal(
+                [(JunctionKind.Junction, true), (JunctionKind.MountedVolume, true), (JunctionKind.None, false)],
+                new[] { "junction", "mounted", "Volume{x}" }.Select(name => (WindowsJunctions.KindOf(temp.Combine(name)), Create().IsLink(temp.Combine(name)))));
+        }
+        finally
+        {
+            // As what a volume is mounted in, which nothing else removes.
+            Directory.Delete(temp.Combine("mounted"));
+        }
     }
 
     /// <summary>Linux and macOS have no junctions, and nothing is removed there.</summary>
@@ -1001,6 +1137,169 @@ public sealed class PhysicalFileSystemTests
     }
 
     /// <summary>
+    /// How a link to a file stands says that it is one, and its length is its own, not that of what it leads to: one look
+    /// tells both, as one that leads to nothing. A file is no link, and a directory no file.
+    /// </summary>
+    [Fact]
+    public void StandingOf_SaysWhichFileIsALink()
+    {
+        using var temp = new TempDirectory();
+        var file = temp.WriteFile("file.txt", "twelve bytes");
+
+        TestLinks.OrSkip(() => File.CreateSymbolicLink(temp.Combine("link"), file));
+        File.CreateSymbolicLink(temp.Combine("nowhere"), temp.Combine("absent"));
+        Directory.CreateDirectory(temp.Combine("directory"));
+
+        Assert.Equal((12, false), (Create().StandingOf(file)!.Length, Create().StandingOf(file)!.Link));
+        Assert.True(Create().StandingOf(temp.Combine("link"))!.Link);
+        Assert.NotEqual(12, Create().StandingOf(temp.Combine("link"))!.Length);
+        Assert.True(Create().StandingOf(temp.Combine("nowhere"))!.Link);
+        Assert.Null(Create().StandingOf(temp.Combine("directory")));
+        Assert.Null(Create().StandingOf(temp.Combine("absent")));
+    }
+
+    /// <summary>
+    /// On Linux and macOS a link says nothing of what kind of thing it leads to. One to a directory stands as any other
+    /// does, as long as what it says, and is dated by itself and as no directory is: so nobody learns from one whether what
+    /// it leads to is there, or is a directory. On Windows each is made for one kind, and one made for a directory is no file.
+    /// </summary>
+    [Fact]
+    public void ALink_StandsAndIsDatedTheSame_WhateverItLeadsTo()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var links = new[] { "to-directory", "to-file", "nowhere" }.Select(name => temp.Combine(name)).ToList();
+        string[] targets = ["directóry", "file.txt", "gone"];
+
+        Directory.CreateDirectory(temp.Combine(targets[0]));
+        temp.WriteFile(targets[1], "file");
+        TestLinks.OrSkip(() =>
+        {
+            Directory.CreateSymbolicLink(links[0], targets[0]);
+            File.CreateSymbolicLink(links[1], targets[1]);
+            File.CreateSymbolicLink(links[2], targets[2]);
+        });
+
+        if (OperatingSystem.IsWindows())
+        {
+            Assert.Null(files.StandingOf(links[0]));
+            Assert.Throws<FileNotFoundException>(() => files.LastWriteTimeUtc(links[0]));
+            return;
+        }
+
+        foreach (var (link, target) in links.Zip(targets))
+        {
+            var standing = files.StandingOf(link)!;
+
+            Assert.Equal((true, Encoding.UTF8.GetByteCount(target)), (standing.Link, standing.Length));
+            Assert.Equal((standing.Written, standing.Created), (files.LastWriteTimeUtc(link), files.CreationTimeUtc(link)));
+            Assert.Equal(new FileInfo(link).LastWriteTimeUtc, standing.Written);
+            Assert.Throws<DirectoryNotFoundException>(() => files.DirectoryLastWriteTimeUtc(link));
+        }
+    }
+
+    /// <summary>
+    /// A directory that cannot be looked up raises what kept it from being, and gives no time: it is never taken for one
+    /// that is gone, nor dated as what is not there reads.
+    /// </summary>
+    [Fact]
+    [UnsupportedOSPlatform("windows")]
+    public void ADirectoryThatCannotBeLookedUp_IsNotDated()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows has no directory that can be listed and not searched.");
+
+        using var temp = new TempDirectory();
+        var above = temp.Combine("unsearchable");
+        var directory = Directory.CreateDirectory(Path.Combine(above, "in")).FullName;
+
+        File.SetUnixFileMode(above, UnixFileMode.UserRead);
+
+        try
+        {
+            Assert.SkipWhen(Directory.Exists(directory), "This user reads past a directory's permissions.");
+            Assert.Throws<UnauthorizedAccessException>(() => Create().DirectoryLastWriteTimeUtc(directory));
+        }
+        finally
+        {
+            File.SetUnixFileMode(above, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>
+    /// What is at a path is named as a file opened there is, a directory too, through each link on the way. What is not there
+    /// is raised by the systems that open it to name it, and is where its links lead on Linux, which takes a name as it is.
+    /// </summary>
+    [Fact]
+    public void FinalPathAt_NamesWhatIsThere_AsFinalPathOfDoes()
+    {
+        using var temp = new TempDirectory();
+        var files = Create();
+        var file = temp.WriteFile(Path.Combine("target", "a.txt"), "a");
+
+        TestLinks.DirectoryLink(temp.Combine("way"), temp.Combine("target"));
+
+        using (var opened = files.OpenRead(file))
+        {
+            var named = files.FinalPathOf(opened);
+
+            Assert.Equal(named, files.FinalPathAt(temp.Combine("way", "a.txt")));
+            Assert.Equal(named, files.FinalPathAt(file));
+            Assert.Equal(Path.GetDirectoryName(named), files.FinalPathAt(temp.Combine("way")));
+
+            if (OperatingSystem.IsLinux())
+            {
+                Assert.Equal(Path.Combine(Path.GetDirectoryName(named)!, "none"), files.FinalPathAt(temp.Combine("way", "none")));
+            }
+            else
+            {
+                Assert.ThrowsAny<IOException>(() => files.FinalPathAt(temp.Combine("way", "none")));
+            }
+        }
+    }
+
+    /// <summary>
+    /// macOS takes a name in another letter case, with a character that folds to one of its own, or with an accent written
+    /// apart from its letter. What is there has the name it was made with, whichever of those it is asked by.
+    /// </summary>
+    [Theory]
+    [InlineData("kube", "KUBE")]
+    [InlineData("kube", "\u212Aube")]
+    [InlineData("ssh", "\u017Fsh")]
+    [InlineData("caf\u00E9", "cafe\u0301")]
+    [InlineData("cafe\u0301", "CAF\u00C9")]
+    public void OnMacOs_WhatIsThere_IsNamedAsItWasMade(string made, string asked)
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS takes a name that is spelt this way for another.");
+
+        using var temp = new TempDirectory();
+
+        temp.WriteFile(Path.Combine(made, "key"), "key");
+        Assert.SkipUnless(File.Exists(temp.Combine(asked, "KEY")), "This volume tells letter cases apart.");
+
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), made, "key"), Create().FinalPathAt(temp.Combine(asked, "KEY")));
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), made), Create().FinalPathAt(temp.Combine(asked)));
+    }
+
+    /// <summary>macOS is asked what is at a path without waiting on it, as reading a pipe that nothing writes does.</summary>
+    [Fact]
+    public async Task OnMacOs_APipe_IsNamedWithoutWaitingOnIt()
+    {
+        Assert.SkipUnless(OperatingSystem.IsMacOS(), "Only macOS is asked by opening what is there where that can be a pipe.");
+
+        using var temp = new TempDirectory();
+
+        using (var made = Process.Start("mkfifo", [temp.Combine("pipe")]))
+        {
+            await made.WaitForExitAsync(TestContext.Current.CancellationToken);
+            Assert.Equal(0, made.ExitCode);
+        }
+
+        var named = Task.Run(() => Create().FinalPathAt(temp.Combine("pipe")), TestContext.Current.CancellationToken);
+
+        Assert.Equal(Path.Combine(Create().FinalPathAt(temp.Path), "pipe"), await named.WaitAsync(TimeSpan.FromSeconds(30), TestContext.Current.CancellationToken));
+    }
+
+    /// <summary>
     /// A link is told from what it points at, and from a directory below a link, which is not one itself;
     /// nothing at all is no link.
     /// </summary>
@@ -1018,6 +1317,44 @@ public sealed class PhysicalFileSystemTests
         Assert.False(Create().IsLink(temp.Combine("absent")));
     }
 
+    /// <summary>
+    /// What a symbolic link names is told as git stores it, never followed: a path of its own, one nothing is at, and a
+    /// directory alike, its separators forward slashes where the platform's own are not. A file, a directory, what is below
+    /// a link and nothing at all name nothing.
+    /// </summary>
+    [Fact]
+    public void SymbolicLinkTarget_IsWhatTheLinkItselfNames_AsGitStoresIt_NeverWhereItLeads()
+    {
+        using var temp = new TempDirectory();
+        temp.WriteFile(Path.Combine("target", "file.txt"), "x");
+        var nowhere = Path.Combine("no", "where.txt");
+
+        TestLinks.OrSkip(() =>
+        {
+            File.CreateSymbolicLink(temp.Combine("dangling"), nowhere);
+            Directory.CreateSymbolicLink(temp.Combine("link"), "target");
+        });
+
+        Assert.Equal(
+            ["no/where.txt", "target", null, null, null, null],
+            new[] { "dangling", "link", "target", Path.Combine("target", "file.txt"), Path.Combine("link", "file.txt"), "absent" }
+                .Select(path => Create().SymbolicLinkTarget(temp.Combine(path))));
+    }
+
+    /// <summary>A junction is a link, and no symbolic link, which is the one kind a commit can hold: it names nothing.</summary>
+    [Fact]
+    public void SymbolicLinkTarget_OfAJunction_IsNone()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows has junctions.");
+
+        using var temp = new TempDirectory();
+        Directory.CreateDirectory(temp.Combine("target"));
+        TestLinks.Junction(temp.Combine("junction"), temp.Combine("target"));
+
+        Assert.True(Create().IsLink(temp.Combine("junction")));
+        Assert.Null(Create().SymbolicLinkTarget(temp.Combine("junction")));
+    }
+
     [Fact]
     public void WriteAllTextAtomic_WritesUtf8WithoutAByteOrderMark_CreatingParentDirectories()
     {
@@ -1029,6 +1366,9 @@ public sealed class PhysicalFileSystemTests
         Create().WriteAllTextAtomic(path, "ação");
 
         Assert.Equal(Encoding.UTF8.GetBytes("ação"), File.ReadAllBytes(path));
+
+        // What compares what it would write with what a tree holds is told the same bytes, with nothing written.
+        Assert.Equal(File.ReadAllBytes(path), WholeFiles.BytesOf(File.ReadAllText(path)));
     }
 
     [Fact]
@@ -1113,6 +1453,87 @@ public sealed class PhysicalFileSystemTests
 
         Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(refused).Message);
         Assert.Equal("text", fileSystem.ReadAllText(temp.WriteFile("plain.txt", "text")));
+    }
+
+    /// <summary>
+    /// A copy opens what it copies as a read does, so a pipe is refused before anything waits on it, and nothing is
+    /// written of it: its open would wait for a writer past any stop.
+    /// </summary>
+    [Fact]
+    public async Task ACopy_RefusesAPipe_BeforeWaitingOnIt()
+    {
+        Assert.SkipWhen(OperatingSystem.IsWindows(), "Windows holds no pipe among a directory's files.");
+
+        using var temp = new TempDirectory();
+        var fileSystem = Create();
+        var pipe = temp.Combine("pipe");
+        var cancellationToken = TestContext.Current.CancellationToken;
+
+        using (var made = System.Diagnostics.Process.Start("mkfifo", [pipe]))
+        {
+            await made.WaitForExitAsync(cancellationToken);
+            Assert.Equal(0, made.ExitCode);
+        }
+
+        // Copied beside the test, so a copy that waits fails the test rather than holding it.
+        var copied = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyFile(pipe, temp.Combine("copy")), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
+        var kept = await Record.ExceptionAsync(() => Task.Run(() => fileSystem.CopyToTemporaryFile(pipe), cancellationToken).WaitAsync(TimeSpan.FromSeconds(10), cancellationToken));
+
+        Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(copied).Message);
+        Assert.Equal($"'{pipe}' is a pipe, which is no file to read", Assert.IsType<IOException>(kept).Message);
+        Assert.False(File.Exists(temp.Combine("copy")));
+    }
+
+    /// <summary>
+    /// A copy is of what was opened, and keeps what the system's own copy keeps of it: its date, and on Linux and macOS its
+    /// mode. One is never made over another that is there unless asked, nor ever over the file it copies, which is left as
+    /// it is.
+    /// </summary>
+    [Fact]
+    public void ACopy_KeepsItsDateAndMode_AndIsNeverMadeOverWhatItCopies()
+    {
+        using var temp = new TempDirectory();
+        var fileSystem = Create();
+        var source = temp.WriteFile("source.txt", "source");
+        var copy = temp.Combine("copy.txt");
+        var written = new DateTime(2020, 1, 2, 3, 4, 5, DateTimeKind.Utc);
+
+        File.SetLastWriteTimeUtc(source, written);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(source, UnixFileMode.UserRead | UnixFileMode.UserWrite | UnixFileMode.UserExecute);
+        }
+
+        fileSystem.CopyFile(source, copy);
+
+        var copied = fileSystem.CopyToTemporaryFile(source);
+
+        try
+        {
+            foreach (var made in new[] { copy, copied })
+            {
+                Assert.Equal(("source", written), (File.ReadAllText(made), File.GetLastWriteTimeUtc(made)));
+
+                if (!OperatingSystem.IsWindows())
+                {
+                    Assert.Equal(File.GetUnixFileMode(source), File.GetUnixFileMode(made));
+                }
+            }
+        }
+        finally
+        {
+            File.Delete(copied);
+        }
+
+        File.WriteAllText(copy, "other, and longer than the source");
+        Assert.ThrowsAny<IOException>(() => fileSystem.CopyFile(source, copy));
+        Assert.Equal("other, and longer than the source", File.ReadAllText(copy));
+        fileSystem.CopyFile(source, copy, overwrite: true);
+        Assert.Equal("source", File.ReadAllText(copy));
+
+        Assert.ThrowsAny<IOException>(() => fileSystem.CopyFile(source, source, overwrite: true));
+        Assert.Equal("source", File.ReadAllText(source));
     }
 
     /// <summary>
@@ -1491,7 +1912,8 @@ public sealed class PhysicalFileSystemTests
     /// <summary>
     /// Asked when a path holding no file was last written, it raises rather than answering: the runtime
     /// answers 1601 for nothing there, which reads as a real time, and its own time for a directory, which
-    /// is no file's. A file's is its own.
+    /// is no file's. A file's is its own. A directory's, which is what was last put in it, is asked apart, and raises for
+    /// nothing there and for a file.
     /// </summary>
     [Fact]
     public void LastWriteTimeUtc_RaisesForAPathHoldingNoFile_NothingThereOrADirectory()
@@ -1506,6 +1928,15 @@ public sealed class PhysicalFileSystemTests
         Assert.Equal(written, Create().LastWriteTimeUtc(file));
         Assert.Throws<FileNotFoundException>(() => Create().LastWriteTimeUtc(temp.Combine("absent.txt")));
         Assert.Throws<FileNotFoundException>(() => Create().LastWriteTimeUtc(temp.Combine("folder")));
+
+        Directory.SetLastWriteTimeUtc(temp.Combine("folder"), written);
+
+        Assert.Equal(written, Create().DirectoryLastWriteTimeUtc(temp.Combine("folder")));
+        Assert.Throws<DirectoryNotFoundException>(() => Create().DirectoryLastWriteTimeUtc(temp.Combine("absent")));
+        Assert.Throws<DirectoryNotFoundException>(() => Create().DirectoryLastWriteTimeUtc(file));
+
+        temp.WriteFile(Path.Combine("folder", "new.txt"));
+        Assert.True(Create().DirectoryLastWriteTimeUtc(temp.Combine("folder")) > written);
     }
 
     /// <summary>
@@ -1793,68 +2224,53 @@ public sealed class PhysicalFileSystemTests
     /// This system's way of acting on held directories, but that it says a volume is mounted on <paramref name="mounted"/>, an
     /// ordinary directory: what a removal would destroy, going into it, is a test's own scratch files.
     /// </summary>
-    private sealed class MountedOn(IHeldNative system, string mounted) : IHeldNative
+    private sealed class MountedOn(IHeldNative system, string mounted) : PassThroughNative(system)
     {
-        public SafeFileHandle OpenAnchor(string path) => system.OpenAnchor(path);
+        public override bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
+            => string.Equals(path, mounted, StringComparison.Ordinal) || base.IsMountedOn(parent, child, path);
+    }
 
-        public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => system.OpenDirectory(parent, name, path);
+    /// <summary>
+    /// This system's own way of acting on held directories, every call made of it counted by the name of what was asked
+    /// (<see cref="System.Reflection.DispatchProxy"/>, which makes the type that stands in for <see cref="IHeldNative"/>).
+    /// </summary>
+    internal class CountedNative : System.Reflection.DispatchProxy
+    {
+        public Dictionary<string, int> Calls { get; } = new(StringComparer.Ordinal);
 
-        public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path)
-            => system.MakeDirectory(parent, name, path);
+        protected override object? Invoke(System.Reflection.MethodInfo? targetMethod, object?[]? args)
+        {
+            ArgumentNullException.ThrowIfNull(targetMethod);
+            Calls[targetMethod.Name] = Calls.GetValueOrDefault(targetMethod.Name) + 1;
 
-        public PathKind KindOf(SafeFileHandle parent, string name, string path) => system.KindOf(parent, name, path);
-
-        public IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path) => system.Entries(directory, path);
-
-        public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path)
-            => system.OpenFile(parent, name, path);
-
-        public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path)
-            => system.CreateFile(parent, name, path);
-
-        public void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written)
-            => system.KeepMode(parent, name, written);
-
-        public void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
-            => system.Replace(parent, temporary, written, name, path);
-
-        public void Rename(
-            SafeFileHandle fromParent,
-            string fromName,
-            SafeFileHandle toParent,
-            string toName,
-            bool replace,
-            string from,
-            string to)
-            => system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
-
-        public void Remove(SafeFileHandle parent, string name, bool directory, string path) => system.Remove(parent, name, directory, path);
-
-        public bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path)
-            => string.Equals(path, mounted, StringComparison.Ordinal) || system.IsMountedOn(parent, child, path);
-
-        public byte[]? IdentityOf(SafeFileHandle directory, string path) => system.IdentityOf(directory, path);
-
-        public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => system.OpenAbove(child, identity, path);
+            return targetMethod.Invoke(HeldDirectory.SystemNative, System.Reflection.BindingFlags.DoNotWrapExceptions, binder: null, args, culture: null);
+        }
     }
 
     /// <summary>
     /// This system's way of acting on held directories, counting the directory handles it gives that are open at once: the
     /// most seen, each time it gives one.
     /// </summary>
-    private sealed class CountingHandles(IHeldNative system) : IHeldNative
+    private sealed class CountingHandles(IHeldNative system) : PassThroughNative(system)
     {
         private readonly List<SafeFileHandle> _given = [];
 
         /// <summary>The most directory handles open at once, as each was given.</summary>
         public int Most { get; set; }
 
-        public SafeFileHandle OpenAnchor(string path) => Counted(system.OpenAnchor(path));
+        public override SafeFileHandle OpenAnchor(string path) => Counted(base.OpenAnchor(path));
 
-        public HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path)
+        public override HeldOpen OpenDirectory(SafeFileHandle parent, string name, string path) => Counted(base.OpenDirectory(parent, name, path));
+
+        public override HeldOpen OpenToPass(SafeFileHandle parent, string name, string path) => Counted(base.OpenToPass(parent, name, path));
+
+        public override SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Counted(base.MakeDirectory(parent, name, path));
+
+        public override SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Counted(base.OpenAbove(child, identity, path));
+
+        /// <summary><paramref name="opened"/>, its handle counted where it holds one.</summary>
+        private HeldOpen Counted(HeldOpen opened)
         {
-            var opened = system.OpenDirectory(parent, name, path);
-
             if (opened.Handle is { } handle)
             {
                 Counted(handle);
@@ -1862,32 +2278,6 @@ public sealed class PhysicalFileSystemTests
 
             return opened;
         }
-
-        public SafeFileHandle MakeDirectory(SafeFileHandle parent, string name, string path) => Counted(system.MakeDirectory(parent, name, path));
-
-        public PathKind KindOf(SafeFileHandle parent, string name, string path) => system.KindOf(parent, name, path);
-
-        public IReadOnlyList<HeldName> Entries(SafeFileHandle directory, string path) => system.Entries(directory, path);
-
-        public SafeFileHandle OpenFile(SafeFileHandle parent, string name, string path) => system.OpenFile(parent, name, path);
-
-        public SafeFileHandle CreateFile(SafeFileHandle parent, string name, string path) => system.CreateFile(parent, name, path);
-
-        public void KeepMode(SafeFileHandle parent, string name, SafeFileHandle written) => system.KeepMode(parent, name, written);
-
-        public void Replace(SafeFileHandle parent, string temporary, SafeFileHandle written, string name, string path)
-            => system.Replace(parent, temporary, written, name, path);
-
-        public void Rename(SafeFileHandle fromParent, string fromName, SafeFileHandle toParent, string toName, bool replace, string from, string to)
-            => system.Rename(fromParent, fromName, toParent, toName, replace, from, to);
-
-        public void Remove(SafeFileHandle parent, string name, bool directory, string path) => system.Remove(parent, name, directory, path);
-
-        public bool IsMountedOn(SafeFileHandle parent, SafeFileHandle child, string path) => system.IsMountedOn(parent, child, path);
-
-        public byte[]? IdentityOf(SafeFileHandle directory, string path) => system.IdentityOf(directory, path);
-
-        public SafeFileHandle OpenAbove(SafeFileHandle child, byte[] identity, string path) => Counted(system.OpenAbove(child, identity, path));
 
         /// <summary><paramref name="handle"/>, counted among those open, with the most open at once taken again.</summary>
         private SafeFileHandle Counted(SafeFileHandle handle)

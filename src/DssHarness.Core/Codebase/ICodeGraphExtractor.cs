@@ -41,6 +41,27 @@ public interface ICodeGraphExtractor
     /// </summary>
     bool Outlines { get; }
 
+    /// <summary>
+    /// The implementations, by name, whose projects build its files by standing above them: of each, the nearest above a
+    /// file is the file's. Empty where no implementation reads what builds its files, which are then of the projects that
+    /// take them in alone; <see langword="null"/> where a file it reads may be any project's, as data may.
+    /// </summary>
+    IReadOnlyList<string>? BuiltBy => null;
+
+    /// <summary>
+    /// The kinds of settings it reads a file with (<see cref="FileSettings"/>), each of every configuration above the file that
+    /// gives the kind a run may take, and of every one of the tree's besides (<see cref="CodeGraphSettings"/>,
+    /// <see cref="FileSettings.Anywhere"/>): pytest's naming, of what its tests are, for Python. Empty where it reads a file by
+    /// its path and text alone.
+    /// </summary>
+    IReadOnlyList<string> Takes => [];
+
+    /// <summary>
+    /// The kinds of settings a file it reads may give the files below it (<see cref="FileExtract.Gives"/>): what a graph read
+    /// from its records looks at, those few files alone, to know the settings its files were read with. Empty where none does.
+    /// </summary>
+    IReadOnlyList<string> Gives => [];
+
     /// <summary>What it reads, and what it does not see, as <c>help codebase-graph-languages</c> says them for it.</summary>
     CodeGraphExtractorHelp Help { get; }
 
@@ -49,7 +70,7 @@ public interface ICodeGraphExtractor
     /// <paramref name="input"/> and answers alike for the same input every time; a file it cannot make sense of it
     /// answers as far as it can, never with an exception.
     /// </summary>
-    /// <param name="input">The file's path and its decoded text.</param>
+    /// <param name="input">The file's path, its decoded text and the settings it is read with.</param>
     FileExtract Extract(CodeFileInput input);
 }
 
@@ -61,6 +82,14 @@ public interface ICodeGraphExtractor
 /// </param>
 public sealed record CodeFileInput(string Path, CodeText Text)
 {
+    /// <summary>
+    /// The settings it is read with: of each kind its implementation takes (<see cref="ICodeGraphExtractor.Takes"/>), those of
+    /// every configuration above it a run may take, with every one of the tree's (<see cref="FileSettings.Anywhere"/>), where one
+    /// of the tree sets anything (<see cref="CodeGraphSettings.For"/>); none - each tool's defaults - where none does. Part of
+    /// what its extract is of (<see cref="CodeGraphIds.ExtractName"/>).
+    /// </summary>
+    public IReadOnlyList<FileSettings> Settings { get; init; } = [];
+
     /// <summary>
     /// The file's lines, as every span of its extract counts them (<see cref="CodeFileText.Lines"/>): each read from the
     /// text when it is asked for (<see cref="CodeText.Lines"/>), so only the lines an implementation keeps are held.
@@ -97,10 +126,10 @@ public sealed record CodeGraphClaim(string Value, Func<CodeText, bool>? ContentT
 /// <summary>
 /// What an implementation does not see: its short name, a clause the help prints after <c>does not see</c>, a line a person reads
 /// before trusting an answer of the graph, and the signs by which a file shows the limit applies to it (<see cref="Signs"/>). A
-/// <c>sites</c> answer says each limit of each language whose files it read: one some of those files show the sign of in full, with
-/// how many show it, and every other by its name alone, on one line for the language that points to
-/// <c>help codebase-graph-languages</c>, which says each in full under its name - so nothing is left unsaid, and an answer stays
-/// small.
+/// <c>sites</c> answer says each limit of each language a file it shows a place in was read by: one some file it shows the sign
+/// of in full, with how many show it, and every other by its name alone, on one line for the language that points to
+/// <c>help codebase-graph-languages</c>, which says each in full under its name - so nothing is left unsaid of what the answer
+/// shows, none of a language it shows nothing of is said, and an answer stays small.
 /// </summary>
 /// <param name="Name">
 /// Its short name, the one the help lists it under and a <c>sites</c> answer names it by: lower-case letters, digits and dashes,

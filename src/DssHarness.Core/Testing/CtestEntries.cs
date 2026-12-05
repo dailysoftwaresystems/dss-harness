@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.Json;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Json;
 
 namespace DssHarness.Core.Testing;
@@ -52,7 +53,7 @@ public static class CtestEntries
 
         try
         {
-            using var document = JsonDocument.Parse(json, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(json);
 
             var root = document.RootElement;
 
@@ -123,12 +124,7 @@ public static class CtestEntries
                             return CtestRead.Refused($"a property of its test '{name.GetString()}' names itself by no string");
                         }
 
-                        if (ValueOf(value) is not { } read)
-                        {
-                            return CtestRead.Refused($"a property of its test '{name.GetString()}' holds a value this reads no shape of");
-                        }
-
-                        properties.Add(new CtestProperty(named.GetString()!, read));
+                        properties.Add(new CtestProperty(named.GetString()!, ValueOf(value)));
                     }
                 }
 
@@ -178,7 +174,7 @@ public static class CtestEntries
             }
             else if (property.Name == "WORKING_DIRECTORY")
             {
-                if (property.Value.Shown is [var directory] && !names.Equals(Whole(directory, start), Whole(start, start)))
+                if (property.Value.Shown is [var directory] && !IsAt(directory, start, start, names))
                 {
                     notApplied.Add(new NotApplied(property.Name, property.Value.Shown));
                 }
@@ -321,7 +317,7 @@ public static class CtestEntries
     /// <summary>Whether <paramref name="test"/>'s command starts the binary <paramref name="program"/>, as one of its words, compared as full paths.</summary>
     private static bool Starts(CtestTest test, string program, string start, StringComparer names)
         => test.Command is { } command
-            && command.Any(word => names.Equals(Whole(word, start), Whole(program, start)));
+            && command.Any(word => IsAt(word, program, start, names));
 
     /// <summary>
     /// The words of <paramref name="command"/> around the program <paramref name="program"/>: those after it, and where
@@ -338,7 +334,7 @@ public static class CtestEntries
 
         for (var index = 0; index < words.Count; index++)
         {
-            if (names.Equals(Whole(words[index], start), Whole(program, start)))
+            if (IsAt(words[index], program, start, names))
             {
                 at = index;
                 break;
@@ -354,12 +350,12 @@ public static class CtestEntries
     }
 
     /// <summary>
-    /// <paramref name="path"/> as a full path, made whole and canonical against <paramref name="start"/> however either is
-    /// spelled: ctest's description writes forward slashes whatever the system, and a relative path is the test command's
-    /// own to resolve from where it starts.
+    /// Whether <paramref name="said"/>, as ctest says it, is <paramref name="place"/>, each made whole and canonical against
+    /// <paramref name="start"/> however either is spelled: ctest's description writes forward slashes whatever the system,
+    /// and a relative path is the test command's own to resolve from where it starts. What names nothing is nowhere.
     /// </summary>
-    private static string Whole(string path, string start)
-        => Path.GetFullPath(path, start);
+    private static bool IsAt(string said, string place, string start, StringComparer names)
+        => SpeltPath.Whole(said, start) is { } whole && names.Equals(whole, Path.TrimEndingDirectorySeparator(Path.GetFullPath(place, start)));
 
     /// <summary>The variable a value of an environment names, which is all a line shows of it: never its operation or value.</summary>
     private static string VariableOf(string value)
@@ -380,8 +376,11 @@ public static class CtestEntries
     private static string Quoted(IReadOnlyList<string> names)
         => string.Join(", ", names.Select(name => $"'{name}'"));
 
-    /// <summary>A property's value as ctest writes it: one string, one number, one boolean or a list of strings.</summary>
-    private static CtestValue? ValueOf(JsonElement value) => value.ValueKind switch
+    /// <summary>
+    /// A property's value as ctest writes it: one string, one number, one boolean or a list of strings; and anything else -
+    /// the requirements of <c>RESOURCE_GROUPS</c> - by its JSON, so no property of one test leaves every test unread.
+    /// </summary>
+    private static CtestValue ValueOf(JsonElement value) => value.ValueKind switch
     {
         JsonValueKind.String => CtestValue.Of(value.GetString()!),
         JsonValueKind.Number => CtestValue.Of(value.GetDouble()),
@@ -389,7 +388,7 @@ public static class CtestEntries
         JsonValueKind.False => CtestValue.Of(false),
         JsonValueKind.Array when value.EnumerateArray().All(item => item.ValueKind == JsonValueKind.String)
             => CtestValue.Of([.. value.EnumerateArray().Select(item => item.GetString()!)]),
-        _ => null,
+        _ => CtestValue.Of(value.GetRawText()),
     };
 }
 
@@ -411,7 +410,7 @@ public sealed record CtestProperty(string Name, CtestValue Value);
 
 /// <summary>
 /// A property's value, as ctest writes it: one string, one number, one boolean or a list of strings - shown as the
-/// strings each is, a number by its digits.
+/// strings each is, a number by its digits, and a value of any other shape by its JSON.
 /// </summary>
 public sealed record CtestValue
 {

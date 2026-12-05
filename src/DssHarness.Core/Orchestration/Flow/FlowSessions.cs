@@ -351,10 +351,11 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
             return null;
         }
 
-        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished.
+        // A path git ignores is one no commit takes, whatever it holds, so it holds no run unfinished. One below a link,
+        // which the tree does not hold, is not asked of git, which may look for rules through the link.
         var main = layout.MainCheckoutRoot;
         var asked = owed.Distinct(StringComparer.Ordinal).ToList();
-        var ignored = await _git.FindIgnoredAsync(main, asked, cancellationToken).ConfigureAwait(false);
+        var ignored = await _git.FindIgnoredAsync(main, [.. asked.Where(path => !UnfollowedFiles.IsBelowLink(_fileSystem, main, path))], cancellationToken).ConfigureAwait(false);
 
         return await FoldLedger.DifferingAsync(_git, _fileSystem, main, [.. asked.Where(path => !ignored.Contains(path))], cancellationToken).ConfigureAwait(false);
     }
@@ -469,9 +470,6 @@ public sealed class FlowSessions(OrchestrationStore store, IFileSystem fileSyste
 /// </summary>
 public static class FlowRunPaths
 {
-    /// <summary>The step types that run legs, each in the tree its step names.</summary>
-    private static readonly IReadOnlySet<string> LegSteps = new HashSet<string>(StringComparer.Ordinal) { "build", "test", "run", "check-mutations" };
-
     /// <summary>
     /// Checks the longest path the run's worktrees and the copies and workers inside them make, against the margin and
     /// the limit the repository's settings declare.
@@ -578,7 +576,7 @@ public static class FlowRunPaths
         var copied = new List<VariantKey>();
         var swept = new List<VariantKey>();
 
-        foreach (var step in WorkflowFiles.Steps(definition).Select(entry => entry.Step).Where(step => step.Type is { } type && LegSteps.Contains(type)))
+        foreach (var step in WorkflowFiles.Steps(definition).Select(entry => entry.Step).Where(step => step.Type is { } type && WorkflowStepTypes.LegSteps.Contains(type)))
         {
             foreach (var leg in LegsOf(step, config).Where(leg => LegTrees.BuildsHere(leg, platformKey)))
             {

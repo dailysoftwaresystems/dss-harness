@@ -39,10 +39,13 @@ public static partial class HelpTopics
     {
         var tools = string.Join(
             "; ",
-            Agents.ClaudeCode.ClaudeCodeTools.Table.Select(row =>
-                $"{row.Capability.ToString().ToLowerInvariant()}: {string.Join(", ", Agents.ClaudeCode.ClaudeCodeTools.ServedOf(row.Capability))}"))
+            Agents.ClaudeCode.ClaudeCodeTools.Table
+                .Select(row => (row.Capability, Served: Agents.ClaudeCode.ClaudeCodeTools.ServedOf(row.Capability)))
+                .Where(row => row.Served.Count > 0)
+                .Select(row => $"{row.Capability.ToString().ToLowerInvariant()}: {string.Join(", ", row.Served)}"))
              + $"; and a step that has a codebase graph (graph: tools) takes {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentGraphSupport.ToolName)}, only where its step is given one"
-             + $", and a step whose agent runs commands, of a repository that declares legs, takes {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentMeasureSupport.ToolName)}, which measures one cell of the universe a class of the item names on one of the run's legs";
+             + $", and a step or a side-task whose agent runs, of a repository that declares legs, takes {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentMeasureSupport.ToolName)}, which measures one cell of the universe a class of the item names on one of the run's legs, "
+             + $"{Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentLegCalls.BuildToolName)}, which builds legs, and where the repository declares runners {Agents.ClaudeCode.ClaudeCodeTools.ServedName(Agents.AgentLegCalls.RunRunnerToolName)}, which runs one of them";
         var own = string.Join(", ", Agents.ClaudeCode.ClaudeCodeTools.Table.SelectMany(row => row.Tools).Select(tool => tool.Name));
         var ownWeb = string.Join(" and ", Agents.ClaudeCode.ClaudeCodeTools.OwnWeb.Select(tool => tool.Name));
         // Every name a launch sets, each with its value but the cache lifetimes, which carry the client's entry's.
@@ -71,8 +74,8 @@ public static partial class HelpTopics
             + "messages to the launch. None of Claude Code's own tools "
             + $"is given: --tools names none (--tools \"\"), so its shell and its file tools ({own}) reach no launch, and a side-task "
             + $"alone keeps Claude Code's own {ownWeb} beside the engine's; each call is asked of the engine and run by the tool "
-            + $"runtime below as on the API clients - a command by {Agents.Runtime.AgentTools.RunCommand}, under the isolation of the agent's commands, its output kept "
-            + $"whole and paged - and every launch is given {Agents.Policy.ClaudeSettings.McpOutputVariable}={Agents.Policy.ClaudeSettings.McpOutputTokens}, "
+            + "runtime below as on the API clients - an answer longer than a page kept whole and paged - and every launch "
+            + $"is given {Agents.Policy.ClaudeSettings.McpOutputVariable}={Agents.Policy.ClaudeSettings.McpOutputTokens}, "
             + $"three times the {Pages.PageRoom.ModelAnswer.ToString(CultureInfo.InvariantCulture)} characters of a page of a tool's answer: a page "
             + "reaches Claude Code as JSON, escaped, inside its answer's envelope, and a token is never less than one character, "
             + "so Claude Code never cuts an answer the engine paged. The run's reporter is given "
@@ -84,9 +87,9 @@ public static partial class HelpTopics
             + "its tool list and its calls, our own code with no MCP library; each call of it is asked of the engine first, by its ask "
             + "rule, and run by the tool runtime below as on the API clients, each address decided and recorded, the graph's calls "
             + "answered by the same owner that answers them on the API clients - its edit operation among them - and each recorded "
-            + "as a line of the step's graph - a step whose agent runs commands, of a repository that declares legs, takes the "
-            + "measure tool from the same server, by the one rule the tool runtime offers it by, its calls answered and recorded "
-            + "as every tool call is. A step's first user message holds what of the graph it is pushed - the run's repository map first, then its context pack, "
+            + "as a line of the step's graph - a step or a side-task whose agent runs, of a repository that declares legs, takes the "
+            + "leg tools - measure, build_leg and run_runner - from the same server, by the one rule the tool runtime offers them by, "
+            + "their calls answered and recorded as every tool call is. A step's first user message holds what of the graph it is pushed - the run's repository map first, then its context pack, "
             + "a step at graph: map both and one with the tool neither, unless its graphPromptTokens pushes its pack - then "
             + "its task - every launch a conversation of its own, it is given them as every launch is, and the order puts "
             + "them at the head of the message so every turn after the first reads them from Claude Code's own cache; the "

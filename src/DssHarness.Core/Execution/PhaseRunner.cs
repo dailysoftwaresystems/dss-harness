@@ -44,6 +44,13 @@ public sealed record PhaseRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Whether what the command writes to its console's encoding is UTF-8, as its output is read
+    /// (<see cref="ProcessRequest.Utf8Console"/>): for one whose output is read as data, whatever characters it holds. Any
+    /// other command writes as it does wherever it is started.
+    /// </summary>
+    public bool Utf8Console { get; init; }
+
+    /// <summary>
     /// The pattern proving the command ran, matched against each line of its output as it arrives, or
     /// <see langword="null"/> where the phase declares none. An empty or blank pattern matches anything,
     /// so it is refused rather than honoured.
@@ -108,6 +115,19 @@ public sealed record PhaseRequest
     public Action<string>? OnLine { get; init; }
 
     /// <summary>
+    /// Invoked, as <see cref="OnLine"/> is and in its place, for each line of the error output, by a reader that tells the
+    /// two streams apart; <see langword="null"/> where <see cref="OnLine"/> is handed both.
+    /// </summary>
+    public Action<string>? OnErrorLine { get; init; }
+
+    /// <summary>
+    /// Whether what the child writes to stderr is kept apart as well, beside the log (<see cref="PhaseLogs.ErrorsOf"/>), for a
+    /// reader of its output that tells the two streams apart (<see cref="PhaseOutput.Errors"/>): the log weaves them as their
+    /// lines came, which is no order to trust of two pipes read apart.
+    /// </summary>
+    public bool ErrorsApart { get; init; }
+
+    /// <summary>
     /// Wall-clock bound on the whole phase, or <see langword="null"/> for none. The silence bound
     /// (<see cref="StallSeconds"/>) is the one in force for a phase that declares none of its own:
     /// a wall-clock budget is a guess about workload size, and an honest run that exceeds it gets
@@ -135,7 +155,7 @@ public sealed record PhaseRequest
 
     /// <summary>
     /// Whether what the phase starts is contained (<see cref="ProcessRequest.Contained"/>): ended whole with it, at its own
-    /// end as at a stop, what detached itself among it - a command an agent runs. A phase that is not is ended by its
+    /// end as at a stop, what detached itself among it - a verb of this tool's <c>harness_read</c> runs for an agent. A phase that is not is ended by its
     /// process tree, as a leg's always is.
     /// </summary>
     public bool Contained { get; init; }
@@ -152,6 +172,24 @@ public sealed record PhaseRequest
     /// <see cref="LeftRunning"/>.
     /// </summary>
     public ProcessIsolation? Isolation { get; init; }
+
+    /// <summary>
+    /// Takes one of the machine's process slots for the phase's program (<see cref="DispatchClassName.Process"/>), asked as the
+    /// phase is about to start and held for exactly its run: taken before anything of the phase is written, given back
+    /// however the phase ends - its program's end, a start that failed, a stop - and its record told to the program in
+    /// <see cref="LegAdmission.ProcessSlotVariable"/>, so a command of this tool it starts runs under it. A refusal is raised
+    /// (<see cref="ProcessSlotRefusedException"/>), nothing started; <see langword="null"/>, or an answer of none, where the
+    /// phase takes no slot.
+    /// </summary>
+    public Func<CancellationToken, Task<Admission?>>? ProcessSlot { get; init; }
+
+    /// <summary>
+    /// Told as the phase's program is about to be asked to start - its process slot held, where it takes one (given here, or
+    /// <see langword="null"/>), its log open - and not before: what waits for a slot has not started, and what is told here
+    /// may say so, or say how long it waited. Whatever it throws ends the phase there, nothing started, its slot given back
+    /// as on every other way out. <see langword="null"/> where nothing is told.
+    /// </summary>
+    public Func<Admission?, CancellationToken, Task>? Starting { get; init; }
 }
 
 /// <summary>
@@ -197,6 +235,13 @@ public sealed class PhaseRunner(
     /// </summary>
     private readonly TimeProvider _wallClock = wallClock ?? TimeProvider.System;
 
+    /// <summary>
+    /// The variables a phase started with <paramref name="environment"/> has, all of them: what the process runner gives
+    /// every program it starts beneath it (<see cref="IProcessRunner.Sees"/>).
+    /// </summary>
+    /// <param name="environment">What the phase is started with; a variable without a value is one it is started without.</param>
+    public IReadOnlyDictionary<string, string?> Sees(IReadOnlyDictionary<string, string?> environment) => _processRunner.Sees(environment);
+
     /// <summary>Runs <paramref name="request"/> to completion, or until it stalls.</summary>
     /// <param name="request">The phase.</param>
     /// <param name="cancellationToken">Stops the child and its descendants.</param>
@@ -206,11 +251,21 @@ public sealed class PhaseRunner(
     /// its exit code alone, which is exactly what the witness exists to stop.
     /// </exception>
     /// <exception cref="OperationCanceledException">The caller cancelled; the child tree was stopped.</exception>
+    /// <exception cref="ProcessSlotRefusedException">The phase's process slot was not given it; nothing was started or written.</exception>
     public async Task<PhaseResult> RunAsync(PhaseRequest request, CancellationToken cancellationToken = default)
     {
         ArgumentNullException.ThrowIfNull(request);
 
         var (success, timings) = Patterns(request.Leg, request.Phase, request.SuccessPattern, request.TimingPatterns);
+
+        // The phase's process slot, where it takes one: before anything of it is written, so a phase its machine does not let
+        // start leaves no log, and given back on every way out of here.
+        using var slot = request.ProcessSlot is { } take ? await take(cancellationToken).ConfigureAwait(false) : null;
+
+        if (slot?.Refusal is { } refusal)
+        {
+            throw new ProcessSlotRefusedException(request.Leg, request.Phase, refusal);
+        }
 
         var directory = Path.GetDirectoryName(Path.GetFullPath(request.LogFile));
         if (!string.IsNullOrEmpty(directory))
@@ -228,6 +283,17 @@ public sealed class PhaseRunner(
             NewLine = LogLineEnding,
         };
 
+        // What the child writes to stderr, kept apart beside the log where the phase asks, as the log is kept and closed by
+        // the same exit line: the log weaves the two streams in an order two pipes read apart give no ground to trust.
+        var errorsFile = request.ErrorsApart ? PhaseLogs.ErrorsOf(request.LogFile) : null;
+        await using var errorsApart = errorsFile is null
+            ? null
+            : new StreamWriter(new FileStream(errorsFile, FileMode.Create, FileAccess.Write, FileShare.ReadWrite), Utf8NoBom)
+            {
+                AutoFlush = true,
+                NewLine = LogLineEnding,
+            };
+
         var gate = new Lock();
         // Silence is the child's, so the clock is told when the child starts. Everything before that
         // — reading the request, opening the log, resolving the program, a machine under load taking
@@ -243,6 +309,7 @@ public sealed class PhaseRunner(
             : new FileStream(timingRecord, FileMode.Create, FileAccess.Write, FileShare.ReadWrite);
         var reading = new Reading(success, timings, marks is null ? null : new JsonLineWriter(marks));
         var callback = new LineCallback(request.OnLine);
+        var errorCallback = request.OnErrorLine is { } errors ? new LineCallback(errors) : callback;
 
         // Where the child's own lines begin: what is above is the header this run wrote, and a header
         // that echoes the command line contains the pattern whenever the command does.
@@ -265,6 +332,11 @@ public sealed class PhaseRunner(
             {
                 log.WriteLine(line);
 
+                if (error)
+                {
+                    errorsApart?.WriteLine(line);
+                }
+
                 // Read as it is kept, and now: a phase stopped for stalling, or one whose child printed
                 // more than any string holds, has nothing else to be read from but its log.
                 reading.Read(line);
@@ -274,7 +346,7 @@ public sealed class PhaseRunner(
             // masked, as the log holds it, and after it is kept. What the reader raises is kept for
             // the end of the phase, never let through to the runner, which would hand this handler -
             // the log, the witness and the silence clock with it - no more lines of the stream.
-            callback.Hand(line);
+            (error ? errorCallback : callback).Hand(line);
 
             // Progress is one line per leg transition, not a stream of child output; the child's own
             // output is echoed only when it was asked for. Echoed, it says which leg and phase wrote
@@ -293,8 +365,9 @@ public sealed class PhaseRunner(
             FileName = request.FileName,
             Arguments = request.Arguments,
             WorkingDirectory = request.WorkingDirectory,
-            Environment = request.Environment,
+            Environment = slot?.Fact.Record is { } record ? LegAdmission.UnderSlot(request.Environment, record) : request.Environment,
             ProgramDirectories = request.ProgramDirectories,
+            Utf8Console = request.Utf8Console,
             StandardInput = request.StandardInput,
             OnStarted = clock.Saw,
             OnOutputLine = line => Line(line, error: false),
@@ -332,6 +405,12 @@ public sealed class PhaseRunner(
             Isolation = request.Isolation ?? (request.LeftRunning ? null : PhaseIsolation.Current),
         };
 
+        // Its program is about to start, its slot held: told now, and never while it waited.
+        if (request.Starting is { } starting)
+        {
+            await starting(slot, cancellationToken).ConfigureAwait(false);
+        }
+
         var startedUtc = _wallClock.GetUtcNow();
 
         // What the child's end could not reach or end - a contained child's container, a process of its tree that refuses
@@ -345,6 +424,7 @@ public sealed class PhaseRunner(
                 line => _output.Warn(request.Phase, line),
                 cancellationToken)
             .ConfigureAwait(false);
+
         var wall = _wallClock.GetUtcNow() - startedUtc;
 
         // Every character the child wrote is in the log; what a process it left running - a server its build started,
@@ -361,6 +441,7 @@ public sealed class PhaseRunner(
         var stepped = ClockStep.IsPast(drift, request.ClockStepToleranceMilliseconds);
 
         long end;
+        long? errorsEnd;
 
         // What closes the child's own lines in the log, which the log is held to wherever they are read back: it says
         // how the phase ended and, to the tick, how long it ran, so a log another phase wrote since does not hold it.
@@ -368,9 +449,12 @@ public sealed class PhaseRunner(
 
         lock (gate)
         {
-            // Where the child's own lines end: what follows is the exit line this run writes.
+            // Where the child's own lines end: what follows is the exit line this run writes - in what it wrote to stderr
+            // kept apart, too.
             end = log.BaseStream.Position;
             log.WriteLine(exit);
+            errorsEnd = errorsApart?.BaseStream.Position;
+            errorsApart?.WriteLine(exit);
 
             // Every mark found is in the record, for whatever reads them back.
             marks?.Flush();
@@ -379,6 +463,7 @@ public sealed class PhaseRunner(
         // Now that the log is whole, its exit line included: a reader's failure is its own, and the
         // record of the phase it was reading is kept all the same.
         callback.RaiseFailure();
+        errorCallback.RaiseFailure();
 
         return new PhaseResult(
             Leg: request.Leg,
@@ -396,7 +481,13 @@ public sealed class PhaseRunner(
             // The child's lines as the log keeps them, already masked: read back from there by whatever
             // needs more of them than was read above, never held as text. A redaction every reader of
             // the output had to remember is one a new reader would not.
-            Output: PhaseOutput.InLog(_fileSystem, request.LogFile, start, end, Utf8NoBom.GetBytes(exit + LogLineEnding)))
+            Output: PhaseOutput.InLog(
+                _fileSystem,
+                request.LogFile,
+                start,
+                end,
+                Utf8NoBom.GetBytes(exit + LogLineEnding),
+                errorsFile is null ? null : PhaseOutput.InLog(_fileSystem, errorsFile, 0, errorsEnd!.Value, Utf8NoBom.GetBytes(exit + LogLineEnding))))
         {
             // In the order the lines came, masked as each came, whichever stream carried each.
             LastLines = reading.LastLines,

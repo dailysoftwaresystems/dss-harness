@@ -1,4 +1,9 @@
+using System.ComponentModel;
 using System.Diagnostics;
+using System.Runtime.InteropServices;
+using System.Runtime.Versioning;
+using System.Text;
+using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
 
@@ -46,6 +51,398 @@ internal static class TestLinks
     }
 
     /// <summary>
+    /// Makes <paramref name="link"/> the file <paramref name="target"/> as well, nothing of it written: a hard link where both
+    /// are on one volume, else a symbolic link where the system lets this user make one, else a copy. Removing the link
+    /// removes nothing of the file.
+    /// </summary>
+    /// <param name="link">Where the link goes.</param>
+    /// <param name="target">The file it is.</param>
+    public static void FileLink(string link, string target)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+        ArgumentNullException.ThrowIfNull(target);
+
+        if (OperatingSystem.IsWindows()
+            ? CreateHardLinkW(link, target, IntPtr.Zero)
+            : HardLink([.. Encoding.UTF8.GetBytes(target), 0], [.. Encoding.UTF8.GetBytes(link), 0]) == 0)
+        {
+            return;
+        }
+
+        if (!Try(() => File.CreateSymbolicLink(link, target)))
+        {
+            File.Copy(target, link);
+        }
+    }
+
+    /// <summary>Removes <paramref name="link"/>, one that <see cref="DirectoryLink"/> made, and nothing of what it leads to.</summary>
+    /// <param name="link">The link.</param>
+    public static void RemoveDirectoryLink(string link)
+    {
+        if (OperatingSystem.IsWindows())
+        {
+            Directory.Delete(link);
+        }
+        else
+        {
+            File.Delete(link);
+        }
+    }
+
+    /// <summary>
+    /// Renames <paramref name="from"/> to <paramref name="to"/> as Win32 does, each taken as it is spelt: a
+    /// <paramref name="to"/> in Windows' own form (under <c>\\?\</c>) keeps a name the runtime's own move refuses, as one
+    /// ending in a space or a dot, which it reads as a root apart. Windows only, as such a name is.
+    /// </summary>
+    /// <param name="from">What is renamed, by its whole path.</param>
+    /// <param name="to">Its new name, by its whole path.</param>
+    public static void Renamed(string from, string to)
+    {
+        ArgumentNullException.ThrowIfNull(from);
+        ArgumentNullException.ThrowIfNull(to);
+
+        if (!MoveFileW(from, to))
+        {
+            throw new IOException($"'{from}' could not be renamed to '{to}': {new Win32Exception(Marshal.GetLastPInvokeError()).Message}");
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> by the number of the volume it is on, as Windows mounts one on a directory, for
+    /// <see cref="Junction"/>: Windows only.
+    /// </summary>
+    /// <param name="path">A whole path on a drive.</param>
+    public static string OnItsVolume(string path)
+    {
+        var root = Path.GetPathRoot(path)!;
+        var volume = new StringBuilder(50);
+
+        Assert.True(GetVolumeNameForVolumeMountPointW(root, volume, (uint)volume.Capacity));
+
+        return volume + path[root.Length..];
+    }
+
+    /// <summary>
+    /// <paramref name="path"/> by the short name Windows keeps for what is there, as cmd spells it; null where it cannot be
+    /// asked: Windows only.
+    /// </summary>
+    /// <param name="path">What is there, by a whole path.</param>
+    public static string? ShortOf(string path)
+    {
+        // cmd reads its command line as it is written, quotes and all: the line is handed whole, never quoted again.
+        var start = new ProcessStartInfo("cmd.exe", $"/d /c for %I in (\"{path}\") do @echo %~sI")
+        {
+            RedirectStandardOutput = true,
+            UseShellExecute = false,
+        };
+
+        using var process = Process.Start(start);
+
+        if (process is null)
+        {
+            return null;
+        }
+
+        var text = process.StandardOutput.ReadToEnd().Trim();
+        process.WaitForExit();
+
+        return process.ExitCode == 0 && text.Length > 0 ? text : null;
+    }
+
+    /// <summary>
+    /// Makes a symbolic link at <paramref name="link"/> that says <paramref name="target"/>, each by the bytes of a path,
+    /// which need not be UTF-8: Linux and macOS only, where a name is bytes. Whether it was made: a file system can refuse a
+    /// name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="target">What the link says.</param>
+    /// <param name="link">Where it goes.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool ByBytes(byte[] target, byte[] link)
+    {
+        ArgumentNullException.ThrowIfNull(target);
+        ArgumentNullException.ThrowIfNull(link);
+
+        return SymbolicLink([.. target, 0], [.. link, 0]) == 0;
+    }
+
+    /// <summary>Removes the link that <see cref="ByBytes"/> made at <paramref name="link"/>, by the bytes of its path.</summary>
+    /// <param name="link">Where it is.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void RemoveByBytes(byte[] link)
+    {
+        ArgumentNullException.ThrowIfNull(link);
+
+        Assert.True(Unlink([.. link, 0]) == 0, $"unlink failed: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>Removes the empty directory at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8: Linux and macOS only, where a name is bytes.</summary>
+    /// <param name="path">Where it is.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void RemoveDirectoryByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        Assert.True(RemoveEmptyDirectory([.. path, 0]) == 0, $"rmdir failed: {Marshal.GetLastPInvokeError()}");
+    }
+
+    /// <summary>
+    /// Makes a file at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8, holding
+    /// <paramref name="contents"/> where any is given and nothing where none is: Linux and macOS only, where a name is
+    /// bytes. Whether it was made: a file system can refuse a name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="path">Where it goes.</param>
+    /// <param name="contents">What it holds; nothing where left out.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool FileByBytes(byte[] path, byte[]? contents = null)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // open for writing, made anew and only where nothing stands there: O_WRONLY, O_CREAT and O_EXCL as each system numbers them.
+        var made = OperatingSystem.IsMacOS() ? 0x01 | 0x200 | 0x800 : 0x01 | 0x40 | 0x80;
+        var opened = Open([.. path, 0], made, 0x1A4);
+
+        if (opened < 0)
+        {
+            return false;
+        }
+
+        if (contents is { } bytes)
+        {
+            Assert.True(WriteBytes(opened, bytes, (nuint)bytes.Length) == bytes.Length, $"write failed: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+        }
+
+        _ = Close(opened);
+        return true;
+    }
+
+    /// <summary>
+    /// Makes a directory at <paramref name="path"/>, by the bytes of a path, which need not be UTF-8: Linux and macOS
+    /// only, where a name is bytes. Whether it was made: a file system can refuse a name that is no UTF-8, as macOS's does.
+    /// </summary>
+    /// <param name="path">Where it goes.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool DirectoryByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return MakeDirectory([.. path, 0], 0x1FF) == 0;
+    }
+
+    /// <summary>
+    /// Whether something stands at <paramref name="path"/>, asked by the bytes of the path, which need not be UTF-8: Linux
+    /// and macOS only, where a name is bytes. Nothing of it is read: opened to read without waiting, as a pipe with no
+    /// writer would otherwise wait for ever, and closed at once.
+    /// </summary>
+    /// <param name="path">Where to look.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static bool ThereByBytes(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        // O_RDONLY, with O_NONBLOCK as each system numbers it.
+        var opened = Open([.. path, 0], OperatingSystem.IsMacOS() ? 0x4 : 0x800, 0);
+
+        if (opened < 0)
+        {
+            return false;
+        }
+
+        _ = Close(opened);
+        return true;
+    }
+
+    /// <summary>
+    /// Makes a pipe at <paramref name="path"/>, as the work can by <c>mkfifo</c>: Linux and macOS only, where an open of one
+    /// with no writer waits for ever.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static void Fifo(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        if (MkFifo(path, 0x180) != 0)
+        {
+            throw new IOException($"mkfifo failed for '{path}': {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+        }
+    }
+
+    /// <summary>
+    /// Makes a pipe at <paramref name="path"/> (<see cref="Fifo"/>) with a witness of whether anything opens it to read
+    /// (<see cref="Witness"/>): a name git would open where it opened one the work could have written.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static Witness Witnessed(string path)
+    {
+        Fifo(path);
+
+        return new Witness(path);
+    }
+
+    /// <summary>
+    /// <see cref="Witnessed(string)"/> by the bytes of a path, which need not be UTF-8: null where the file system refuses
+    /// the name, as macOS's refuses one that is no UTF-8.
+    /// </summary>
+    /// <param name="path">Where it is made.</param>
+    [UnsupportedOSPlatform("windows")]
+    public static Witness? Witnessed(byte[] path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        return MkFifoByBytes([.. path, 0], 0x180) == 0 ? new Witness([.. path, 0]) : null;
+    }
+
+    /// <summary>
+    /// A witness of a pipe (<see cref="Witnessed(string)"/>): its write end opened on a thread of the witness's own, again each time
+    /// an open lets it through, so a reader that opens the pipe - git, where it opened a name the work could have written - is
+    /// let through at once, reads nothing and is counted, and none is ever held; until <see cref="Release"/> opens it to read
+    /// itself without waiting (O_NONBLOCK), which lets the thread's last open through and ends it. Nothing is timed, and
+    /// nothing waits for ever: the thread's open waits on a reader, the release is one, and the release waits on that open
+    /// alone. While a reader holds the pipe open, the thread's opens each pass at once: a reader that keeps it is counted
+    /// over and over until it lets it go, never held.
+    /// </summary>
+    [UnsupportedOSPlatform("windows")]
+    public sealed class Witness
+    {
+        private readonly byte[] _path;
+        private readonly Thread _thread;
+        private int _opened;
+        private int _releasing;
+        private string? _failed;
+
+        /// <summary>Starts the witness of the pipe at <paramref name="path"/>.</summary>
+        /// <param name="path">The pipe.</param>
+        internal Witness(string path)
+            : this([.. Encoding.UTF8.GetBytes(path), 0])
+        {
+        }
+
+        /// <summary>Starts the witness of the pipe at the path <paramref name="spoken"/> spells, its bytes ended by a NUL.</summary>
+        /// <param name="spoken">The pipe's path.</param>
+        internal Witness(byte[] spoken)
+        {
+            _path = spoken;
+            _thread = new Thread(Hold) { IsBackground = true, Name = "pipe witness" };
+            _thread.Start();
+        }
+
+        /// <summary>
+        /// Opens the pipe to read without waiting, which lets the thread's open through, and waits on the thread's end alone;
+        /// the read end closed after.
+        /// </summary>
+        /// <returns>How many times a reader opened the pipe before the release.</returns>
+        /// <exception cref="IOException">The pipe could not be opened, by the release or by the thread.</exception>
+        public int Release()
+        {
+            Volatile.Write(ref _releasing, 1);
+
+            // O_RDONLY, with O_NONBLOCK as each system numbers it.
+            var reader = Open(_path, OperatingSystem.IsMacOS() ? 0x4 : 0x800, 0);
+
+            if (reader < 0)
+            {
+                throw new IOException($"the witness could not open its pipe to read: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+            }
+
+            try
+            {
+                _thread.Join();
+            }
+            finally
+            {
+                _ = Close(reader);
+            }
+
+            return Volatile.Read(ref _failed) is { } failed ? throw new IOException(failed) : Volatile.Read(ref _opened);
+        }
+
+        /// <summary>Opens the write end, which waits until a reader opens the pipe, and closes it at once, until the release.</summary>
+        private void Hold()
+        {
+            while (Volatile.Read(ref _releasing) == 0)
+            {
+                // O_WRONLY.
+                var writer = Open(_path, 0x1, 0);
+
+                if (writer < 0)
+                {
+                    // EINTR: the open is asked again.
+                    if (Marshal.GetLastPInvokeError() == 4)
+                    {
+                        continue;
+                    }
+
+                    Volatile.Write(ref _failed, $"the witness could not open its pipe to write: {Marshal.GetPInvokeErrorMessage(Marshal.GetLastPInvokeError())}");
+                    return;
+                }
+
+                if (Volatile.Read(ref _releasing) == 0)
+                {
+                    Interlocked.Increment(ref _opened);
+                }
+
+                _ = Close(writer);
+            }
+        }
+    }
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool GetVolumeNameForVolumeMountPointW(string mountPoint, StringBuilder volume, uint length);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool MoveFileW(string existing, string newName);
+
+    [DllImport("kernel32.dll", CharSet = CharSet.Unicode, SetLastError = true, ExactSpelling = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.System32)]
+    [return: MarshalAs(UnmanagedType.Bool)]
+    private static extern bool CreateHardLinkW(string newName, string existing, IntPtr security);
+
+    [DllImport("libc", EntryPoint = "link", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int HardLink(byte[] existing, byte[] link);
+
+    [DllImport("libc", EntryPoint = "symlink", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int SymbolicLink(byte[] target, byte[] link);
+
+    [DllImport("libc", EntryPoint = "unlink", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Unlink(byte[] path);
+
+    [DllImport("libc", EntryPoint = "open", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Open(byte[] path, int flags, uint mode);
+
+    [DllImport("libc", EntryPoint = "close", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int Close(int descriptor);
+
+    [DllImport("libc", EntryPoint = "write", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern nint WriteBytes(int descriptor, byte[] buffer, nuint count);
+
+    [DllImport("libc", EntryPoint = "mkdir", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MakeDirectory(byte[] path, uint mode);
+
+    [DllImport("libc", EntryPoint = "rmdir", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int RemoveEmptyDirectory(byte[] path);
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MkFifo([MarshalAs(UnmanagedType.LPUTF8Str)] string path, uint mode);
+
+    [DllImport("libc", EntryPoint = "mkfifo", SetLastError = true)]
+    [DefaultDllImportSearchPaths(DllImportSearchPath.SafeDirectories)]
+    private static extern int MkFifoByBytes(byte[] path, uint mode);
+
+    /// <summary>
     /// Makes the links <paramref name="make"/> makes, or skips the test where this machine does not let this user make a
     /// symbolic link - Windows without developer mode.
     /// </summary>
@@ -79,5 +476,68 @@ internal static class TestLinks
         {
             return false;
         }
+    }
+}
+
+/// <summary>
+/// A link that is further down than the system looks up at once, reached by a path through another link, which it does
+/// follow. macOS counts what a link on the way says with the rest of the path against its bound, as BSD's lookup does
+/// (ENAMETOOLONG where the two reach PATH_MAX), and Linux counts no such sum: the link on the way says the short way down
+/// from where it is, which both follow, and <see cref="ThroughWhole"/> goes through one that says the whole way. What is
+/// that far down is made where its whole path is short and moved below, and moved back up to be removed, as no whole path
+/// of it can be asked.
+/// </summary>
+[UnsupportedOSPlatform("windows")]
+internal sealed class DeepLink : IDisposable
+{
+    private readonly string _lower;
+    private readonly string _moved;
+    private readonly string _name;
+
+    /// <summary>
+    /// Makes a link to <paramref name="target"/> there, and in <paramref name="temp"/> one called <c>near</c>, and one called
+    /// <c>half</c> to the directory above the deep half.
+    /// </summary>
+    /// <param name="temp">Where the directories on the way are made.</param>
+    /// <param name="target">What both links lead to.</param>
+    public DeepLink(TempDirectory temp, string target)
+    {
+        // Each half is short enough with what it is in, and both are not.
+        _name = new string('n', 99);
+        var half = Path.Combine([.. Enumerable.Repeat(_name, UnixFiles.LongestPath * 3 / 5 / 100)]);
+        var upper = temp.Combine(half);
+
+        // The lower half is made where its whole path is short, then moved below the upper one, where no whole path reaches.
+        _lower = temp.Combine("lower");
+        _moved = Path.Combine(upper, _name);
+        Directory.CreateDirectory(Path.Combine(_lower, half));
+        Directory.CreateDirectory(upper);
+        Directory.Move(Path.Combine(_lower, _name), _moved);
+        Directory.CreateSymbolicLink(Path.Combine(upper, "on"), half);
+        Directory.CreateSymbolicLink(temp.Combine("half"), upper);
+        Link = Path.Combine(upper, "on", "link");
+        ThroughWhole = temp.Combine("half", half, "link");
+        Whole = temp.Combine(half, half, "link");
+        File.CreateSymbolicLink(Link, target);
+        File.CreateSymbolicLink(temp.Combine("near"), target);
+    }
+
+    /// <summary>The link, through a link that says the short way down from where it is, which both systems follow.</summary>
+    public string Link { get; }
+
+    /// <summary>
+    /// The link, through <c>half</c>, which says the whole way to the directory above the deep half: Linux follows it, and
+    /// macOS, counting what it says with the rest of the path, does not.
+    /// </summary>
+    public string ThroughWhole { get; }
+
+    /// <summary>The same with no link on the way, which is too long to look up.</summary>
+    public string Whole { get; }
+
+    /// <summary>Moves what is too far down back up, where its whole path is short, and removes it there.</summary>
+    public void Dispose()
+    {
+        Directory.Move(_moved, Path.Combine(_lower, _name));
+        Directory.Delete(_lower, recursive: true);
     }
 }

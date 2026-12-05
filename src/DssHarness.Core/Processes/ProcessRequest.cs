@@ -66,6 +66,12 @@ public sealed record ProcessRequest
     public InputBeat? StandardInputBeat { get; init; }
 
     /// <summary>
+    /// Further lines for the child's standard input, written as they come once <see cref="StandardInput"/> is, for as long
+    /// as <see cref="HoldStandardInputOpen"/> holds it open; <see langword="null"/> for none.
+    /// </summary>
+    public ChildLines? StandardInputLines { get; init; }
+
+    /// <summary>
     /// Called once the child is running, before any of its output can arrive. What a caller bounding
     /// a phase by silence needs: the time spent starting a process is this tool's, not the child
     /// being quiet, and counting it as the child's is how a slow launch reads as a hung command.
@@ -81,6 +87,16 @@ public sealed record ProcessRequest
     /// with this process, and nothing is recorded. A record that cannot be written is a start that failed.
     /// </summary>
     public IContainedSessionRecord? SessionRecord { get; init; }
+
+    /// <summary>
+    /// Whether what the child writes as text to its console's encoding is UTF-8, as a reader of its output here takes it to
+    /// be. On Linux and macOS it is. On Windows a program - every .NET one that does not choose its own - writes in the code
+    /// page of the console it is started in, and what that page has no character for as a question mark, which no reader can
+    /// put back: asked for, the child's own console, which no other program writes to, is made UTF-8 before it starts, by way
+    /// of the <c>contain-exec</c> step this tool starts for it - inside what isolates the child, where anything does, for
+    /// that may give it another.
+    /// </summary>
+    public bool Utf8Console { get; init; }
 
     /// <summary>
     /// Invoked for each stdout line as it arrives, in addition to capture.

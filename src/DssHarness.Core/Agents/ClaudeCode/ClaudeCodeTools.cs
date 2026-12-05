@@ -7,11 +7,11 @@ namespace DssHarness.Core.Agents.ClaudeCode;
 /// </summary>
 /// <remarks>
 /// <para>
-/// Every tool the tool runtime offers an agent - its file tools, its command tool <c>run_command</c> and the web's - is
-/// served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and measure tools, so
-/// each call is run by the runtime as on the API clients: a command under the isolation of the agent's commands, its
-/// output kept whole and paged, a file opened and decided again by where the system names it. Claude Code's own shell and
-/// file tools are given no launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
+/// Every tool the tool runtime offers an agent - its file tools, its reads of history and of this tool's own state, and
+/// the web's - is served to a launch by the engine's tool server (<see cref="ServerTools"/>), beside the run's graph and
+/// leg tools, so each call is run by the runtime as on the API clients: an answer longer than a page kept whole and paged,
+/// a file opened and decided again by where the system names it. Claude Code's own shell and file tools are given no
+/// launch: <c>--tools</c> names a side-task's own <c>WebFetch</c> and <c>WebSearch</c>, or nothing.
 /// </para>
 /// <para>
 /// The names of Claude Code's own tools are the ones it gives them, as the probe read them on every version it measured.
@@ -56,31 +56,32 @@ public static class ClaudeCodeTools
     public const string Server = Runtime.AgentToolServer.Name;
 
     /// <summary>
-    /// The tools the engine's tool server serves, by the runtime's names: every tool of the tool runtime - its file tools,
-    /// its command tool and the web's, each to a launch whose step the runtime offers it to - and the run's graph and
-    /// measure tools, offered where its run is given one (<c>graph: tools</c>; a repository that declares legs), each with
-    /// an ask rule as every tool has.
+    /// The tools the engine's tool server serves, by the runtime's names: every tool of the registry
+    /// (<see cref="Runtime.AgentTools.Registry"/>) - the runtime's file tools, its reads and the web's, each to a launch
+    /// whose step the runtime offers it to, and the run's graph and leg tools, offered where its run is given them
+    /// (<c>graph: tools</c>; a repository that declares legs, and runners for <c>run_runner</c>) - each with an ask rule as
+    /// every tool has.
     /// </summary>
-    public static IReadOnlyList<string> ServerTools { get; } =
-        [.. Runtime.AgentTools.All(AgentCommandSettings.Default)
-            .Select(tool => tool.Name)
-            .Concat([AgentGraphSupport.ToolName, AgentMeasureSupport.ToolName])];
+    public static IReadOnlyList<string> ServerTools { get; } = [.. Runtime.AgentTools.Registry.Select(tool => tool.Name)];
 
     /// <summary>
-    /// The runtime's file tools, by the runtime's names, in its table's order: what the engine's tool server serves every
+    /// The runtime's file tools, by the runtime's names, in the registry's order: what the engine's tool server serves every
     /// launch of an agent that reads or writes. Claude Code would open each file by a path the engine decided earlier, in
-    /// its own process - a link a command put on the way in between reaching what the isolation keeps from every command;
-    /// the runtime opens each and decides the open file again by where the system names it.
+    /// its own process - a link put on the way in between reaching what the isolation keeps from the agent's children; the
+    /// runtime opens each and decides the open file again by where the system names it.
     /// </summary>
     public static IReadOnlyList<string> FileTools { get; } =
-        [.. Runtime.AgentTools.All(AgentCommandSettings.Default)
-            .Where(tool => tool.Needs is AgentCapability.Read or AgentCapability.Write)
+        [.. Runtime.AgentTools.Registry
+            .Where(tool => !tool.OfTheRun && tool.Needs is AgentCapability.Read or AgentCapability.Write)
             .Select(tool => tool.Name)];
 
-    /// <summary>The tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them, in the runtime's table's order.</summary>
+    /// <summary>
+    /// The runtime's own tools of the engine's tool server <paramref name="capability"/> gives, as Claude Code names them,
+    /// in the registry's order: the run's graph and leg tools are not given by a capability alone.
+    /// </summary>
     /// <param name="capability">The capability.</param>
     public static IReadOnlyList<string> ServedOf(AgentCapability capability)
-        => [.. Runtime.AgentTools.All(AgentCommandSettings.Default).Where(tool => tool.Needs == capability).Select(tool => ServedName(tool.Name))];
+        => [.. Runtime.AgentTools.Registry.Where(tool => !tool.OfTheRun && tool.Needs == capability).Select(tool => ServedName(tool.Name))];
 
     /// <summary>What Claude Code calls a tool of the engine's tool server: <c>mcp__dssharness__web_search</c>.</summary>
     /// <param name="tool">The tool, by the runtime's name.</param>
@@ -91,14 +92,19 @@ public static class ClaudeCodeTools
         return ServedPrefix + tool;
     }
 
-    /// <summary>The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>; null for any other tool.</summary>
+    /// <summary>
+    /// The runtime's name of the tool of the engine's tool server Claude Code calls <paramref name="name"/>: one it serves,
+    /// or one an earlier release's served and this one retired (<see cref="Runtime.AgentTools.RetiredTools"/>), which a
+    /// stream that release stored still names; null for any other tool.
+    /// </summary>
     /// <param name="name">The tool, as Claude Code names it.</param>
     public static string? ServedAs(string name)
     {
         ArgumentNullException.ThrowIfNull(name);
 
-        return name.StartsWith(ServedPrefix, StringComparison.Ordinal) && ServerTools.Contains(name[ServedPrefix.Length..], StringComparer.Ordinal)
-            ? name[ServedPrefix.Length..]
+        return name.StartsWith(ServedPrefix, StringComparison.Ordinal) && name[ServedPrefix.Length..] is var tool
+            && (ServerTools.Contains(tool, StringComparer.Ordinal) || Runtime.AgentTools.Retired(tool) is not null)
+            ? tool
             : null;
     }
 
@@ -115,10 +121,10 @@ public static class ClaudeCodeTools
     private const string ServedPrefix = "mcp__" + Server + "__";
 
     /// <summary>
-    /// What the run's reporter is given, whose reads are narrowed: the engine's tool server's tools of
-    /// <see cref="Policy.AgentPolicyGround.ReporterCapabilities"/>, as Claude Code names them.
+    /// What the run's reporter is given, whose reads are narrowed: the engine's tool server's tools the registry gives it
+    /// (<see cref="Runtime.AgentTools.ReportersTools"/>), as Claude Code names them.
     /// </summary>
-    public static IReadOnlyList<string> Reporter { get; } = [.. Policy.AgentPolicyGround.ReporterCapabilities.SelectMany(capability => ServedOf(capability))];
+    public static IReadOnlyList<string> Reporter { get; } = [.. Runtime.AgentTools.ReportersTools.Select(tool => tool.Name).Where(name => ServerTools.Contains(name, StringComparer.Ordinal)).Select(ServedName)];
 
     /// <summary>
     /// Claude Code's own tool for an answer held to the launch's <c>--json-schema</c>: the way an answer arrives, never a

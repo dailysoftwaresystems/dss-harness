@@ -292,17 +292,17 @@ public sealed class InitService(
             RetireFormerPlaceholder(root, Path.Combine(root, slot), actions);
         }
 
-        // The implementation workflow's own files, where the configuration declares it - the one init creates does: the
-        // whole set where the repository has no definition of it yet, and where it has one, only the missing shipped files
-        // that definition names; each one there is kept, whatever it holds, so an init that stopped part way is finished
-        // by this one. A configuration that does not declare it has its own arrangement, and nothing is written for it.
-        if ((config.Workflows ?? []).Contains(WorkflowTemplates.ShippedWorkflowName, StringComparer.Ordinal))
+        // The own files of each shipped workflow the configuration declares - one init creates declares the implementation
+        // workflow: the whole set where the repository has no definition of it yet, and where it has one, only the missing
+        // shipped files that definition names; each one there is kept, whatever it holds, so an init that stopped part way
+        // is finished by this one. Nothing is written for one the configuration does not declare.
+        foreach (var name in WorkflowTemplates.ShippedWorkflows.Where(name => (config.Workflows ?? []).Contains(name, StringComparer.Ordinal)))
         {
             ShippedWorkflowFiles workflow;
 
             try
             {
-                workflow = WorkflowTemplates.EnsureShipped(layout.WorkflowsDirectory, _fileSystem, _platform.PathComparison);
+                workflow = WorkflowTemplates.EnsureShipped(layout.WorkflowsDirectory, _fileSystem, _platform.PathComparison, name);
             }
             catch (HarnessException ex) when (ex.ExitCode is HarnessExit.Refused or HarnessExit.ConfigInvalid)
             {
@@ -318,7 +318,7 @@ public sealed class InitService(
             if (workflow.Kept > 0)
             {
                 actions.Add(
-                    $"kept    {HarnessLayout.WorkflowsDirectoryRelative}/{WorkflowTemplates.ShippedWorkflowName}/ "
+                    $"kept    {HarnessLayout.WorkflowsDirectoryRelative}/{name}/ "
                     + $"({ReportText.Counted(workflow.Kept, "file")} already present)");
             }
         }

@@ -175,6 +175,33 @@ public sealed class InitServiceTests
     }
 
     /// <summary>
+    /// Init writes each workflow this tool ships that the configuration declares, and no other: the one that builds a way
+    /// to run a leg's tests in shards, declared alone, is written whole, each file this build's own, and kept after.
+    /// </summary>
+    [Fact]
+    public async Task InitializeAsync_WritesEachShippedWorkflowTheConfigurationDeclares()
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        var token = TestContext.Current.CancellationToken;
+        var name = WorkflowTemplates.ShippedWorkflows[1];
+        var files = WorkflowTemplates.FilesOf(name);
+        await harness.InitializeGitRepositoryAsync(temp.Path, token);
+        Directory.CreateDirectory(temp.Combine(".harness-config"));
+        harness.WriteConfig(temp.Path, new HarnessConfig { Workflows = [name] });
+
+        var outcome = await harness.InitService.InitializeAsync(temp.Path, token);
+        var again = await harness.InitService.InitializeAsync(temp.Path, token);
+
+        Assert.True(outcome.Succeeded, outcome.Message);
+        Assert.True(again.Succeeded, again.Message);
+        Assert.Equal([.. files.Select(file => $"created .harness-config/workflows/{name}/{file}")], WorkflowLines(outcome.Details!));
+        Assert.All(files, file => Assert.Equal(WorkflowTemplates.TextOf(file, name), File.ReadAllText(temp.Combine([".harness-config", "workflows", name, .. file.Split('/')]))));
+        Assert.Equal([$"kept    .harness-config/workflows/{name}/ ({files.Count} file(s) already present)"], WorkflowLines(again.Details!));
+        Assert.False(Directory.Exists(temp.Combine(".harness-config", "workflows", WorkflowTemplates.ShippedWorkflowName)));
+    }
+
+    /// <summary>
     /// An implementation workflow left half written - an init stopped part way, a file deleted - is finished by the next init,
     /// file by file: each one missing is written and each one there is kept, an edited one as it was edited, so a
     /// repository's own changes to the shipped files are never written over.
@@ -846,7 +873,7 @@ public sealed class InitServiceTests
         await harness.InitService.InitializeAsync(temp.Path, TestContext.Current.CancellationToken);
 
         var invocation = Assert.Single(harness.ConfigStore.Load(temp.Combine(".harness-config", "config.json")).Projects).Test?.All;
-        Assert.Equal((IEnumerable<string>?)["test", "--results-directory", "{resultsDir}"], invocation?.Args);
+        Assert.Equal((IEnumerable<string>?)["test", "--solution", "{buildProject}", "--no-build", "{buildArgs}", "--no-launch-profile", "--results-directory", "{resultsDir}"], invocation?.Args);
         Assert.Null(invocation?.Results);
     }
 

@@ -235,6 +235,36 @@ public sealed record LegEntry
     public ResultDigest? Digest { get; init; }
 
     /// <summary>
+    /// What the leg's tests ran as where they were split into shards (<see cref="Testing.Shards.ShardedTests"/>): how many,
+    /// of how many units, and each shard's time and verdict. <see langword="null"/> on every other leg.
+    /// </summary>
+    public Testing.Shards.LegShards? Shards { get; init; }
+
+    /// <summary>
+    /// What a work item's changes chose of the leg's tests, where it was given their ask (<see cref="Testing.Affected.AffectedTests.Units"/>):
+    /// each unit chosen and why, or that it ran whole and why - kept as it was chosen (<see cref="LegLedger.Chose"/>), so a
+    /// leg whose tests then threw says it too. <see langword="null"/> on every other leg, and on one that ended before its
+    /// tests were chosen.
+    /// </summary>
+    public Testing.Affected.AffectedLeg? Affected { get; init; }
+
+    /// <summary>
+    /// Every test the leg's run reported red, by its name, however many, each with the listed unit that holds it and the
+    /// shard that ran it, and why which tests are red is not known where it is not (<see cref="Testing.LegRed"/>): read from
+    /// the reports of each test the leg's tests wrote, where its tests failed and that is its verdict. <see langword="null"/>
+    /// on every other leg - one that passed, one whose build failed, one something other than its tests decided.
+    /// </summary>
+    public Testing.LegRed? Red { get; init; }
+
+    /// <summary>
+    /// Of a run again of the leg's red tests (<see cref="Testing.TestRequest.Again"/>), how each came out, in the order they
+    /// were asked: passed, red or skipped as its reports said, absent where no unit of its listing holds it, unreported where
+    /// it ran and no report read whole named it (<see cref="Testing.Affected.LegAgainTest"/>). <see langword="null"/> on every
+    /// other leg.
+    /// </summary>
+    public IReadOnlyList<Testing.Affected.LegAgainTest>? Again { get; init; }
+
+    /// <summary>
     /// The units the leg's build failed to build, where its build's own tool failed it and that failure is its verdict:
     /// each by its source, how many, and how far a tool that stops at its first failures got (<see cref="Build.FailedUnits"/>).
     /// <see langword="null"/> on every other leg.
@@ -246,6 +276,13 @@ public sealed record LegEntry
     /// every command but <c>check-mutations</c>. The leg's own verdict is the worst of its own and these.
     /// </summary>
     public IReadOnlyList<ArmEntry> Arms { get; init; } = [];
+
+    /// <summary>
+    /// Each arm <c>prove-affected-tests</c> proved on the leg, in the registry's order, with what it came to: empty for every
+    /// other command. The leg's verdict is the worst of them: failed where one was missed, unwitnessed where one could not
+    /// be judged.
+    /// </summary>
+    public IReadOnlyList<Mutations.ProofEntry> Proofs { get; init; } = [];
 
     /// <summary>
     /// What <c>check-mutations --pending</c> made of the leg's arms: how many held a recorded <c>passed</c>, and how many it
@@ -365,6 +402,12 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     /// </summary>
     private readonly Dictionary<string, IReadOnlyList<SetUps.SetUpFact>> _setUps = new(StringComparer.OrdinalIgnoreCase);
 
+    /// <summary>
+    /// What a work item's changes chose of each leg's tests, as it was chosen and before any of them ran: put on the leg's
+    /// line as it is recorded, whatever made that line.
+    /// </summary>
+    private readonly Dictionary<string, Testing.Affected.AffectedLeg> _chosen = new(StringComparer.OrdinalIgnoreCase);
+
     /// <summary>The command every line is reported under, so interleaved output stays attributable.</summary>
     public string CommandName => _commandName;
 
@@ -452,10 +495,28 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
     }
 
     /// <summary>
+    /// Keeps what a work item's changes chose of <paramref name="leg"/>'s tests (<see cref="Testing.Affected.AffectedTests.Units"/>),
+    /// as it is chosen and before any of them runs: its line says it as it is recorded, whatever ended its work - an
+    /// exception its runner threw after the choice among the ways.
+    /// </summary>
+    /// <param name="leg">The leg.</param>
+    /// <param name="chosen">What was chosen.</param>
+    public void Chose(string leg, Testing.Affected.AffectedLeg chosen)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(leg);
+        ArgumentNullException.ThrowIfNull(chosen);
+
+        lock (_gate)
+        {
+            _chosen[leg] = chosen;
+        }
+    }
+
+    /// <summary>
     /// Records a leg's verdict, and says it - unless the machine that dispatched it here says so itself. A leg is
     /// recorded exactly once; recording it twice is a defect, because the second entry would give one leg two verdicts
-    /// in a table that promises one. What it did with its set-ups (<see cref="SetUpsEnded"/>) goes on its line, whatever
-    /// made that line.
+    /// in a table that promises one. What it did with its set-ups (<see cref="SetUpsEnded"/>), and what a work item's
+    /// changes chose of its tests (<see cref="Chose"/>), go on its line, whatever made that line.
     /// </summary>
     /// <param name="entry">The leg's line.</param>
     /// <exception cref="InvalidOperationException">The leg was already recorded.</exception>
@@ -474,6 +535,11 @@ public sealed class LegLedger(IHarnessOutput output, string commandName, bool di
             if (entry.SetUps.Count == 0 && _setUps.GetValueOrDefault(entry.Leg) is { Count: > 0 } facts)
             {
                 entry = entry with { SetUps = facts };
+            }
+
+            if (entry.Affected is null && _chosen.GetValueOrDefault(entry.Leg) is { } chosen)
+            {
+                entry = entry with { Affected = chosen };
             }
 
             _entries.Add(entry);

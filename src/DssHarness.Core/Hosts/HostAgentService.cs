@@ -1,6 +1,7 @@
 using System.Diagnostics;
 using System.Globalization;
 using System.Runtime.CompilerServices;
+using System.Text;
 using System.Text.Json;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
@@ -69,8 +70,8 @@ public sealed class HostAgentService(
     /// <summary>Reads one request from <paramref name="input"/> and serves it.</summary>
     /// <param name="input">
     /// Where the request is read from: one line, after which the input stays open while the request is
-    /// served. Its end means the machine that asked has gone, and cancels what the request started; so does a run
-    /// request's beat falling silent on it.
+    /// served. What the command asks the machine that asked is answered there. Its end means that machine has gone, and
+    /// cancels what the request started; so does a run request's beat falling silent on it.
     /// </param>
     /// <param name="output">Where an info answer is written.</param>
     /// <param name="error">Where a refused request is explained, and where a run request's completion line is written.</param>
@@ -152,8 +153,9 @@ public sealed class HostAgentService(
         using var served = new CancellationTokenSource();
         var gone = new Gone(abandoned, request.Kind == HostAgentRequestKind.Run ? error : null);
         var heard = new StrongBox<long>(_patience.Clock.GetTimestamp());
+        var answers = new HostAnswers();
 
-        _ = WatchInputAsync(input, heard, gone, _patience.Clock);
+        _ = WatchInputAsync(input, new AnswerLines(request.Nonce, answers), heard, gone, _patience.Clock);
 
         if (request is { Kind: HostAgentRequestKind.Run, BeatSeconds: > 0 })
         {
@@ -162,7 +164,7 @@ public sealed class HostAgentService(
 
         try
         {
-            return await ServeAsync(request, output, error, run, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
+            return await ServeAsync(request, answers, output, error, run, gone, abandoned.Token, cancellationToken).ConfigureAwait(false);
         }
         finally
         {
@@ -175,6 +177,7 @@ public sealed class HostAgentService(
     /// <summary>Serves <paramref name="request"/>, once it is read and its input is watched.</summary>
     private async Task<int> ServeAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter output,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
@@ -213,7 +216,8 @@ public sealed class HostAgentService(
             return await HoldAsync(request, output, error).ConfigureAwait(false);
         }
 
-        return await WithinTheUnwindAsync(RunAsync(request, output, error, run, gone, abandoned), request, error, gone, abandoned, cancellationToken).ConfigureAwait(false);
+        return await WithinTheUnwindAsync(RunAsync(request, answers, output, error, run, gone, abandoned), request, error, gone, abandoned, cancellationToken)
+            .ConfigureAwait(false);
     }
 
     /// <summary>
@@ -642,6 +646,7 @@ public sealed class HostAgentService(
     /// </summary>
     private async Task<int> RunAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter output,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
@@ -662,7 +667,7 @@ public sealed class HostAgentService(
         // every session, and a relayed line published it.
         await WriteStartedAsync(output, error, request.Nonce).ConfigureAwait(false);
 
-        var exitCode = await ServeRunAsync(request, error, run, cancellationToken).ConfigureAwait(false);
+        var exitCode = await ServeRunAsync(request, answers, error, run, cancellationToken).ConfigureAwait(false);
 
         // The run has answered: nothing is said or cancelled for it after this, and each sign that settled before it is
         // held with what it said. Everything the run said where the machine that asked reads - why it was stopped, if it
@@ -689,6 +694,7 @@ public sealed class HostAgentService(
 
     private async Task<int> ServeRunAsync(
         HostAgentRequest request,
+        HostAnswers answers,
         TextWriter error,
         Func<string, string[], Dispatch, CancellationToken, Task<int>> run,
         CancellationToken cancellationToken)
@@ -716,7 +722,7 @@ public sealed class HostAgentService(
 
         try
         {
-            dispatch = Dispatch.Of(request);
+            dispatch = Dispatch.Of(request, answers);
         }
         catch (HarnessException ex)
         {
@@ -793,7 +799,7 @@ public sealed class HostAgentService(
 
         try
         {
-            using var document = JsonDocument.Parse(line, JsonDepth.Document);
+            using var document = JsonDepth.ParseDocument(line);
             var root = document.RootElement;
 
             if (root.ValueKind != JsonValueKind.Object)
@@ -820,10 +826,10 @@ public sealed class HostAgentService(
 
     /// <summary>
     /// Reads <paramref name="input"/> to its end, noting in <paramref name="heard"/> when anything was last read on it -
-    /// whatever follows the request is a beat, read as nothing else - and says the machine that asked has gone once the
-    /// input ends, or cannot be read.
+    /// whatever follows the request is a beat, and each of its <paramref name="lines"/> may be an answer too - and says the
+    /// machine that asked has gone once the input ends, or cannot be read.
     /// </summary>
-    private static async Task WatchInputAsync(TextReader input, StrongBox<long> heard, Gone gone, TimeProvider clock)
+    private static async Task WatchInputAsync(TextReader input, AnswerLines lines, StrongBox<long> heard, Gone gone, TimeProvider clock)
     {
         var buffer = new char[256];
         var failed = false;
@@ -831,9 +837,10 @@ public sealed class HostAgentService(
 
         try
         {
-            while (await input.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false) > 0)
+            while (await input.ReadAsync(buffer.AsMemory(), CancellationToken.None).ConfigureAwait(false) is > 0 and var read)
             {
                 Volatile.Write(ref heard.Value, clock.GetTimestamp());
+                lines.Read(buffer.AsSpan(0, read));
             }
 
             why = "the input it holds open here ended";
@@ -881,6 +888,36 @@ public sealed class HostAgentService(
             $"it wrote nothing on the input it holds open here for {Math.Ceiling(silence.TotalSeconds).ToString(CultureInfo.InvariantCulture)} s, where it "
             + "writes a beat while it is there",
             say: true).ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// Gathers what follows a request on its input into lines, however they are cut as they are read, and gives
+    /// <paramref name="answers"/> each whole one that answers a question of the request's command.
+    /// </summary>
+    /// <param name="nonce">The request's nonce; a request with none runs no command, and nothing answers it.</param>
+    /// <param name="answers">What waits for the answers.</param>
+    private sealed class AnswerLines(string? nonce, HostAnswers answers)
+    {
+        private readonly StringBuilder _line = new();
+
+        /// <summary>Takes the next characters read.</summary>
+        public void Read(ReadOnlySpan<char> read)
+        {
+            for (var end = read.IndexOf('\n'); end >= 0; end = read.IndexOf('\n'))
+            {
+                _line.Append(read[..end]);
+
+                if (!string.IsNullOrWhiteSpace(nonce) && HostAgentProtocol.TryReadAnswerLine(_line.ToString(), nonce, out var question, out var text))
+                {
+                    answers.Take(question, text);
+                }
+
+                _line.Clear();
+                read = read[(end + 1)..];
+            }
+
+            _line.Append(read);
+        }
     }
 
     /// <summary>

@@ -47,6 +47,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// <summary>What a run's record of affected tests is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string AffectedTestsKind = "the run's record of affected tests";
 
+    /// <summary>What a test step's proof of who broke its red tests is, as its refusals name it.</summary>
+    public const string ProofKind = "a test step's proof of who broke its red tests";
+
     /// <summary>What a run's issues owed its next round are, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string NextRoundKind = "the run's issues owed its next round";
 
@@ -76,6 +79,12 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>What the run's ledger of its folds is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldsKind = "the run's ledger of its folds";
+
+    /// <summary>What an agent's own change is, as an entry of that ledger took it and as its refusals and <see cref="RecordWritten"/> name it.</summary>
+    public const string OwnChangesKind = "what an agent changed itself";
+
+    /// <summary>What the log a fold's write writes itself down in is called where it cannot be read.</summary>
+    public const string FoldWritesKind = "what a fold's write wrote";
 
     /// <summary>What a fold family step's record is, as its refusals and <see cref="RecordWritten"/> name it.</summary>
     public const string FoldRecordKind = "a fold family step's record";
@@ -446,6 +455,44 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         return Read<FlowAffectedTestsFile>(orchestrator.AffectedTestsFile, AffectedTestsKind, affected => affected.Problem());
     }
 
+    /// <summary>
+    /// The run's record of affected tests, or why it cannot be read: the record null and the why set where the file is there
+    /// and does not read, both null where it is not there - for a reader that answers anyway and says so in its own words,
+    /// where <see cref="ReadAffectedTests"/> refuses the whole read. Read as that one reads it.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    public (FlowAffectedTestsFile? Affected, string? Why) ReadAffectedTestsOrWhy(OrchestratorLayout orchestrator)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+
+        var (affected, why, _) = ReadOrWhy<FlowAffectedTestsFile>(orchestrator.AffectedTestsFile, AffectedTestsKind, affected => affected.Problem(), () => JsonStateFile.Read<FlowAffectedTestsFile>(_fileSystem, orchestrator.AffectedTestsFile));
+        return (affected, why);
+    }
+
+    /// <summary>
+    /// A test step's proof of who broke its red tests (<see cref="FlowProof"/>), or why it cannot be read: the proof null and
+    /// the why set where the file is there and does not read, both null where it is not there - for the report, which says
+    /// so and answers anyway.
+    /// </summary>
+    /// <param name="file">The step's <c>proof.json</c>.</param>
+    public (FlowProof? Proof, string? Why) ReadProofOrWhy(string file)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+
+        var (proof, why, _) = ReadOrWhy<FlowProof>(file, ProofKind, proof => proof.Problem(), () => JsonStateFile.Read<FlowProof>(_fileSystem, file));
+        return (proof, why);
+    }
+
+    /// <summary>Writes a test step's proof of who broke its red tests whole, as each run of it ends; it is not told, for the step's output names it.</summary>
+    /// <param name="file">The step's <c>proof.json</c>.</param>
+    /// <param name="proof">The proof, which must be one.</param>
+    public void WriteProof(string file, FlowProof proof)
+    {
+        ArgumentException.ThrowIfNullOrWhiteSpace(file);
+        ArgumentNullException.ThrowIfNull(proof);
+        Write(file, ProofKind, proof, proof.Problem(), told: false);
+    }
+
     /// <summary>Writes the run's record of affected tests.</summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
     /// <param name="affected">The record, which must be one.</param>
@@ -583,14 +630,16 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
     /// <summary>
     /// The orchestrator entry as it ran, frozen, or null where the run holds none: read as this build reads one whichever
-    /// build froze it (<see cref="FrozenDefinition"/>).
+    /// build froze it (<see cref="FrozenDefinition"/>), what an earlier release froze that this build retired said to
+    /// <paramref name="dropped"/> where one is given.
     /// </summary>
     /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="dropped">Takes each sentence of what the read dropped (<see cref="FrozenDefinition.Dropped"/>); null says nothing.</param>
     /// <exception cref="HarnessException">The entry cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
-    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator)
+    public WorkflowDefinition? ReadDefinition(OrchestratorLayout orchestrator, Action<string>? dropped = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
-        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile));
+        return Read(orchestrator.DefinitionFile, DefinitionKind, _ => null, () => FrozenDefinition.Read(_fileSystem, orchestrator.DefinitionFile, dropped));
     }
 
     /// <summary>
@@ -889,8 +938,79 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         });
     }
 
+    /// <summary>What the entry <paramref name="id"/> of the run's ledger of its folds took of its agent's own change, or null where it keeps none.</summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <exception cref="HarnessException">The file cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
+    public Flow.FlowOwnChanges? ReadOwnChanges(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return Read<Flow.FlowOwnChanges>(orchestrator.OwnChangesFile(id), OwnChangesKind, changes => changes.Problem());
+    }
+
+    /// <summary>
+    /// Keeps <paramref name="changes"/> as what the entry <paramref name="id"/> of the run's ledger of its folds took of its
+    /// agent's own change, written whole. Its caller holds the run's own section and names the entry there after
+    /// (<see cref="UpdateFolds"/>), so one left by a crash between the two is no entry's, and the next entry of that id
+    /// writes its own over it.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The entry's id.</param>
+    /// <param name="changes">The change, which must read back.</param>
+    public void WriteOwnChanges(OrchestratorLayout orchestrator, string id, Flow.FlowOwnChanges changes)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        ArgumentNullException.ThrowIfNull(changes);
+        Write(orchestrator.OwnChangesFile(id), OwnChangesKind, changes, changes.Problem());
+    }
+
+    /// <summary>
+    /// Opens the log the write of the fold <paramref name="id"/> writes itself down in as it goes, with nothing in it: a
+    /// fold's write begins once, so a line already there is no entry's of this run's ledger.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The fold's id.</param>
+    internal DssHarness.Core.Agents.AppendLog OpenFoldWrites(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+
+        var path = orchestrator.FoldWritesFile(id);
+
+        _fileSystem.CreateDirectory(Path.GetDirectoryName(path)!);
+
+        var log = DssHarness.Core.Agents.AppendLog.Open(_fileSystem, path, batched: true);
+
+        try
+        {
+            log.Clear();
+            return log;
+        }
+        catch
+        {
+            log.Dispose();
+            throw;
+        }
+    }
+
+    /// <summary>
+    /// What the write of the fold <paramref name="id"/> wrote down of itself as it went, in order - what a crash tore of it
+    /// set aside - or none where it wrote nothing down.
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="id">The fold's id.</param>
+    /// <exception cref="HarnessException">A whole line cannot be read as one (<see cref="HarnessExit.Refused"/>), or the file cannot be read.</exception>
+    public IReadOnlyList<Flow.FlowFoldWrite> ReadFoldWrites(OrchestratorLayout orchestrator, string id)
+    {
+        ArgumentNullException.ThrowIfNull(orchestrator);
+        ArgumentException.ThrowIfNullOrWhiteSpace(id);
+        return ReadLog<Flow.FlowFoldWrite>(orchestrator.FoldWritesFile(id), FoldWritesKind, write => write.Problem(), batched: true);
+    }
+
     /// <summary>A fold family step's record, kept in its directory, or null where the directory holds none.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <exception cref="HarnessException">The record cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
     public Flow.FlowFoldRecord? ReadFoldRecord(string directory)
     {
@@ -899,7 +1019,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>Writes a fold family step's record whole, in its directory.</summary>
-    /// <param name="directory">The step's directory, or its target's for a step of others.</param>
+    /// <param name="directory">The step's directory, or its target's for a step of targets.</param>
     /// <param name="record">The record, which must be one.</param>
     public void WriteFoldRecord(string directory, Flow.FlowFoldRecord record)
     {
@@ -973,11 +1093,16 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>The records of a log a step's writer appends to, each whole line read as <paramref name="problem"/> says, or refused by its number.</summary>
-    private IReadOnlyList<T> ReadLog<T>(string path, string what, Func<T, string?> problem)
+    private IReadOnlyList<T> ReadLog<T>(string path, string what, Func<T, string?> problem, bool batched = false)
     {
         try
         {
-            return JsonStateFile.ReadLog<T>(_fileSystem, path, (read, _) => problem(read), (line, why) => Unreadable(path, what, $"line {line.ToString(System.Globalization.CultureInfo.InvariantCulture)}: {why}")).Records;
+            return JsonStateFile.ReadLog<T>(
+                _fileSystem,
+                path,
+                (read, _) => problem(read),
+                (line, why) => Unreadable(path, what, $"line {line.ToString(System.Globalization.CultureInfo.InvariantCulture)}: {why}"),
+                batched).Records;
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
         {
