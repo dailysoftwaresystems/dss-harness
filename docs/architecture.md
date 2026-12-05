@@ -3366,11 +3366,19 @@ device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the tex
 `PlatformPaths.Root`, and the directory above a path by `PlatformPaths.DirectoryAbove` from it, a file
 outside a tree read from its own (`UnfollowedFiles.OpenReadFrom`) and refused where that cannot be
 placed - and by which `PlatformPaths.MadeWhole` makes a place the user keeps credentials in whole as
-each system makes it, its last part trimmed as Windows trims one: `UserCredentials.Of` hands every
+each system makes it, its last part trimmed as Windows trims one, and never hands on a form every later
+reading would change: one Windows reads as another place (`PlatformPaths.ReadAsAnother`, the one test
+of it - made whole and read again its parts change, a last name ending in a dot or a space that only a
+separator after it kept, `~/.../` the home to every reader, `C:\x\gh \` `C:\x\gh`; or by `\\?\` or
+`\??\`, by which Windows keeps every name as spelt, a name it reads otherwise without that, `\\?\C:\x.`
+the directory `x.`) is no place. `UserCredentials.Of` hands every
 reader that one place, a configured one's and a variable's alike, and `UserCredentials.Problems`
 judges a configured one's as the configuration loads, which `AgentPolicy.RuleProblems` asks -
-one it cannot place refused, and a root or the home as each system makes it whole (`~/...`,
-`C:\ `); a variable naming a place on a device that is no drive and no share gives one no reader
+one it cannot place refused, a root or the home as each system makes it whole (`~/...`,
+`C:\ `), and one Windows reads as another; `RepositoryPaths.Problem` refuses the same of a host's
+`repositoryPath` where the host may run Windows, whose own readers drop the separator at its end
+(`LocalSyncTransport`'s main copy). A variable naming a place on a device that is no drive and no
+share, or one Windows reads as another, gives one no reader
 can tell (`HiddenPlace.Unplaced`), which no policy reads nor writes a rule of and no isolation
 hides - each reader asks `UserCredentials.UnplacedOf`: `AgentRunner` records a step over it `NotStarted`
 naming the variable, before any client, for every launch alike - a run's step, a side-task, a chat, the advisor,

@@ -14,6 +14,9 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class UserCredentialsTests
 {
+    /// <summary>What the door says, after an entry, of one Windows reads as another place.</summary>
+    private const string ReadAsAnother = "names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, which only the separator after it keeps: name a place whose names Windows keeps as they are spelt";
+
     /// <summary>
     /// The declared list is pinned whole - each place, what it holds, whether it is a directory, the files it leaves read,
     /// the one system it is on and whether its variable names a list - so a change in it is a change someone made; each
@@ -157,9 +160,8 @@ public sealed class UserCredentialsTests
 
     /// <summary>
     /// The places agentPolicy.hiddenPlaces names are added after the declared ones, never taking one away: under ~/ in the
-    /// home, a whole path as it is, a directory where it ends with a separator, else a file - a name Windows trims at a
-    /// path's end kept before the separator it ends with, so '~/.../' is that directory in the home and never the home
-    /// itself; one whole on another system alone is none of this machine's.
+    /// home, a whole path as it is, a directory where it ends with a separator, else a file; one whole on another system
+    /// alone is none of this machine's.
     /// </summary>
     [Fact]
     public void TheConfiguredPlaces_AreAddedAfterTheDeclaredOnes_NeverTakingOneAway()
@@ -167,7 +169,7 @@ public sealed class UserCredentialsTests
         using var home = new TempDirectory();
         using var elsewhere = new TempDirectory();
         var other = OperatingSystem.IsWindows() ? "/etc/vault/token" : @"C:\vault\token";
-        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { HiddenPlaces = ["~/.vault-token", "~/.config/sops/", "~/.../", elsewhere.Path + Path.DirectorySeparatorChar, Path.Combine(elsewhere.Path, "token"), other] } };
+        var config = new HarnessConfig { AgentPolicy = new AgentPolicyConfig { HiddenPlaces = ["~/.vault-token", "~/.config/sops/", elsewhere.Path + Path.DirectorySeparatorChar, Path.Combine(elsewhere.Path, "token"), other] } };
 
         var places = UserCredentials.Of(config, home.Path, PlatformId.Linux, _ => null);
         var declared = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Linux, _ => null);
@@ -177,7 +179,6 @@ public sealed class UserCredentialsTests
             [
                 (Path.Combine(home.Path, ".vault-token"), false),
                 (Path.Combine(home.Path, ".config", "sops"), true),
-                (Path.Combine(home.Path, "..."), true),
                 (elsewhere.Path, true),
                 (Path.Combine(elsewhere.Path, "token"), false),
             ],
@@ -235,13 +236,46 @@ public sealed class UserCredentialsTests
     }
 
     /// <summary>
+    /// On Windows a place a tool's variable names in a form Windows reads as another place wherever it is read whole - a
+    /// last name ending in a space that only the separator after it keeps, which every reader handed it would trim to the
+    /// directory above; a name after '\\?\', by which the tool reads it as spelt, that every reader handed it without that
+    /// would trim - is handed as it is spelt, no reader able to tell it, with why in words that name the variable; one whose
+    /// names Windows keeps, an inner name ending in a space among them, is the place it names.
+    /// </summary>
+    [Fact]
+    public void OnWindows_AVariablesPlaceWindowsReadsAsAnother_IsUnplaced_NamingTheVariable()
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows trims a name's dots and spaces.");
+
+        using var home = new TempDirectory();
+        const string Gh = @"C:\x\gh \";
+        const string Cargo = @"\\?\C:\x.";
+        const string GhWhy = @"GH_CONFIG_DIR names 'C:\x\gh \', which Windows reads as another place wherever it is read whole, so gh's login there cannot be hidden";
+        const string CargoWhy = @"CARGO_HOME names '\\?\C:\x.', which Windows reads as another place wherever it is read whole, so Cargo's registry tokens there cannot be hidden";
+        var variables = new Dictionary<string, string>(StringComparer.Ordinal) { ["GH_CONFIG_DIR"] = Gh, ["CARGO_HOME"] = Cargo, ["DOCKER_CONFIG"] = @"C:\y\docker " };
+
+        var places = UserCredentials.Of(new HarnessConfig(), home.Path, PlatformId.Windows, name => variables.GetValueOrDefault(name));
+
+        Assert.Equal(
+            [
+                (Gh, true, GhWhy),
+                (@"C:\y\docker \config.json", false, (string?)null),
+                (Cargo + @"\credentials.toml", false, CargoWhy),
+                (Cargo + @"\credentials", false, CargoWhy),
+            ],
+            places.Where(place => !place.Path.StartsWith(home.Path, StringComparison.Ordinal)).Select(place => (place.Path, place.Directory, place.Unplaced)));
+    }
+
+    /// <summary>
     /// agentPolicy.hiddenPlaces is refused given empty - leaving it out adds none - and each entry that names no one place
     /// from the root, a drive or the home, climbs with '..', holds a pattern, names a device that is no drive and no share -
     /// a volume by its number, a pipe, the object manager's own tree - whose place the words policy could not tell, or is a
     /// root or the home itself as each system makes it whole, its '.' parts read as nothing and its last part as Windows
     /// trims it of dots and spaces - a Windows root in every spelling it reads as whole, a share's and by a device's prefix
-    /// too - by its whole sentence; each whole place, under ~/ or from a root or a drive, by a device's prefix or not,
-    /// reads, '~/.../' a directory in the home.
+    /// too - or names a place Windows reads as another wherever it is read whole, a last name ending in a dot or a space that
+    /// only the separator after it keeps ('~/.../' the home to every reader handed it, 'C:\ \' the drive), by its whole
+    /// sentence; each whole place, under ~/ or from a root or a drive, by a device's prefix or not, reads, a last name
+    /// Windows trims alike wherever it reads it ('C:\secrets.') among them.
     /// </summary>
     [Fact]
     public void TheKey_IsRefusedGivenEmpty_AndEachEntryThatNamesNoOnePlace()
@@ -250,7 +284,7 @@ public sealed class UserCredentialsTests
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig()));
         Assert.Empty(UserCredentials.Problems(new AgentPolicyConfig
         {
-            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "~/.../", "/etc/secrets/", @"C:\secrets\token", @"\\.\C:\secrets\token", @"\\.\UNC\machine.invalid\share\token"],
+            HiddenPlaces = ["~/.vault-token", "~/./.netrc", "~/x./", "/etc/secrets/", @"C:\secrets\token", @"C:\secrets.", @"C:\secrets\gh \hosts.yml", @"\\.\C:\secrets\token", @"\\.\C:\secrets.", @"\\.\UNC\machine.invalid\share\token"],
         }));
         Assert.Equal(
             ["agentPolicy.hiddenPlaces is given empty: leave the key out to hide no place but the declared ones"],
@@ -283,6 +317,13 @@ public sealed class UserCredentialsTests
                 "agentPolicy.hiddenPlaces[23] '~/...' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 "agentPolicy.hiddenPlaces[24] '~/. ' is the home itself, which holds the trees an agent works in: name the places inside it that hold credentials",
                 @"agentPolicy.hiddenPlaces[25] '\\.\C:' is a root itself, which holds the trees an agent works in: name the places inside it that hold credentials",
+                "agentPolicy.hiddenPlaces[26] '~/.../' " + ReadAsAnother,
+                "agentPolicy.hiddenPlaces[27] '~/ /' " + ReadAsAnother,
+                @"agentPolicy.hiddenPlaces[28] 'C:\ \' " + ReadAsAnother,
+                @"agentPolicy.hiddenPlaces[29] '\\machine.invalid\share\ \' " + ReadAsAnother,
+                @"agentPolicy.hiddenPlaces[30] 'C:\secrets\gh \' " + ReadAsAnother,
+                @"agentPolicy.hiddenPlaces[31] '\\.\C:\secrets\a..\' " + ReadAsAnother,
+                @"agentPolicy.hiddenPlaces[32] '\\?\C:\secrets.' holds a pattern, which names no one place: name each place whole",
             ],
             UserCredentials.Problems(new AgentPolicyConfig
             {
@@ -292,6 +333,7 @@ public sealed class UserCredentialsTests
                     @"\\.\pipe\secret", "//./GLOBALROOT/Device/HarddiskVolume3/secret", @"\\.\Volume{00000000-0000-0000-0000-000000000000}\secrets",
                     "~/.", "~/./", "/.", @"C:\.", @"\\.\C:\.", @"\\machine.invalid\share\.",
                     @"C:\ ", @"C:\...", @"\\.\C:\...", @"\\machine.invalid\share\ ", "~/...", "~/. ", @"\\.\C:",
+                    "~/.../", "~/ /", @"C:\ \", @"\\machine.invalid\share\ \", @"C:\secrets\gh \", @"\\.\C:\secrets\a..\", @"\\?\C:\secrets.",
                 ],
             }));
     }

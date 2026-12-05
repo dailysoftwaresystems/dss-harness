@@ -1716,7 +1716,7 @@ public sealed class AgentIsolationTests
         var isolation = new AgentIsolation(new FixedIsolationPlatform(availability), kit.Harness.GitClient, kit.Harness.FileSystem, new HomedPlatform(home.Path), Variable, pins);
         var ground = SideTaskPolicy.Ground(layout, config, [], UserCredentials.Of(config, home.Path, new HostPlatform().Current, Variable));
         const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
-        const string Remedy = "set the variable to the place on a drive or a share, or unset it, before this tool starts";
+        const string Remedy = "set the variable to a place on a drive or a share whose names Windows keeps as they are spelt, or unset it, before this tool starts";
 
         using var isolated = await isolation.ForLaunchAsync(config, ground, kit.Main, SideTaskLayout.Of(layout, "one").Directory, Token);
         using var legs = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);

@@ -92,12 +92,17 @@ public sealed partial class AgentPolicyTests
     /// <summary>
     /// A place the user keeps credentials in that no reader can tell - a variable naming it on a device that is no drive and
     /// no share - leaves the policy made, never thrown, and every path a file tool asks about refused in its words, naming
-    /// the variable: none could be told to lie outside it.
+    /// the variable: none could be told to lie outside it. Windows' policy among them, which reads a device's prefix and
+    /// could not resolve such a place.
     /// </summary>
-    [Fact]
-    public void APlaceTheUserKeepsCredentialsInThatNoReaderCanTell_RefusesEveryPath_NamingItsVariable()
+    [Theory]
+    [InlineData(PlatformId.Linux)]
+    [InlineData(PlatformId.Windows)]
+    public void APlaceTheUserKeepsCredentialsInThatNoReaderCanTell_RefusesEveryPath_NamingItsVariable(PlatformId platform)
     {
-        using var ground = Ground();
+        Assert.SkipWhen(platform == PlatformId.Windows && !OperatingSystem.IsWindows(), "Only Windows reads a device's prefix as a place it cannot tell.");
+
+        using var ground = Ground(platform);
         const string Why = @"GNUPGHOME names '\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg', on a device that is no drive and no share, whose place its text cannot tell, so GnuPG's private keys there cannot be hidden";
         var policy = ground.Policy(credentialPlaces: [new HiddenPlace(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\gnupg\secring.gpg", Directory: false) { Unplaced = Why }]);
         var denied = new AgentPolicyAnswer.Denied("the user's credentials", AgentPolicySource.Builtin, Why);

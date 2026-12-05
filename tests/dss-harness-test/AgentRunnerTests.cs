@@ -1071,7 +1071,7 @@ public sealed class AgentRunnerTests
 
         var result = await Runner(client).RunAsync(step, events: null, TestContext.Current.CancellationToken);
 
-        var said = $"The step's agent was not started: {Why}: set the variable to the place on a drive or a share, or unset it, before this tool starts.";
+        var said = $"The step's agent was not started: {Why}: set the variable to a place on a drive or a share whose names Windows keeps as they are spelt, or unset it, before this tool starts.";
         Assert.Equal((AgentRunStatus.NotStarted, AgentNotStartedBecause.ConfigurationWrong, said), (result.Status, result.NotStartedBecause, result.Error));
         Assert.Null(client.Run);
         Assert.Equal((AgentRunStatus.NotStarted, said), (ReadResult(temp).Status, ReadResult(temp).Error));

@@ -12,7 +12,10 @@ namespace DssHarness.Core.Configuration;
 /// is kept identical to the repository, and everything else in the directory would have to go - a root in every spelling
 /// Windows reads as whole (<see cref="PlatformPaths.MayNameAWindowsRoot"/>), a drive's or a share's by a device's prefix
 /// too, and a path from a root its text cannot place (<c>\\?\GLOBALROOT\...</c>), which may be one; and where the host may
-/// run Windows, a home or a root followed by a last part Windows trims away (<c>~/...</c>, <c>C:\ </c>).
+/// run Windows, a home or a root followed by a last part Windows trims away (<c>~/...</c>, <c>C:\ </c>), and a place
+/// Windows reads as another wherever it is read whole (<see cref="PlatformPaths.ReadAsAnother"/>): the host's readers drop
+/// the separator that kept a last name ending in a dot or a space, so <c>~/.../</c> is the home and <c>C:\x\...\</c>
+/// <c>C:\x</c> there.
 /// </remarks>
 public static class RepositoryPaths
 {
@@ -53,9 +56,17 @@ public static class RepositoryPaths
             return "has a '.' or '..' segment; name the directory directly";
         }
 
-        return !(isHome || isRoot) ? null
-            : allowWindowsPaths && PlatformPaths.WindowsRoot(path) is null
+        if (isHome || isRoot)
+        {
+            return allowWindowsPaths && PlatformPaths.WindowsRoot(path) is null
                 ? "starts from a root its text cannot place, no drive's, share's or volume's; name the directory from a drive or a share"
                 : "is a home or root directory; name a directory of its own for the copy";
+        }
+
+        // The host's own readers make it whole, its separator at the end dropped: ~/.../ would be the home there, C:\x\...\
+        // C:\x - which the copy, kept identical to the repository, would empty of everything else.
+        return allowWindowsPaths && PlatformPaths.ReadAsAnother(path, windows: true)
+            ? @"names a place Windows reads as another wherever it is read whole - a last name ending in a dot or a space, or a name after \\?\ that Windows reads otherwise without it; name a directory whose names Windows keeps as they are spelt"
+            : null;
     }
 }
