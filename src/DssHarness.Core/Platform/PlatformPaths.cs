@@ -246,13 +246,17 @@ public static class PlatformPaths
     /// macOS from <c>/</c>, its parts as they take them. No separator at its end but a drive's root's. Null where it is not
     /// whole in that form - relative, rooted at no drive, from a drive with no separator but by a device's prefix, which is
     /// never read from a current directory (<c>\\.\C:</c> is <c>C:\</c>) - names a device that is no drive and no share, or
-    /// is a form Windows reads as another place (<see cref="ReadAsAnother"/>), which no reader can be handed. The one
-    /// reading of a place the user keeps credentials in, configured or named by a variable, that every reader is handed and
-    /// every check of one judges, on whichever machine reads it: what it answers, every later reading leaves as it is.
+    /// is a form Windows reads as another place (<see cref="ReadAsAnother"/>), which no reader can be handed. A directory
+    /// (<paramref name="directory"/>) is read as every program reading what it holds reads it, before the separator that
+    /// program adds (<see cref="NamesOnWindows"/>): <c>C:\x\gh.</c> is <c>C:\x\gh</c>, and <c>C:\x\gh </c> and
+    /// <c>C:\x\gh..</c>, whose last names that separator keeps, are forms Windows reads as another place. The one reading of
+    /// a place the user keeps credentials in, configured or named by a variable, that every reader is handed and every check
+    /// of one judges, on whichever machine reads it: what it answers, every later reading leaves as it is.
     /// </summary>
     /// <param name="path">The path as it is spelt.</param>
     /// <param name="windows">Whether it is made whole as Windows makes one; else as Linux and macOS do.</param>
-    public static string? MadeWhole(string path, bool windows)
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    public static string? MadeWhole(string path, bool windows, bool directory)
     {
         ArgumentNullException.ThrowIfNull(path);
 
@@ -261,24 +265,27 @@ public static class PlatformPaths
             return path.StartsWith('/') ? "/" + string.Join('/', PartsBelow(path, windows: false)) : null;
         }
 
-        return WholeOnWindows(path) is (var whole, Another: false) ? whole : null;
+        return WholeOnWindows(path, directory) is (var whole, Another: false) ? whole : null;
     }
 
     /// <summary>
     /// Whether the system <paramref name="windows"/> says reads <paramref name="path"/>, made whole, as another place than
     /// the one it names wherever a reader is handed it (<see cref="MadeWhole"/>): never Linux or macOS, which keep every name
-    /// as it is spelt; Windows where it is whole there - from a drive or a share, a device's prefix naming either, or from
-    /// the home (<c>~/</c>), its names read from it - and either its last name made whole ends in a dot or a space, kept by
-    /// the separator after it, which a whole path is never handed with, so every reader trims it to the place above
-    /// (<c>~/.../</c>, <c>C:\ \</c>, <c>C:\x\gh \</c>: the home, the drive, <c>C:\x\gh</c>), or it is spelt by
-    /// <c>\\?\</c> or <c>\??\</c>, by which Windows reads every name as it is spelt, and a name after that is one Windows
-    /// reads otherwise without it - trimmed, a <c>.</c> or a <c>..</c>, or holding a <c>/</c> (<c>\\?\C:\x.</c> names
-    /// the directory <c>x.</c>, <c>C:\x.</c> names <c>x</c>). The one test of a form Windows reads as another place: no
-    /// reader is handed one, and every door that reads a place refuses one.
+    /// as it is spelt; Windows where it reads its names from a root - a drive or a share, a device's prefix naming either,
+    /// the home (<c>~/</c>), or the root of whichever drive it is read on (<c>\x</c>, <c>/x</c>) - and either its last name
+    /// made whole ends in a dot or a space, kept by the separator after it, which a whole path is never handed with, so
+    /// every reader trims it to the place above (<c>~/.../</c>, <c>C:\ \</c>, <c>/ /</c>, <c>C:\x\gh \</c>: the home, the
+    /// drive, the drive it is read on, <c>C:\x\gh</c>) - a directory's (<paramref name="directory"/>) by the separator
+    /// every program reading what it holds adds after it (<see cref="NamesOnWindows"/>), so <c>C:\x\gh </c> is one too -
+    /// or it is spelt by <c>\\?\</c> or <c>\??\</c>, by which Windows reads every name as it is spelt, and a name after
+    /// that is one Windows reads otherwise without it - trimmed, a <c>.</c> or a <c>..</c>, or holding a <c>/</c>
+    /// (<c>\\?\C:\x.</c> names the directory <c>x.</c>, <c>C:\x.</c> names <c>x</c>). The one test of a form Windows
+    /// reads as another place: no reader is handed one, and every door that reads a place refuses one.
     /// </summary>
     /// <param name="path">The path as it is spelt.</param>
     /// <param name="windows">Whether it is read as Windows reads it; else as Linux and macOS read it.</param>
-    public static bool ReadAsAnother(string path, bool windows)
+    /// <param name="directory">Whether it names a directory, which programs join names to; else a file, opened as it is spelt.</param>
+    public static bool ReadAsAnother(string path, bool windows, bool directory)
     {
         ArgumentNullException.ThrowIfNull(path);
 
@@ -287,14 +294,28 @@ public static class PlatformPaths
             return false;
         }
 
-        return IsHomeRelative(path) ? Changes(PartsBelow(path[2..], windows: true)) : WholeOnWindows(path) is { Another: true };
+        // From the home, or from the root of whichever drive it is read on, its names are read as below any root.
+        var below = IsHomeRelative(path) ? 2 : WindowsRoot(path) is { Length: 1 } ? 1 : -1;
+
+        return below >= 0
+            ? Changes(NamesOnWindows(path[below..], directory))
+            : WholeOnWindows(path, directory) is { Another: true };
     }
+
+    /// <summary>
+    /// The names of <paramref name="below"/>, a path below its root, as Windows takes them (<see cref="PartsBelow"/>); a
+    /// directory's (<paramref name="directory"/>) as every program that reads what it holds reaches them, the separator it
+    /// joins a name with after the last, which Windows then reads as it reads an inner name: <c>gh.</c> is <c>gh</c>, and
+    /// <c>gh </c> and <c>gh..</c> keep their dots and spaces.
+    /// </summary>
+    private static List<string> NamesOnWindows(string below, bool directory)
+        => PartsBelow(directory ? below + '\\' : below, windows: true);
 
     /// <summary>
     /// <paramref name="path"/> made whole as Windows makes it (<see cref="MadeWhole"/>), and whether Windows reads that as
     /// another place than the one it names (<see cref="ReadAsAnother"/>); null where it is not whole there.
     /// </summary>
-    private static (string Whole, bool Another)? WholeOnWindows(string path)
+    private static (string Whole, bool Another)? WholeOnWindows(string path, bool directory)
     {
         if (WindowsUndeviced(path) is not { } plain || WindowsRoot(plain) is not { } root)
         {
@@ -310,7 +331,7 @@ public static class PlatformPaths
         }
 
         var below = plain[root.Length..];
-        var parts = PartsBelow(below, windows: true);
+        var parts = NamesOnWindows(below, directory);
         var whole = drive ? root[..2] + '\\' : root.Replace('/', '\\');
 
         // By \\?\ or \??\ Windows reads every name as it is spelt - as .NET does - and a '/' as part of a name; by any other

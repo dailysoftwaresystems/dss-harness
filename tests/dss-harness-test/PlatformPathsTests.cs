@@ -246,7 +246,7 @@ public sealed class PlatformPathsTests
     [InlineData(@"C:\x", false, null)]
     [InlineData("x", false, null)]
     public void APathMadeWhole_IsAsItsSystemMakesAWholePathOfItsText(string path, bool windows, string? whole)
-        => Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows));
+        => Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows, directory: false));
 
     /// <summary>
     /// What a path on a drive or a share is made whole as is what Windows itself makes of it, its separator at the end left
@@ -308,13 +308,82 @@ public sealed class PlatformPathsTests
         var again = Path.TrimEndingDirectorySeparator(Path.GetFullPath(whole));
         var another = !string.Equals(whole, again, StringComparison.Ordinal);
 
-        Assert.Equal(another ? null : whole, PlatformPaths.MadeWhole(path, windows: true));
-        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows: true));
+        Assert.Equal(another ? null : whole, PlatformPaths.MadeWhole(path, windows: true, directory: false));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows: true, directory: false));
+    }
+
+    /// <summary>
+    /// A directory is made whole as every program that reads what it holds reaches it - a name joined after its last, as
+    /// gh joins hosts.yml to GH_CONFIG_DIR - and so as Windows reads that path, which keeps a last name ending in a space or
+    /// in two dots ('gh ', 'gh..') and reads one ending in one dot after anything else without it ('gh.' is 'gh'): where
+    /// Windows, reading that again whole, leaves it as it is, it is the place; where it does not, the directory is one
+    /// Windows reads as another place, and none is made of it.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\gh ")]
+    [InlineData(@"C:\x\gh..")]
+    [InlineData(@"C:\x\gh. ")]
+    [InlineData(@"C:\x\gh.")]
+    [InlineData(@"C:\x\gh")]
+    [InlineData(@"C:\x\gh\")]
+    [InlineData(@"C:\x\gh \")]
+    [InlineData(@"C:\x\...")]
+    [InlineData(@"C:\x\a .")]
+    [InlineData(@"C:\x\a. .")]
+    [InlineData(@"C:\a \b")]
+    [InlineData(@"C:\a..\b")]
+    [InlineData(@"C:\")]
+    [InlineData("C:/x/gh /")]
+    public void ADirectoryMadeWhole_IsWhatWindowsMakesOfANameJoinedAfterIt(string path)
+    {
+        Assert.SkipUnless(OperatingSystem.IsWindows(), "Only Windows makes a whole path of its own by these rules.");
+
+        var whole = Path.TrimEndingDirectorySeparator(Path.GetFullPath(path + @"\"));
+        var again = Path.TrimEndingDirectorySeparator(Path.GetFullPath(whole));
+        var another = !string.Equals(whole, again, StringComparison.Ordinal);
+
+        Assert.Equal(another ? null : whole, PlatformPaths.MadeWhole(path, windows: true, directory: true));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows: true, directory: true));
+    }
+
+    /// <summary>
+    /// A directory is judged as every program reading what it holds reaches it, its last name read as an inner one, before
+    /// the separator that program joins a name with: on Windows 'C:\x\gh ', 'C:\x\gh..' and 'C:\x\gh. ' are read as another
+    /// place and made into none, 'C:\x\gh.' is 'C:\x\gh', from a drive, a device's prefix, the home or the root of whichever
+    /// drive reads it alike; a drive with no separator stays read from a current directory, whole in no form; Linux and
+    /// macOS keep every name as spelt.
+    /// </summary>
+    [Theory]
+    [InlineData(@"C:\x\gh ", true, null, true)]
+    [InlineData(@"C:\x\gh..", true, null, true)]
+    [InlineData(@"C:\x\gh. ", true, null, true)]
+    [InlineData(@"C:\x\gh.", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh\", true, @"C:\x\gh", false)]
+    [InlineData(@"C:\x\gh \", true, null, true)]
+    [InlineData(@"C:\x\...", true, null, true)]
+    [InlineData(@"C:\", true, @"C:\", false)]
+    [InlineData("C:", true, null, false)]
+    [InlineData(@"\\.\C:", true, @"C:\", false)]
+    [InlineData(@"\\.\C:\x.", true, @"C:\x", false)]
+    [InlineData(@"\\?\C:\x", true, @"C:\x", false)]
+    [InlineData(@"\\?\C:\x.", true, null, true)]
+    [InlineData("~/x ", true, null, true)]
+    [InlineData("~/x.", true, null, false)]
+    [InlineData("/srv/repo..", true, null, true)]
+    [InlineData("/srv/repo.", true, null, false)]
+    [InlineData("/home/u/x ", false, "/home/u/x ", false)]
+    [InlineData("/home/u/x..", false, "/home/u/x..", false)]
+    public void ADirectory_IsJudgedAsEveryProgramReadingItReachesIt(string path, bool windows, string? whole, bool another)
+    {
+        Assert.Equal(whole, PlatformPaths.MadeWhole(path, windows, directory: true));
+        Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows, directory: true));
     }
 
     /// <summary>
     /// A path is read by Windows as another place than the one it names wherever a reader is handed it made whole: where its
-    /// last name made whole ends in a dot or a space, kept by a separator after it, from a drive, a share or the home; or by
+    /// last name made whole ends in a dot or a space, kept by a separator after it, from a drive, a share, the home or the
+    /// root of whichever drive reads it ('/ /' that root); or by
     /// '\\?\' or '\??\', by which Windows reads every name as spelt, where a name is one Windows reads otherwise without it -
     /// trimmed, a '.', or holding a '/'. Never one Linux or macOS reads, nor one Windows reads whole in no form, nor one
     /// whose names Windows keeps - a last name trimmed alike by every reading, a device's '\\.\' or a '/' prefix tidied as a
@@ -349,12 +418,16 @@ public sealed class PlatformPathsTests
     [InlineData("~/x/", true, false)]
     [InlineData("~/", true, false)]
     [InlineData(@"\\?\Volume{00000000-0000-0000-0000-000000000000}\x.", true, false)]
-    [InlineData("/home/u/.../", true, false)]
+    [InlineData("/home/u/.../", true, true)]
+    [InlineData("/ /", true, true)]
+    [InlineData(@"\x \", true, true)]
+    [InlineData("/home/u/x.", true, false)]
+    [InlineData("/home/u/x/", true, false)]
     [InlineData("x/.../", true, false)]
     [InlineData("~/.../", false, false)]
     [InlineData("/home/u/x. /", false, false)]
     public void APath_IsReadAsAnother_WhereWindowsReadsItsWholeFormAsAnotherPlace(string path, bool windows, bool another)
-        => Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows));
+        => Assert.Equal(another, PlatformPaths.ReadAsAnother(path, windows, directory: false));
 
     /// <summary>
     /// The directory a path is in is read from its root as this machine reads it: up to its last separator, never shorter
