@@ -242,9 +242,9 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
         try
         {
-            // Windows measures a volume through its root, and refuses a longer path; elsewhere the call
-            // answers for any path on the filesystem.
-            var drive = new DriveInfo(OperatingSystem.IsWindows() ? Path.GetPathRoot(existing) ?? existing : existing);
+            // Windows measures a volume through its root (PlatformPaths.Root), and refuses a longer path - and a path whose
+            // root its text cannot place; elsewhere the call answers for any path on the filesystem.
+            var drive = new DriveInfo(OperatingSystem.IsWindows() ? PlatformPaths.Root(existing) ?? existing : existing);
 
             return new DiskSpace(drive.AvailableFreeSpace, drive.TotalSize, MountOf(existing));
         }
@@ -299,7 +299,7 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
         {
             // In upper case, as Windows spells a drive: as a path spelled it - 'c:\' where somebody typed it so - one drive
             // would be two filesystems to everything that keys room by its name.
-            return (Path.GetPathRoot(path) ?? path).ToUpperInvariant();
+            return (PlatformPaths.Root(path) ?? path).ToUpperInvariant();
         }
 
         try

@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>
@@ -129,10 +131,16 @@ internal abstract class HeldLinkWalk
         /// <summary>How many names are still to be walked, the marks of links being followed not among them.</summary>
         public int Names { get; set; }
 
-        /// <summary>The root of <paramref name="whole"/>, the names below it put before the rest.</summary>
+        /// <summary>
+        /// The root of <paramref name="whole"/>, as this system reads it (<see cref="PlatformPaths.Root"/>), the names below it
+        /// put before the rest; one from a root its text cannot place is hidden whole, for nothing on it can be walked.
+        /// </summary>
         public Place Begin(string whole)
         {
-            var root = Path.GetPathRoot(whole)!;
+            if (PlatformPaths.Root(whole) is not { } root)
+            {
+                return new Place(whole, whole, Hidden: true, PathKind.None);
+            }
 
             Names += LinkWalk.Put(whole[root.Length..], rest);
 
@@ -333,9 +341,15 @@ internal abstract class HeldLinkWalk
         /// </summary>
         private Place Mounted(LinkTarget target, string step, string named, HeldDirectory parent, string name, bool asked)
         {
-            // What the link says starts with Windows' own \??\, which a path opened by Win32 spells \\?\.
+            // What the link says starts with Windows' own \??\, which a path opened by Win32 spells \\?\; its root read as every
+            // root is (PlatformPaths.Root), and one that names no volume by its number hidden, as nothing on it can be walked.
             var spelt = @"\\?\" + target.Path[4..];
-            var root = Path.GetPathRoot(spelt)!;
+
+            if (PlatformPaths.Root(spelt) is not { } root)
+            {
+                return new Place(step, named, Hidden: true, PathKind.None);
+            }
+
             var volume = Volume(root, step, named);
 
             if (volume.Hidden)

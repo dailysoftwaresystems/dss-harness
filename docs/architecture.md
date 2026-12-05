@@ -195,7 +195,11 @@ leading back to one still being followed end it, as a cycle, raised as an `IOExc
 type (`LinkCycleException`) for a reader that answers a cycle otherwise. `LinkPaths.Resolve` follows them by
 paths for whoever asks, telling each link it follows where asked, and where it leads, as it ends following
 it; `HiddenPlaces` walks a path that isolated work wrote the same way, by
-handles (`HeldLinkWalk`). On Linux and macOS what a link says is taken a name at a time, as the
+handles (`HeldLinkWalk`). Both begin at the path's root as this system reads it (`PlatformPaths.Root`,
+the one reading of a root here, on Windows `PlatformPaths.WindowsRoot`: a share by a device's prefix
+by `UNC` in any case, where .NET's own reading takes only upper case and roots any other device at its
+first name), and a path from a root its text cannot place - the object manager's own, a pipe's - is
+hidden as it is spelt, nothing on it walked. On Linux and macOS what a link says is taken a name at a time, as the
 system takes it, so a `..` in it goes up from where the walk then is, whatever the link is called;
 Windows takes a `..` out before it follows anything. On Windows
 one reader says what a link says, of the link itself, and whether it is from where the link is
@@ -3396,7 +3400,13 @@ takes a client. A path is decided as asked and as resolved, its home expanded - 
 device prefix (`\\?\`, `\\.\`, `\??\`, in either separator) dropped from the text and from what
 `Path.GetFullPath` makes of it, one naming no drive and no share undecided
 (`PlatformPaths.WindowsUndeviced`, the one reading of a path by a device's prefix, whose
-`PlatformPaths.WindowsRoot` reads a root by it), and a shell's spelling
+`PlatformPaths.WindowsRoot` reads a root by it - every root the tool reads on this machine is read by
+`PlatformPaths.Root`, a file outside a tree read from its own (`UnfollowedFiles.OpenReadFrom`) and
+refused where that cannot be placed - and by which `UserCredentials.Of` hands every
+reader a configured hidden place, `SpeltPath.Machine` tells a share, `OpenedFiles` reads a path
+Windows answers whole and `WslDiskImages.Plain` a disk's registered directory; a hidden place
+it cannot place is refused as the configuration loads, by `UserCredentials.Problems`, which
+`AgentPolicy.RuleProblems` asks), and a shell's spelling
 of a drive (`/c/x`, `/cygdrive/c/x`, `/mnt/c/x`) read both as the drive and as the directory it
 names on the current drive, each decided and the action allowed only where both are
 (`AgentPolicy.Spelled`, `AgentPolicy.Plain`) - and a refusal's places compare in any case on every

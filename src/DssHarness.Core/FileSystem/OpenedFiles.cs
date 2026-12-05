@@ -25,12 +25,6 @@ internal static class OpenedFiles
     /// <summary>FILE_NAME_NORMALIZED and VOLUME_NAME_DOS: the path as its drive letter or share names it, every link followed.</summary>
     private const uint NormalizedDosName = 0;
 
-    /// <summary>The prefix Windows puts before a drive path it answers whole.</summary>
-    private const string DevicePrefix = @"\\?\";
-
-    /// <summary>The prefix Windows puts before a share's path it answers whole, which stands for the share's own <c>\\</c>.</summary>
-    private const string SharePrefix = @"\\?\UNC\";
-
     /// <summary>PROC_PIDFDVNODEPATHINFO: what <c>proc_pidfdinfo</c> answers of a descriptor on a vnode, its path among it.</summary>
     private const int VnodePathInfo = 2;
 
@@ -129,9 +123,9 @@ internal static class OpenedFiles
 
             var named = new string(buffer, 0, (int)length);
 
-            return named.StartsWith(SharePrefix, StringComparison.OrdinalIgnoreCase) ? @"\\" + named[SharePrefix.Length..]
-                : named.StartsWith(DevicePrefix, StringComparison.Ordinal) ? named[DevicePrefix.Length..]
-                : named;
+            // Answered whole by a device's prefix - \\?\C:\ or \\?\UNC\ - and read as every such prefix is: the drive's or the
+            // share's path (PlatformPaths.WindowsUndeviced); one naming neither is kept as Windows gave it.
+            return PlatformPaths.WindowsUndeviced(named) ?? named;
         }
     }
 

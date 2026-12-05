@@ -1,3 +1,5 @@
+using DssHarness.Core.Platform;
+
 namespace DssHarness.Core.FileSystem;
 
 /// <summary>Where paths lead. What is at each place on the way is asked once, whether something is there or not.</summary>
@@ -24,13 +26,21 @@ internal sealed class RealPaths(IFileSystem fileSystem)
         return IsShort(place) && At(place) is (not PathKind.Link, var named) ? named : place;
     }
 
-    /// <summary>Where <paramref name="path"/> leads, each link followed as far as something is there, and as it is spelt from there on.</summary>
+    /// <summary>
+    /// Where <paramref name="path"/> leads, each link followed as far as something is there, and as it is spelt from there on:
+    /// from its root as this system reads it (<see cref="PlatformPaths.Root"/>), and as it is spelt where its text cannot
+    /// place that root, as nothing is looked at there.
+    /// </summary>
     /// <param name="path">A whole path.</param>
     public string Of(string path)
     {
         ArgumentNullException.ThrowIfNull(path);
 
-        var at = Path.GetPathRoot(path) ?? string.Empty;
+        if (PlatformPaths.Root(path) is not { } at)
+        {
+            return path;
+        }
+
         var names = path[at.Length..].Split(
             [Path.DirectorySeparatorChar, Path.AltDirectorySeparatorChar],
             StringSplitOptions.RemoveEmptyEntries);

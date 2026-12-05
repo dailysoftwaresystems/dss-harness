@@ -650,15 +650,15 @@ public sealed class IsolatedFilesTests
 
         using var held = PhaseIsolation.Enter(new ProcessIsolation(new PassThroughMechanism(), profile));
 
-        foreach (var elsewhere in new[] { @"\\machine.invalid\other", @"\\other.invalid\share", @"\\?\UNC\machine.invalid\other", @"\\?\Mup\machine.invalid\share" })
+        foreach (var elsewhere in new[] { @"\\machine.invalid\other", @"\\other.invalid\share", @"\\?\UNC\machine.invalid\other", @"\\?\Mup\machine.invalid\share", @"\\?\GLOBALROOT\Device\Mup\machine.invalid\share" })
         {
             Assert.False(files.DirectoryExists(elsewhere));
         }
 
         Assert.Empty(asked.Of);
 
-        // Its root is what is held, the one place taken as it is.
-        foreach (var own in new[] { @"\\machine.invalid\share", @"\\MACHINE.invalid\SHARE", @"\\?\UNC\machine.invalid\share" })
+        // Its root is what is held, the one place taken as it is, by every spelling of the share.
+        foreach (var own in new[] { @"\\machine.invalid\share", @"\\MACHINE.invalid\SHARE", @"\\?\UNC\machine.invalid\share", @"\\?\unc\machine.invalid\share" })
         {
             Assert.False(files.DirectoryExists(own));
             Assert.Contains(own, asked.Of);

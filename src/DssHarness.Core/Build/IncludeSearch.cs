@@ -3,6 +3,7 @@ using System.Text;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Platform;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Build;
@@ -449,14 +450,19 @@ internal sealed class IncludeSearch(
 
     /// <summary>
     /// Whether <paramref name="path"/> can be there, from <paramref name="from"/>: its first name is, or it is a root alone,
-    /// and one that says which.
+    /// and one that says which - never from a root its text cannot place (<see cref="PlatformPaths.Root"/>).
     /// </summary>
     private bool Begins(ReadOnlySpan<char> path, string from)
     {
-        var root = Path.GetPathRoot(path);
+        var spelt = path.ToString();
+
+        if (PlatformPaths.Root(spelt) is not { } root)
+        {
+            return false;
+        }
 
         // A root of one character is that of where it is said from.
-        if (root.Length > 1 && IsElsewhere(path.ToString(), from))
+        if (root.Length > 1 && IsElsewhere(spelt, from))
         {
             return false;
         }
@@ -473,7 +479,7 @@ internal sealed class IncludeSearch(
         // What ends in a dot can be any, as can a short name of Windows's, which no listing holds.
         return first[^1] == '.'
             || first.Contains('~', StringComparison.Ordinal)
-            || ((root.Length > 0 ? SpeltPath.Whole(root.ToString(), from) : from) is { } holder && NamesIn(holder).Contains(first));
+            || ((root.Length > 0 ? SpeltPath.Whole(root, from) : from) is { } holder && NamesIn(holder).Contains(first));
     }
 
     /// <summary>What <paramref name="name"/> leads to through a link, from the directory whose number is <paramref name="from"/>.</summary>

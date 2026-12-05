@@ -146,6 +146,28 @@ public static class UnfollowedFiles
     }
 
     /// <summary>
+    /// Opens the file at <paramref name="path"/> for reading as <see cref="OpenRead"/> does: below <paramref name="tree"/>
+    /// where it is in it (<see cref="SpeltPath.Holds"/>), else below its own root as this system reads it
+    /// (<see cref="PlatformPaths.Root"/>) - refused where its text cannot place that root, as nothing on it is walked.
+    /// </summary>
+    /// <param name="fileSystem">Holds the file's directory.</param>
+    /// <param name="tree">The tree it may be in, whole.</param>
+    /// <param name="path">The file, whole.</param>
+    /// <param name="comparison">How paths compare where they are.</param>
+    /// <returns>The open file, which the caller disposes.</returns>
+    /// <exception cref="LinkOnTheWayException">A link stands on the way, or at the file.</exception>
+    /// <exception cref="FileNotFoundException">No file is there.</exception>
+    /// <exception cref="DirectoryNotFoundException">A directory on the way is not there.</exception>
+    /// <exception cref="IOException">It is no regular file, could not be opened, or is from a root its text cannot place.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not read it.</exception>
+    public static Stream OpenReadFrom(IFileSystem fileSystem, string tree, string path, StringComparison comparison)
+        => OpenRead(
+            fileSystem,
+            SpeltPath.Holds(tree, path, comparison) ? tree
+                : PlatformPaths.Root(path) ?? throw new IOException($"'{path}' is from a root its text cannot place, so it is not read"),
+            path);
+
+    /// <summary>
     /// Opens the file at <paramref name="path"/> for reading: as <see cref="OpenRead"/> does where it is of a place an
     /// isolated process writes, and as it is where <paramref name="root"/> is null, for no such process can move it.
     /// </summary>
