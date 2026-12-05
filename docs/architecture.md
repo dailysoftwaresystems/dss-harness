@@ -15409,11 +15409,14 @@ where its reports hold an outcome of each test it was to run - each a shard was 
 process as many as its line of what it collected says (`PytestShards.Collected`), none read where it
 says an error collecting - its output says nothing between rows of `!` and ends with its summary,
 what it wrote to stderr, kept apart from its stdout by the runner's capture
-(`PhaseRequest.ErrorsApart`), holds no line that begins `Traceback (most recent call last):` -
-Python's report of an exception nothing caught, as one raised once its tests ended writes, after the
-summary pytest wrote to stdout; with `-s` or `--capture=no` a test's own such report goes there too
-and leaves the run untold - and no `-x`, `--maxfail` or `--stepwise` is given in any place it reads
-its options; and where that run
+(`PhaseRequest.ErrorsApart`), holds no line that holds `Traceback (most recent call last):` anywhere
+in it - with which Python begins its report of an exception nothing caught, as one raised once its
+tests ended writes, after the summary pytest wrote to stdout, and that of a group of them after an
+indent and a margin (`+ Exception Group Traceback (most recent call last):` after its indent, each
+nested one after `| `), as pytest raises where, as it cleans up, it collected more than one exception
+Python could not raise, as one in a `__del__`, or more than one a thread did not catch; with `-s` or
+`--capture=no` a test's own such report goes there too and leaves the run untold - and no `-x`,
+`--maxfail` or `--stepwise` is given in any place it reads its options; and where that run
 loads no plugin beyond pytest's own, by any way pytest loads one, each read through its one owner:
 the header that run printed names none it ran with, its `plugins:` line absent or empty - a header
 its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p

@@ -205,9 +205,10 @@ public sealed class PytestShards : ITestShardStrategy
             + "command, or as Python given -m pytest where it starts holds no module or package of pytest's name; its reports hold an outcome "
             + "of each test it was to run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output "
             + "says nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no line "
-            + "that begins Traceback (most recent call last):, Python's report of an exception nothing caught, as one raised once its "
-            + "tests ended writes - with -s or --capture=no a test's own such report goes there too and leaves the run untold - and no "
-            + "-x, --maxfail or --stepwise stops it early; and it loads no "
+            + "that holds Traceback (most recent call last):, with which Python begins its report of an exception nothing caught, as one "
+            + "raised once its tests ended writes, and that of a group of them after an indent and a margin - with -s or --capture=no a "
+            + "test's own such report goes there too and leaves the run untold - and no -x, --maxfail or --stepwise stops it early; and it "
+            + "loads no "
             + "plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in "
             + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place as its "
             + "version reads them, PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
@@ -346,10 +347,13 @@ public sealed class PytestShards : ITestShardStrategy
     private static readonly Regex SummaryLine = LinearRegex.Compile(@"^=+ .+ in [0-9]+(\.[0-9]+)?s( \([0-9:]+\))? =+$");
 
     /// <summary>
-    /// The line Python begins its report of an exception nothing caught with, on stderr, at a line's start: pytest writes its
-    /// own reports of its tests to stdout, so one on stderr is Python's - an exception that ended its run after its session,
-    /// as one raised as it cleans up does, after its summary is written - or, where its capture is off (<c>-s</c>,
-    /// <c>--capture=no</c>), what a test of it printed there.
+    /// What Python begins its report of an exception nothing caught with, on stderr: at a line's start, and in that of a group
+    /// of them - as pytest raises where, as it cleans up, it collected more than one exception Python could not raise, as one in
+    /// a <c>__del__</c>, or more than one a thread did not catch - after an indent and a margin
+    /// (<c>  + Exception Group Traceback ...</c>, and <c>| </c> before each nested one), so it is read anywhere in a line.
+    /// pytest writes its own reports of its tests to stdout, so one on
+    /// stderr is Python's - an exception that ended its run after its session, as one raised as it cleans up does, after its
+    /// summary is written - or, where its capture is off (<c>-s</c>, <c>--capture=no</c>), what a test of it printed there.
     /// </summary>
     private const string PythonTraceback = "Traceback (most recent call last):";
 
@@ -376,9 +380,9 @@ public sealed class PytestShards : ITestShardStrategy
         {
             yield return "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether Python reported an exception that ended its run after its tests is not read";
         }
-        else if (errors.Lines().Any(line => line.StartsWith(PythonTraceback, StringComparison.Ordinal)))
+        else if (errors.Lines().Any(line => line.Contains(PythonTraceback, StringComparison.Ordinal)))
         {
-            yield return $"it wrote '{PythonTraceback}' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there";
+            yield return $"it wrote a line holding '{PythonTraceback}' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there";
         }
 
         if (lines.LastOrDefault(line => line.Length > 0) is not { } last || !SummaryLine.IsMatch(last))

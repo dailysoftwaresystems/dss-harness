@@ -547,8 +547,9 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     /// <param name="output">
     /// What it printed: <c>summary</c>, ending with its summary; <c>stopped</c> and <c>exit</c>, saying it stopped early or a
     /// test asked it to exit between rows of <c>!</c>; <c>after</c>, with a line after its summary; <c>traceback</c>, Python's
-    /// report of an exception on stderr, its summary last; <c>warned</c>, a warning on stderr; <c>woven</c>, its summary last
-    /// with what it wrote to stderr not kept apart.
+    /// report of an exception on stderr, its summary last; <c>group</c>, its report of a group of them so, no line of it
+    /// beginning with the header; <c>nested</c>, of a group in a group; <c>warned</c>, a warning on stderr; <c>woven</c>, its
+    /// summary last with what it wrote to stderr not kept apart.
     /// </param>
     /// <param name="reported">Whether its reports hold an outcome of each test it was to run; none where that is not read.</param>
     /// <param name="line">The run's command, its words parted by <c>|</c>.</param>
@@ -559,8 +560,10 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
     [InlineData("stopped", true, Given, Ini, "its output says 'stopping after 1 failures' between rows of !, as pytest says where its run stops before its last test or is interrupted")]
     [InlineData("exit", true, Given, Ini, "its output says '_pytest.outcomes.Exit: enough' between rows of !, as pytest says where its run stops before its last test or is interrupted")]
     [InlineData("after", true, Given, Ini, NoSummary)]
-    [InlineData("traceback", true, Given, Ini, "it wrote 'Traceback (most recent call last):' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
-    [InlineData("traceback", true, "pytest|-s|tests/test_cart.py::test_adds", Ini, "it wrote 'Traceback (most recent call last):' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
+    [InlineData("traceback", true, Given, Ini, "it wrote a line holding 'Traceback (most recent call last):' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
+    [InlineData("traceback", true, "pytest|-s|tests/test_cart.py::test_adds", Ini, "it wrote a line holding 'Traceback (most recent call last):' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
+    [InlineData("group", true, Given, Ini, "it wrote a line holding 'Traceback (most recent call last):' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
+    [InlineData("nested", true, Given, Ini, "it wrote a line holding 'Traceback (most recent call last):' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there")]
     [InlineData("warned", true, Given, Ini, "")]
     [InlineData("woven", true, Given, Ini, "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether Python reported an exception that ended its run after its tests is not read")]
     [InlineData("summary", false, Given, Ini, "its reports do not hold an outcome of each test it was to run, as those of a run that stopped before its last test do not")]
@@ -577,9 +580,37 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
 
         // Python's report of an exception raised as pytest cleaned up: on stderr, while the summary waited in stdout's buffer.
         const string Traceback = "Traceback (most recent call last):\n  File \"/usr/lib/python3/site-packages/_pytest/config/__init__.py\", line 1, in _ensure_unconfigure\npytest.PytestUnraisableExceptionWarning: Exception ignored in: <function Rate.__del__>\n";
+
+        // Python's report of a group of them, as pytest raises where it collected more than one: its header after an indent
+        // and a margin, each one in it after one of its own; and of a group in a group, whose header is after the inner margin.
+        const string Group = "  + Exception Group Traceback (most recent call last):\n"
+            + "  |   File \"/usr/lib/python3/site-packages/_pytest/unraisableexception.py\", line 1, in collect_unraisable\n"
+            + "  | ExceptionGroup: multiple unraisable exception warnings (2 sub-exceptions)\n"
+            + "  +-+---------------- 1 ----------------\n"
+            + "    | pytest.PytestUnraisableExceptionWarning: Exception ignored in: <function Rate.__del__>\n"
+            + "    +---------------- 2 ----------------\n"
+            + "    | pytest.PytestUnraisableExceptionWarning: Exception ignored in: <function Cart.__del__>\n"
+            + "    +------------------------------------\n";
+        const string Nested = "  + Exception Group Traceback (most recent call last):\n"
+            + "  |   File \"/usr/lib/python3/site-packages/_pytest/threadexception.py\", line 1, in collect_thread_exception\n"
+            + "  | ExceptionGroup: multiple thread exception warnings (2 sub-exceptions)\n"
+            + "  +-+---------------- 1 ----------------\n"
+            + "    | Exception Group Traceback (most recent call last):\n"
+            + "    |   File \"/tree/tests/test_cart.py\", line 9, in rate\n"
+            + "    | ExceptionGroup: rates (1 sub-exception)\n"
+            + "    +-+---------------- 1 ----------------\n"
+            + "      | Traceback (most recent call last):\n"
+            + "      |   File \"/tree/tests/test_cart.py\", line 3, in fetch\n"
+            + "      | KeyError: 'rate'\n"
+            + "      +------------------------------------\n"
+            + "    +---------------- 2 ----------------\n"
+            + "    | pytest.PytestUnhandledThreadExceptionWarning: Exception in thread Thread-2\n"
+            + "    +------------------------------------\n";
         var errors = output switch
         {
             "traceback" => Traceback,
+            "group" => Group,
+            "nested" => Nested,
             "warned" => "/tree/tests/test_cart.py:3: DeprecationWarning: rates are cached\n",
             _ => string.Empty,
         };
