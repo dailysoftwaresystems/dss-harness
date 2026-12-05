@@ -464,4 +464,30 @@ public sealed class CodeGraphExtractorsTests
         Assert.Contains("MarkdownExtractor", languages);
         Assert.Empty(naming);
     }
+
+    /// <summary>
+    /// What a reader outside the implementations reads pytest's configuration, its naming and a Python module's top through:
+    /// owners beside the implementations' folder, and the one implementation of a contract the registry holds - Python's - so
+    /// pytest's shards name none of them; and the architecture says so in the names the code gives them.
+    /// </summary>
+    [Fact]
+    public void PytestAndAPythonModulesTop_AreReadOutsideTheImplementations_ThroughOwnersBesideThemAndTheRegistry()
+    {
+        var architecture = Prose.Document("docs", "architecture.md");
+
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestConfiguration).Namespace);
+        Assert.Equal("DssHarness.Core.Codebase.Pytest", typeof(DssHarness.Core.Codebase.Pytest.PytestNaming).Namespace);
+        Assert.IsType<PythonExtractor>(Assert.Single(CodeGraphExtractors.OfThisBuild.All.OfType<DssHarness.Core.Codebase.Pytest.IPythonModuleTops>()));
+        Assert.Contains(
+            Prose.Words(
+                "pytest's configuration and naming live beside it alike, in `Codebase\\Pytest\\`: the files pytest takes its options from "
+                + $"and what each sets (`{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}`) and what pytest collects tests by "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}`), each with one owner there, which the readings of Python and "
+                + "of a Python project's files and the runner's pytest shards read through; and what the top of a Python module binds is "
+                + "read outside the graph through the contract the reading of Python implements "
+                + $"(`{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}`), found in the registry - never by naming the "
+                + "implementation."),
+            architecture,
+            StringComparison.Ordinal);
+    }
 }

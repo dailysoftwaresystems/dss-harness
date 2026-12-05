@@ -423,9 +423,10 @@ public sealed partial class HelpTests
                 + "where it starts holds no module or package of pytest's name; its reports hold an outcome of each test it was to "
                 + "run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output says "
                 + "nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no "
-                + "line that begins Traceback (most recent call last):, Python's report of an exception nothing caught, as one "
-                + "raised once its tests ended writes - with -s or --capture=no a test's own such report goes there too and leaves "
-                + "the run untold - and no -x, --maxfail or --stepwise stops it early; and it "
+                + "line that holds Traceback (most recent call last):, with which Python begins its report of an exception nothing "
+                + "caught, as one raised once its tests ended writes, and that of a group of them after an indent and a margin - "
+                + "with -s or --capture=no a test's own such report goes there too and leaves the run untold - and no -x, --maxfail "
+                + "or --stepwise stops it early; and it "
                 + "loads no plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its "
                 + "command line, in PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of "
                 + "arguments (@) read in place as its version reads them, PYTEST_PLUGINS is not set, no test module or package's "
@@ -491,21 +492,25 @@ public sealed partial class HelpTests
                 + "each a shard was dealt, and of one process as many as its line of what it collected says "
                 + "(`PytestShards.Collected`), none read where it says an error collecting - its output says nothing between rows "
                 + "of `!` and ends with its summary, what it wrote to stderr, kept apart from its stdout by the runner's capture "
-                + "(`PhaseRequest.ErrorsApart`), holds no line that begins `Traceback (most recent call last):` - Python's report "
-                + "of an exception nothing caught, as one raised once its tests ended writes, after the summary pytest wrote to "
-                + "stdout; with `-s` or `--capture=no` a test's own such report goes there too and leaves the run untold - and no "
+                + "(`PhaseRequest.ErrorsApart`), holds no line that holds `Traceback (most recent call last):` anywhere in it - "
+                + "with which Python begins its report of an exception nothing caught, as one raised once its tests ended writes, "
+                + "after the summary pytest wrote to stdout, and that of a group of them after an indent and a margin "
+                + "(`+ Exception Group Traceback (most recent call last):` after its indent, each nested one after `| `), as "
+                + "pytest raises where, as it cleans up, it collected more than one exception Python could not raise, as one in a "
+                + "`__del__`, or more than one a thread did not catch; "
+                + "with `-s` or `--capture=no` a test's own such report goes there too and leaves the run untold - and no "
                 + "`-x`, `--maxfail` or `--stepwise` is given in any place it reads its "
                 + "options; and where that run loads no plugin beyond pytest's own, by any way pytest loads one, each read through "
                 + "its one owner: the header that run printed names none it ran with, its `plugins:` line absent or empty - a "
                 + "header its output does not show, as `-q` and `--no-header` leave it, is not read; no `-p` loads one - `-p no:` "
                 + "unloads one - on its command line, in `PYTEST_ADDOPTS` of its environment, in an `addopts` either of those sets "
                 + "with `-o`, or in the `addopts` of the configuration file its header names from its root directory, read by the "
-                + "owner that reads its `python_files` and the rest (`PyprojectExtractor.PytestArgs`), each file of arguments (`@`) "
+                + "owner that reads its `python_files` and the rest (`PytestConfiguration.PytestArgs`), each file of arguments (`@`) "
                 + "read in its place as its version reads them (`PytestRules.Expanded`, the one reader of them for what tells a "
                 + "run and for each shard's command alike); `PYTEST_PLUGINS` is not set; no test module or package's `__init__.py` "
                 + "pytest may import for its tests binds `pytest_plugins` at its top; and no `conftest.py` pytest may load for its "
                 + "tests binds a name at its top that begins `pytest_`, its `pytest_plugins` or a hook, declared, assigned or "
-                + "imported alike, as the graph's reading of Python reads it (`PythonExtractor.TopNames`): one that holds fixtures "
+                + "imported alike, as the graph's reading of Python reads it (`IPythonModuleTops.TopNames`): one that holds fixtures "
                 + "alone leaves it told, and one that cannot be read whole, or whose `*` import may bind any name, is not read, nor "
                 + "one whose code may bind a name at its top that no statement of it says - a write through `globals()`, or "
                 + "`vars()` or `locals()` given nothing, a function's or a frame's globals, `exec` or `eval`, its own module "
@@ -600,8 +605,9 @@ public sealed partial class HelpTests
             $"{nameof(DssHarness.Core.Testing.DotnetTest)}.{nameof(DssHarness.Core.Testing.DotnetTest.Reading)}",
             $"{nameof(DssHarness.Core.Build.MSBuildWitness)}.{nameof(DssHarness.Core.Build.MSBuildWitness.Applications)}",
             $"{nameof(DssHarness.Core.Testing.Shards.RedRunEnded)}.{nameof(DssHarness.Core.Testing.Shards.RedRunEnded.Started)}",
-            $"{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PyprojectExtractor.PytestArgs)}",
-            $"{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor)}.{nameof(DssHarness.Core.Codebase.Languages.PythonExtractor.TopNames)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestConfiguration.PytestArgs)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops)}.{nameof(DssHarness.Core.Codebase.Pytest.IPythonModuleTops.TopNames)}",
+            $"{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming)}.{nameof(DssHarness.Core.Codebase.Pytest.PytestNaming.FnmatchEverywhere)}",
             $"{nameof(DssHarness.Core.Testing.Shards.SplitTests)}.{nameof(DssHarness.Core.Testing.Shards.SplitTests.Listed)}",
             $"{nameof(DssHarness.Core.Git.GitTreeFiles)}.{nameof(DssHarness.Core.Git.GitTreeFiles.ListTreeFilesAsync)}",
             $"{nameof(DssHarness.Core.Testing.Shards.TestsRan)}.{nameof(DssHarness.Core.Testing.Shards.TestsRan.RedBeyond)}",

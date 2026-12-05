@@ -1,9 +1,9 @@
-namespace DssHarness.Core.Codebase.Languages;
+namespace DssHarness.Core.Codebase.Pytest;
 
 /// <summary>
 /// What pytest collects tests by, as the settings of its kind (<see cref="Kind"/>) name it - of every configuration of pytest's a
 /// run may take for a file (<see cref="CodeGraphSettings"/>, <see cref="FileSettings"/>), each read where pytest reads its options
-/// (PyprojectExtractor's PytestTables) and each whole, for pytest takes the first it finds from where a run starts and reads all
+/// (<see cref="PytestConfiguration.PytestTables"/>) and each whole, for pytest takes the first it finds from where a run starts and reads all
 /// of it: <c>python_files</c>, the patterns a module is matched to - its name, or its whole path where a pattern holds a <c>/</c>;
 /// <c>python_classes</c> and <c>python_functions</c>, each a prefix of a class's or a function's name, or a pattern of it where it
 /// holds a <c>*</c>, a <c>?</c> or a <c>[</c>. An empty list is no pattern, which collects nothing by it; a setting a configuration

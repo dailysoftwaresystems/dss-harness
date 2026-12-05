@@ -205,9 +205,10 @@ public sealed class PytestShards : ITestShardStrategy
             + "command, or as Python given -m pytest where it starts holds no module or package of pytest's name; its reports hold an outcome "
             + "of each test it was to run - each a shard was dealt, or as many as it says it collected, with no error collecting - its output "
             + "says nothing between rows of ! and ends with its summary, what it wrote to stderr, kept apart from its stdout, holds no line "
-            + "that begins Traceback (most recent call last):, Python's report of an exception nothing caught, as one raised once its "
-            + "tests ended writes - with -s or --capture=no a test's own such report goes there too and leaves the run untold - and no "
-            + "-x, --maxfail or --stepwise stops it early; and it loads no "
+            + "that holds Traceback (most recent call last):, with which Python begins its report of an exception nothing caught, as one "
+            + "raised once its tests ended writes, and that of a group of them after an indent and a margin - with -s or --capture=no a "
+            + "test's own such report goes there too and leaves the run untold - and no -x, --maxfail or --stepwise stops it early; and it "
+            + "loads no "
             + "plugin beyond pytest's own: its header names none, -p names none but one it unloads (no:) on its command line, in "
             + "PYTEST_ADDOPTS, in an addopts -o gives or in its configuration file's addopts, each file of arguments (@) read in place as its "
             + "version reads them, PYTEST_PLUGINS is not set, no test module or package's __init__.py it may import binds pytest_plugins at "
@@ -346,10 +347,13 @@ public sealed class PytestShards : ITestShardStrategy
     private static readonly Regex SummaryLine = LinearRegex.Compile(@"^=+ .+ in [0-9]+(\.[0-9]+)?s( \([0-9:]+\))? =+$");
 
     /// <summary>
-    /// The line Python begins its report of an exception nothing caught with, on stderr, at a line's start: pytest writes its
-    /// own reports of its tests to stdout, so one on stderr is Python's - an exception that ended its run after its session,
-    /// as one raised as it cleans up does, after its summary is written - or, where its capture is off (<c>-s</c>,
-    /// <c>--capture=no</c>), what a test of it printed there.
+    /// What Python begins its report of an exception nothing caught with, on stderr: at a line's start, and in that of a group
+    /// of them - as pytest raises where, as it cleans up, it collected more than one exception Python could not raise, as one in
+    /// a <c>__del__</c>, or more than one a thread did not catch - after an indent and a margin
+    /// (<c>  + Exception Group Traceback ...</c>, and <c>| </c> before each nested one), so it is read anywhere in a line.
+    /// pytest writes its own reports of its tests to stdout, so one on
+    /// stderr is Python's - an exception that ended its run after its session, as one raised as it cleans up does, after its
+    /// summary is written - or, where its capture is off (<c>-s</c>, <c>--capture=no</c>), what a test of it printed there.
     /// </summary>
     private const string PythonTraceback = "Traceback (most recent call last):";
 
@@ -376,9 +380,9 @@ public sealed class PytestShards : ITestShardStrategy
         {
             yield return "what it wrote to stderr was not kept apart from what it wrote to stdout, so whether Python reported an exception that ended its run after its tests is not read";
         }
-        else if (errors.Lines().Any(line => line.StartsWith(PythonTraceback, StringComparison.Ordinal)))
+        else if (errors.Lines().Any(line => line.Contains(PythonTraceback, StringComparison.Ordinal)))
         {
-            yield return $"it wrote '{PythonTraceback}' to stderr, which Python begins its report of an exception nothing caught with - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there";
+            yield return $"it wrote a line holding '{PythonTraceback}' to stderr, with which Python begins its report of an exception nothing caught, and that of a group of them after an indent and a margin - one that ended its run after its tests, or, with its capture off (-s, --capture=no), one a test printed there";
         }
 
         if (lines.LastOrDefault(line => line.Length > 0) is not { } last || !SummaryLine.IsMatch(last))
@@ -459,8 +463,12 @@ public sealed class PytestShards : ITestShardStrategy
     /// </summary>
     private const string LoadedFirst = "test";
 
-    /// <summary>The reading of Python every <see cref="Conftest"/> is read by: the graph's.</summary>
-    private static readonly Codebase.Languages.PythonExtractor Python = new();
+    /// <summary>
+    /// The reading of Python every <see cref="Conftest"/> is read by: the graph's, through the contract it reads a module's top
+    /// by, found in the graph's registry - no implementation of the graph is named outside its own folder.
+    /// </summary>
+    private static Codebase.Pytest.IPythonModuleTops Python
+        => Codebase.CodeGraphExtractors.OfThisBuild.All.OfType<Codebase.Pytest.IPythonModuleTops>().Single();
 
     /// <summary>The configuration file a run read, as its header names it.</summary>
     /// <param name="Named">The file, as its header names it, from its root directory.</param>
@@ -508,10 +516,10 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>
     /// The run's options in each place pytest reads them, by what says that place, each read as its command line is
     /// (<see cref="Options"/>): its command line; <see cref="OptionsVariable"/> in its environment, split as pytest splits
-    /// it (<see cref="Codebase.Languages.PyprojectExtractor.ShellWords"/>); the <see cref="ConfiguredOptions"/> each of
+    /// it (<see cref="Codebase.Pytest.PytestConfiguration.ShellWords"/>); the <see cref="ConfiguredOptions"/> each of
     /// those gives with <see cref="Overrides"/>, which pytest reads in place of its configuration file's; and its
     /// configuration file's - the file its header names from its root directory (<paramref name="root"/>), read by the one
-    /// owner of pytest's configuration (<see cref="Codebase.Languages.PyprojectExtractor.PytestArgs"/>) - with what else of
+    /// owner of pytest's configuration (<see cref="Codebase.Pytest.PytestConfiguration.PytestArgs"/>) - with what else of
     /// that file is read; each with the words of each file of arguments it names in their place, as the version its header
     /// names reads them (<see cref="PytestRules.Expanded"/>). Why one cannot be read is added to <paramref name="why"/>.
     /// </summary>
@@ -529,7 +537,7 @@ public sealed class PytestShards : ITestShardStrategy
 
         foreach (var (name, value) in Set(ended, OptionsVariable))
         {
-            Add($"{name} in its environment", Codebase.Languages.PyprojectExtractor.ShellWords(value));
+            Add($"{name} in its environment", Codebase.Pytest.PytestConfiguration.ShellWords(value));
         }
 
         // An addopts its options set with -o, which pytest reads over its configuration file's: read beside it.
@@ -537,7 +545,7 @@ public sealed class PytestShards : ITestShardStrategy
         {
             foreach (var given in Overridden(words, ConfiguredOptions))
             {
-                Add($"the {ConfiguredOptions} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(given));
+                Add($"the {ConfiguredOptions} that {place} sets with -o", Codebase.Pytest.PytestConfiguration.ShellWords(given));
             }
         }
 
@@ -562,12 +570,12 @@ public sealed class PytestShards : ITestShardStrategy
         using var code = Codebase.CodeText.Of(text);
 
         var called = Path.GetFileName(whole);
-        var unrecursing = Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, NoRecursion, out var unrecurses);
+        var unrecursing = Codebase.Pytest.PytestConfiguration.PytestArgs(called, code.Lines, NoRecursion, out var unrecurses);
 
-        var named = Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, Codebase.Languages.PytestNaming.Files, out var names);
+        var named = Codebase.Pytest.PytestConfiguration.PytestArgs(called, code.Lines, Codebase.Pytest.PytestNaming.Files, out var names);
 
-        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, ConfiguredOptions, out _));
-        return (places, new Configured(file, whole, Codebase.Languages.PyprojectExtractor.PytestArgs(called, code.Lines, TestPaths, out _), unrecurses ? unrecursing ?? [] : null, names ? named : Codebase.Languages.PytestNaming.DefaultFiles));
+        Add($"the {ConfiguredOptions} of '{file}', its configuration file,", Codebase.Pytest.PytestConfiguration.PytestArgs(called, code.Lines, ConfiguredOptions, out _));
+        return (places, new Configured(file, whole, Codebase.Pytest.PytestConfiguration.PytestArgs(called, code.Lines, TestPaths, out _), unrecurses ? unrecursing ?? [] : null, names ? named : Codebase.Pytest.PytestNaming.DefaultFiles));
 
         // The words of a place, each file of arguments they name read in place, as the version reads them.
         void Add(string place, List<string>? words)
@@ -592,7 +600,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// <summary>
     /// Adds to <paramref name="why"/> why a <see cref="Conftest"/> pytest may load for the run's tests may load a plugin, or be
     /// one beside pytest's own: of every one it may load - more than it loads, never fewer - each that binds a name at its top
-    /// that begins <see cref="PluginNames"/>, as its reading reads them (<see cref="Codebase.Languages.PythonExtractor.TopNames"/>):
+    /// that begins <see cref="PluginNames"/>, as its reading reads them (<see cref="Codebase.Pytest.IPythonModuleTops.TopNames"/>):
     /// its <c>pytest_plugins</c>, whose plugins pytest loads with it, and any other, a hook pytest calls of it - one declared,
     /// assigned or imported alike. Those it may load are each in a directory from each path it is given - in every place it
     /// reads its options (<paramref name="places"/>), a node id by its file - or, where it is given none, from each of its
@@ -604,7 +612,7 @@ public sealed class PytestShards : ITestShardStrategy
     /// lists them (<see cref="SplitTests.Listed"/>), but in a directory pytest passes by as it collects - <see cref="Caches"/>,
     /// a virtual environment as its version knows one (<see cref="PytestRules.Environments"/>) unless
     /// <see cref="InEnvironments"/> is given, and one each <see cref="NoRecursion"/> it may read names by a pattern of its name,
-    /// as fnmatch matches it on every system (<see cref="Codebase.Languages.PytestNaming.FnmatchEverywhere"/>), pytest's own
+    /// as fnmatch matches it on every system (<see cref="Codebase.Pytest.PytestNaming.FnmatchEverywhere"/>), pytest's own
     /// (<see cref="Unrecursed"/>) where its configuration file sets none - never one it is given or above one it is given, in
     /// any case, nor below the plain part of a pattern, and its own <see cref="Conftest"/> read where it is right below one it
     /// is given and its name begins <see cref="LoadedFirst"/>. And each module it may import as its tests', or as a package's
@@ -733,10 +741,10 @@ public sealed class PytestShards : ITestShardStrategy
         var imported = new SortedSet<string>(StringComparer.Ordinal);
         List<IReadOnlyList<string>?> naming =
         [
-            configured is null ? Codebase.Languages.PytestNaming.DefaultFiles : configured.Modules,
-            .. places.SelectMany(place => Overridden(place.Words, Codebase.Languages.PytestNaming.Files)).Select(value => (IReadOnlyList<string>?)Codebase.Languages.PyprojectExtractor.ShellWords(value)),
+            configured is null ? Codebase.Pytest.PytestNaming.DefaultFiles : configured.Modules,
+            .. places.SelectMany(place => Overridden(place.Words, Codebase.Pytest.PytestNaming.Files)).Select(value => (IReadOnlyList<string>?)Codebase.Pytest.PytestConfiguration.ShellWords(value)),
         ];
-        var patterns = naming.Any(named => named is null || named.Any(Codebase.Languages.PytestNaming.Unmatchable)) ? null : naming.SelectMany(named => named!).ToList();
+        var patterns = naming.Any(named => named is null || named.Any(Codebase.Pytest.PytestNaming.Unmatchable)) ? null : naming.SelectMany(named => named!).ToList();
 
         foreach (var (path, node, whole, said) in given)
         {
@@ -776,7 +784,7 @@ public sealed class PytestShards : ITestShardStrategy
         List<IReadOnlyList<string>> passing =
         [
             configured?.Unrecursing ?? [.. Unrecursed],
-            .. places.SelectMany(place => Overridden(place.Words, NoRecursion)).Select(value => (IReadOnlyList<string>)(Codebase.Languages.PyprojectExtractor.ShellWords(value) ?? [])),
+            .. places.SelectMany(place => Overridden(place.Words, NoRecursion)).Select(value => (IReadOnlyList<string>)(Codebase.Pytest.PytestConfiguration.ShellWords(value) ?? [])),
         ];
         var inEnvironments = places.Any(place => place.Words.Gives(InEnvironments));
         var files = new HashSet<string>(StringComparer.Ordinal);
@@ -811,7 +819,7 @@ public sealed class PytestShards : ITestShardStrategy
 
                 if (!repository && entry.IsUtf8 && (reach is Reach.Collected or Reach.Unpruned)
                     && (Codebase.CodeGraphIds.FileName(path) == Package
-                        || (patterns is null ? path.EndsWith(PythonModule, StringComparison.Ordinal) : Codebase.Languages.PytestNaming.CollectsFile(path, patterns))))
+                        || (patterns is null ? path.EndsWith(PythonModule, StringComparison.Ordinal) : Codebase.Pytest.PytestNaming.CollectsFile(path, patterns))))
                 {
                     imported.Add(path);
                 }
@@ -949,7 +957,7 @@ public sealed class PytestShards : ITestShardStrategy
 
             return name == Caches
                 || (!inEnvironments && rules.Environments.Any(marker => files.Contains(Codebase.CodeGraphIds.In(directory, marker))))
-                || passing.All(patterns => patterns.Any(pattern => pattern.IndexOfAny(Separators) < 0 && Codebase.Languages.PytestNaming.FnmatchEverywhere(name, pattern)));
+                || passing.All(patterns => patterns.Any(pattern => pattern.IndexOfAny(Separators) < 0 && Codebase.Pytest.PytestNaming.FnmatchEverywhere(name, pattern)));
         }
     }
 
@@ -1009,7 +1017,7 @@ public sealed class PytestShards : ITestShardStrategy
 
             foreach (var (place, words) in places)
             {
-                testpaths.AddRange(Overridden(words, TestPaths).Select(value => ($"the {TestPaths} that {place} sets with -o", Codebase.Languages.PyprojectExtractor.ShellWords(value))));
+                testpaths.AddRange(Overridden(words, TestPaths).Select(value => ($"the {TestPaths} that {place} sets with -o", Codebase.Pytest.PytestConfiguration.ShellWords(value))));
             }
 
             if (testpaths.FirstOrDefault(source => source.Paths is null) is { Source: { } unclosed })
