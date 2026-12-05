@@ -166,8 +166,9 @@ public static class UserCredentials
     /// own tree - whose place its text cannot tell (<see cref="PlatformPaths.WindowsUndeviced"/>), names a place Windows
     /// reads as another wherever it is read whole, which no reader can be handed (<see cref="PlatformPaths.ReadAsAnother"/>:
     /// a last name ending in a dot or a space kept only by a separator after it, <c>~/.../</c> and <c>C:\ \</c> the home and
-    /// the drive to every reader, <c>/x /</c> <c>\x</c> on whichever drive Windows reads it; one by <c>\\?\</c> holds a
-    /// pattern's <c>?</c>), or names a root or the
+    /// the drive to every reader, <c>/x /</c> <c>\x</c> on whichever drive Windows reads it - the configuration is one file
+    /// read on every system, so an entry any system it may run on reads as another place is refused, one Windows never
+    /// hides among them; one by <c>\\?\</c> holds a pattern's <c>?</c>), or names a root or the
     /// home itself, which hold the trees an agent works in. That last is judged of the place <see cref="Of"/> hands every
     /// reader, made whole by each system that reads the entry whole (<see cref="PlatformPaths.MadeWhole"/>) - an entry under
     /// <c>~/</c> by both, its home read as a root, so nothing of the home but what the entry adds is read - never of its
