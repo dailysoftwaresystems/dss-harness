@@ -1,4 +1,5 @@
 using System.Text;
+using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Processes;
 
@@ -163,31 +164,32 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     public bool OwnTemp => false;
 
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(arguments);
 
-        var (text, parameters) = Policy(profile);
+        var (text, parameters, held) = Policy(profile);
         IReadOnlyList<string> started = profile.Environment.Count == 0
             ? [program, .. arguments]
             : [EnvironmentProgram, .. profile.Environment.Select(variable => $"{variable.Key}={variable.Value}"), program, .. arguments];
 
-        return (ProgramPath, ["-p", text, .. parameters.Select(parameter => $"-D{parameter.Name}={parameter.Value}"), "--", .. started]);
+        return new IsolatedCommand(ProgramPath, ["-p", text, .. parameters.Select(parameter => $"-D{parameter.Name}={parameter.Value}"), "--", .. started], held);
     }
 
     /// <summary>
     /// The profile's text for <paramref name="profile"/> and the parameters its rules name, in the order they are handed
     /// over: the temporary directory, then each write rule's place, each hidden place's, each reopened one's and each
-    /// anchor's.
+    /// anchor's; and the hidden places it holds.
     /// </summary>
     /// <param name="profile">What the child is denied.</param>
-    public (string Text, IReadOnlyList<(string Name, string Value)> Parameters) Policy(IsolationProfile profile)
+    public (string Text, IReadOnlyList<(string Name, string Value)> Parameters, IReadOnlyList<string> Hidden) Policy(IsolationProfile profile)
     {
         ArgumentNullException.ThrowIfNull(profile);
 
         var lines = new List<string>(Baseline);
         var parameters = new List<(string Name, string Value)>();
+        var held = new List<string>();
 
         if (profile.Temp is { } temp)
         {
@@ -215,7 +217,8 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
 
         foreach (var hidden in profile.Hidden)
         {
-            lines.Add($"(deny file-read* file-write* {Filter("HIDDEN", hidden.Path, hidden.Directory, parameters)})");
+            lines.Add($"(deny file-read* file-write* {Filter("HIDDEN", HiddenAt(hidden.Path), hidden.Directory, parameters, real: true)})");
+            held.Add(hidden.Path);
         }
 
         foreach (var reopened in profile.Reopened)
@@ -235,7 +238,7 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
 
         lines.Add(ReadOnlyDescriptorWrites);
 
-        return (string.Join("\n", lines) + "\n", parameters);
+        return (string.Join("\n", lines) + "\n", parameters, held);
     }
 
     /// <summary>
@@ -243,11 +246,36 @@ public sealed class SandboxExec(string version, Func<string, string> realPath) :
     /// directory's rule is, else alone - at its real spelling, handed over as a parameter of its own, named by
     /// <paramref name="kind"/> and the count of that kind so far.
     /// </summary>
-    private string Filter(string kind, string place, bool beneath, List<(string Name, string Value)> parameters)
+    /// <param name="kind">What the rule is of.</param>
+    /// <param name="place">The place.</param>
+    /// <param name="beneath">Whether it holds all beneath it too.</param>
+    /// <param name="parameters">What is handed over so far.</param>
+    /// <param name="real">Whether <paramref name="place"/> is its real spelling already.</param>
+    private string Filter(string kind, string place, bool beneath, List<(string Name, string Value)> parameters, bool real = false)
     {
         var name = new StringBuilder(kind).Append('_').Append(parameters.Count(parameter => parameter.Name.StartsWith(kind + "_", StringComparison.Ordinal))).ToString();
-        parameters.Add((name, _realPath(place)));
+        parameters.Add((name, real ? place : _realPath(place)));
 
         return $"({(beneath ? "subpath" : "literal")} (param \"{name}\"))";
     }
+
+    /// <summary>
+    /// The real spelling of the hidden <paramref name="place"/>; as it is spelt where that cannot be told, for what this process
+    /// cannot walk to the child, as the same user, cannot either, and one such place would else stop every command. A written or a
+    /// guarded place's is raised instead.
+    /// </summary>
+    private string HiddenAt(string place)
+    {
+        try
+        {
+            return _realPath(place);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
+        {
+            return AsSpelt(place, ex);
+        }
+    }
+
+    /// <summary>The hidden place as it is spelt, for one whose way could not be followed (<paramref name="unfollowed"/>): the one receiver of that, which stops no command.</summary>
+    private static string AsSpelt(string place, Exception unfollowed) => place;
 }

@@ -403,7 +403,7 @@ public sealed class CodebaseGraphChangesTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => tree.Service.ChangesAsync(tree.Request(), read, new string('0', 40), _token));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
     }
 
     [Fact]
@@ -594,7 +594,7 @@ public sealed class CodebaseGraphChangesTests
             UnpackFailure = blob =>
             {
                 unpacked.Add(blob);
-                return fails ? new HarnessException(HarnessExit.CommandFailed, "git is gone.") : null;
+                return fails ? DssHarness.Core.Git.GitFailure.Of("git is gone.") : null;
             },
         });
 

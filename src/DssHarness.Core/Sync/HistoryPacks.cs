@@ -174,8 +174,7 @@ internal sealed class HistoryPacks : IDisposable
         var under = await SyncRefusals.AskedOfTheTreeAsync(
                 _root,
                 async () => await _git.ResolveGitDirectoryAsync(_root, Path.Combine(_root, ".git"), cancellationToken).ConfigureAwait(false)
-                    ?? throw new HarnessException(
-                        HarnessExit.CommandFailed,
+                    ?? throw GitFailure.Of(
                         $"'{_root}' named a commit when it was read and is no git repository's tree now, so nothing of its history can be packed."))
             .ConfigureAwait(false);
 
@@ -239,8 +238,7 @@ internal sealed class HistoryPacks : IDisposable
                     _fileSystem.DeleteDirectory(left);
                 }
 
-                _fileSystem.DeleteFile(record);
-                RecordedSystems.Remove(_fileSystem, record);
+                RecordedSystems.RemoveWithRecord(_fileSystem, record);
             }
             catch (BesideRecordUnreadException ex)
             {
@@ -261,8 +259,7 @@ internal sealed class HistoryPacks : IDisposable
     {
         try
         {
-            _fileSystem.DeleteFile(record);
-            RecordedSystems.Remove(_fileSystem, record);
+            RecordedSystems.RemoveWithRecord(_fileSystem, record);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {

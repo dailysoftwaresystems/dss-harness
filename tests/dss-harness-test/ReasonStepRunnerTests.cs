@@ -207,9 +207,9 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
     /// the kit's unless a test gives its own (<paramref name="store"/>): what the step reads of the run's records through
     /// it - its graph's among them - and nothing the engine's own syncs read.
     /// </summary>
-    private static ReasonStepRunner Runner(OrchestrationKit kit, IAgentRunner agents, ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, DssHarness.Core.Codebase.ICodebaseGraphService? graphService = null, MeasuredTests? tests = null, FlowGraphSyncs? graphSyncs = null, DssHarness.Core.Git.IGitClient? git = null, OrchestrationStore? store = null, DssHarness.Core.FileSystem.IFileSystem? fileSystem = null, FlowIssues? issues = null)
+    private static ReasonStepRunner Runner(OrchestrationKit kit, IAgentRunner agents, ClaudeCodeUpdateService? updates = null, DssHarness.Core.Agents.Isolation.IAgentIsolation? isolation = null, DssHarness.Core.Codebase.ICodebaseGraphService? graphService = null, MeasuredTests? tests = null, FlowGraphSyncs? graphSyncs = null, DssHarness.Core.Git.IGitClient? git = null, OrchestrationStore? store = null, DssHarness.Core.FileSystem.IFileSystem? fileSystem = null, FlowIssues? issues = null, DssHarness.Core.Repository.IHarnessContextLoader? loader = null, TimeProvider? clock = null)
         => new(
-            kit.Harness.ContextLoader,
+            loader ?? kit.Harness.ContextLoader,
             kit.Harness.Platform,
             store ?? kit.Harness.OrchestrationStore,
             new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, kit.Harness.AgentService),
@@ -218,7 +218,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
             Keys(kit),
             new GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables),
             kit.Harness.Output,
-            TimeProvider.System,
+            clock ?? TimeProvider.System,
             isolation ?? new TestIsolation(),
             new FlowLegTools(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.ChildSessions, isolation ?? new TestIsolation(), tests ?? new MeasuredTests(), NoLegs.One, NoLegs.One, new ActionFileParser(kit.Harness.FileSystem, kit.Harness.Output, kit.Harness.Platform), new ActionValuesReader(kit.Harness.FileSystem, kit.Harness.Output), kit.Harness.GitClient, kit.Harness.FilePermissions),
             git ?? kit.Harness.GitClient,
@@ -3138,7 +3138,7 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
 
     /// <summary>
     /// A step whose writes narrow its worktree, whose start cannot tell what the worktree holds untracked - git refusing to
-    /// list it, for a cause its words cannot say - does not start: it ends with git's code and the step's own words, the
+    /// list it, for a cause its words cannot say - does not start: it ends unmeasured, nothing of it begun, so it is run again, in the step's own words, the
     /// cause the refusal carries kept in the attempt's record, as every refusal a step hands on keeps its own
     /// (<c>FlowStepResult.Refused</c>); its agent is never asked, and no record of the worktree is written.
     /// </summary>
@@ -3150,20 +3150,159 @@ public sealed class ReasonStepRunnerTests : AsTheEngineRuns
         await kit.CreateAgentAsync("ag");
         var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
         git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<IReadOnlyList<DssHarness.Core.Git.GitWorkingFile>>(new HarnessException(HarnessExit.CommandFailed, "git could not list the worktree's files", new IOException("the index is torn"))));
+            .Returns(Task.FromException<IReadOnlyList<DssHarness.Core.Git.GitWorkingFile>>(DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files", new IOException("the index is torn"))));
         var run = Run(kit, agent: "ag");
         run = run with { Step = run.Step with { Writes = new FlowList(["Makefile"], Expression: null) } };
 
         var refused = await Runner(kit, agents, git: git).RunAsync(run, Token);
 
         Assert.Equal(
-            (false, HarnessExit.CommandFailed, "'think' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: git could not list the worktree's files."),
-            (refused.Passed, refused.Exit, refused.Error));
+            (false, DssHarness.Core.Execution.LegExit.InputsMoved, true, "'think' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: git could not list the worktree's files."),
+            (refused.Passed, refused.Exit, refused.NothingBegan, refused.Error));
         Assert.Equal(
-            ("git could not list the worktree's files", "the index is torn"),
-            (refused.Thrown?.Message, Assert.Single(refused.Thrown!.Causes).Message));
+            ["git could not list the worktree's files", "the index is torn"],
+            refused.Thrown!.Causes.Select(cause => cause.Message));
         Assert.Empty(agents.Asked);
         Assert.False(File.Exists(Path.Combine(kit.Layout.InstanceDirectory("think", "ag"), OrchestratorLayout.StepUntrackedFileName)));
+    }
+
+    /// <summary>
+    /// A step that goes on with a person's answer, whose repository git does not answer for, waits nowhere itself: it says
+    /// that the same attempt goes on, never that nothing began, which would begin its conversation again. One that never
+    /// launched says that nothing began.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task AStepWhoseRepositoryGitDoesNotAnswerFor_GoesOnInItsAttempt_OnlyWithAnAnswer(bool answered)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var loader = Substitute.For<DssHarness.Core.Repository.IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromException<DssHarness.Core.Repository.HarnessContext>(DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: index.lock is there.")));
+        var clock = new JumpingClock();
+        FlowAnswerGiven[] answers = answered ? [new FlowAnswerGiven("q1", "more", null, "turnLimit", Attempt: 1)] : [];
+
+        var result = await Runner(kit, agents, loader: loader, clock: clock).RunAsync(Run(kit, agent: "reader", answers: answers), Token);
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, answered, !answered), (result.Passed, result.Exit, result.GoesOn, result.NothingBegan));
+        Assert.Equal("Could not inspect the repository: index.lock is there. It says nothing of the work.", result.Error);
+        Assert.Empty(clock.Waits);
+        Assert.Empty(agents.Asked);
+    }
+
+    /// <summary>
+    /// The paid answer of a launch stands where the agent's record cannot be read once it was given, and what comes of it is
+    /// said: the next answer in the attempt brings the tree again. Red where the record's refusal takes the answer's place.
+    /// </summary>
+    [Fact]
+    public async Task ARecordThatDoesNotReadOnceTheAgentWasTold_LosesNoAnswer()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Instance = "other" }, Token)).Passed);
+        var record = kit.Layout.AgentRecordFile("reader");
+        var stood = File.ReadAllText(record);
+        agents.Answer = _ =>
+        {
+            File.WriteAllText(record, "{");
+            return new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+        };
+
+        var result = await Runner(kit, agents).RunAsync(Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]), Token);
+
+        Assert.True(result.Passed, result.Error);
+        Assert.NotNull(result.Attempt);
+        File.WriteAllText(record, stood);
+        Assert.Contains("that the tree of its agent 'reader' stands for this attempt could not be written", kit.Harness.StandardError.ToString(), StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A tree git did not bring back whole for a step that goes on with its answer is brought again by its next try, and the
+    /// agent is told that what it wrote there is gone - also where the bringing was done and something after it was not
+    /// answered - and told once: another answer in the attempt tells it nothing more. Red where the record names the attempt
+    /// before the tree stands, or where what is to be told is one try's own.
+    /// </summary>
+    [Theory]
+    [InlineData("the bringing")]
+    [InlineData("what came after")]
+    public async Task ATreeNotBroughtBackWhole_IsBroughtByTheNextTry_AndItsAgentIsToldOnce(string silent)
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        var tree = kit.Worktree("reader");
+
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader"), Token)).Passed);
+        Assert.True((await Runner(kit, agents).RunAsync(Run(kit, agent: "reader") with { Instance = "other" }, Token)).Passed);
+        OrchestrationKit.Write(tree, "theirs.txt", "scratch\n");
+
+        var asked = agents.Asked.Count;
+        var going = Run(kit, agent: "reader", answers: [new FlowAnswerGiven("q1", "answer", "go on", "ask", Attempt: 1)]);
+        var locked = Path.Combine(tree, ".git", "index.lock");
+        FlowStepResult first;
+
+        if (silent == "the bringing")
+        {
+            File.WriteAllText(locked, string.Empty);
+            first = await Runner(kit, agents).RunAsync(going, Token);
+            Assert.Null(kit.Record("reader").ReadiedFor);
+            File.Delete(locked);
+        }
+        else
+        {
+            var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
+            git.ListWorkingFilesAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+                .Returns(Task.FromException<IReadOnlyList<DssHarness.Core.Git.GitWorkingFile>>(DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files")));
+            agents.Begins = false;
+            agents.Answer = _ => throw DssHarness.Core.Git.GitFailure.Of("git could not list the worktree's files");
+            first = await Runner(kit, agents, git: git).RunAsync(going, Token);
+            asked = agents.Asked.Count;
+            agents.Begins = true;
+            agents.Answer = _ => new AgentRunResult(AgentRunStatus.Completed, FinalText: "done");
+        }
+
+        Assert.Equal((false, true), (first.Passed, first.GoesOn));
+
+        Assert.True((await Runner(kit, agents).RunAsync(going, Token)).Passed);
+        Assert.False(File.Exists(Path.Combine(tree, "theirs.txt")));
+        Assert.Contains("whatever you wrote there is gone", agents.Asked[asked].Prompt, StringComparison.Ordinal);
+        Assert.Equal(new AgentReadiedFor("think", 1), kit.Record("reader").ReadiedFor);
+
+        Assert.True((await Runner(kit, agents).RunAsync(going, Token)).Passed);
+        Assert.DoesNotContain("whatever you wrote there is gone", agents.Asked[^1].Prompt, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A paid answer whose check asks git something it does not answer ends the step unmeasured and never says that nothing
+    /// began: its launch did, and only the runner, which counts launches, says so. Red where the check's failure is read as
+    /// the step's, and its work begun and paid again.
+    /// </summary>
+    [Fact]
+    public async Task APaidAnswerWhoseCheckGitDoesNotAnswer_NeverSaysNothingBegan()
+    {
+        using var temp = new TempDirectory();
+        var (kit, agents) = await ReadyAsync(temp);
+        await kit.CreateReadingAgentAsync("reader");
+        agents.Answer = _ => throw Unanswered.Ending(DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: index.lock is there."))!;
+        var clock = new JumpingClock();
+        FlowStepResult result;
+
+        try
+        {
+            result = await Runner(kit, agents, clock: clock).RunAsync(Run(kit, agent: "reader"), Token);
+        }
+        catch (HarnessException raised)
+        {
+            result = FlowStepResult.Raised(raised);
+        }
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, false), (result.Passed, result.Exit, result.NothingBegan));
+        Assert.Single(agents.Asked);
+        Assert.Empty(clock.Waits);
     }
 
     /// <summary>

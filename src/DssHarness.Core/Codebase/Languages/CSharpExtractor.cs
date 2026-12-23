@@ -365,7 +365,20 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
     /// <param name="input">The file, its text the tree's.</param>
     /// <param name="root">The tree's root, as the compilation holds it.</param>
     /// <param name="sites">What is told the sites, and answers what the compiler says of a member.</param>
-    internal static FileExtract Read(CodeFileInput input, CompilationUnitSyntax root, CSharpReadSites sites)
+    internal static FileExtract Read(CodeFileInput input, CompilationUnitSyntax root, CSharpReadSites sites) => ReadBy(input, root, sites, heads: false);
+
+    /// <summary>
+    /// Reads of the C# file <paramref name="input"/> is of, as its project's compiler parsed it, its declarations alone, telling
+    /// <paramref name="sites"/> what a reading of it whole (<see cref="Read(CodeFileInput, CompilationUnitSyntax, CSharpReadSites)"/>)
+    /// tells of them: the syntax each node that code elsewhere may name is declared by, and the collections of a test framework
+    /// it defines. None of its members' code is read, so the compiler binds none of it.
+    /// </summary>
+    /// <param name="input">The file, its text the tree's.</param>
+    /// <param name="root">The tree's root, as the compilation holds it.</param>
+    /// <param name="sites">What is told the sites, and answers what the compiler says of a member.</param>
+    internal static void Heads(CodeFileInput input, CompilationUnitSyntax root, CSharpReadSites sites) => ReadBy(input, root, sites, heads: true);
+
+    private static FileExtract ReadBy(CodeFileInput input, CompilationUnitSyntax root, CSharpReadSites sites, bool heads)
     {
         ArgumentNullException.ThrowIfNull(input);
         ArgumentNullException.ThrowIfNull(root);
@@ -375,7 +388,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         var usings = root.DescendantNodes(node => node is CompilationUnitSyntax or BaseNamespaceDeclarationSyntax).OfType<UsingDirectiveSyntax>().ToList();
         var paths = new CSharpPaths(usings, lines, sites.Model);
 
-        return new Reading(CSharpIds.Bound(sites.Model.Compilation, sites.Units), input.Path, lines, root, usings, paths, new CSharpMarks(root, usings, paths.Constant, sites), sites).Read();
+        return new Reading(CSharpIds.Bound(sites.Model.Compilation, sites.Units), input.Path, lines, root, usings, paths, new CSharpMarks(root, usings, paths.Constant, sites), sites) { Heads = heads }.Read();
     }
 
     /// <summary>
@@ -618,6 +631,19 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
 
     /// <summary>How the name of a file a build writes for a moment begins.</summary>
     private const string GeneratedStart = "TemporaryGeneratedFile_";
+
+    /// <inheritdoc/>
+    /// <remarks>By its name, and by any line of it that holds what a marker begins with (<see cref="Generated(string, CompilationUnitSyntax)"/>), wherever it stands.</remarks>
+    public bool MayBeGenerated(string path, CodeText text)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+        ArgumentNullException.ThrowIfNull(text);
+
+        var name = CodeGraphIds.FileName(path);
+        return name.StartsWith(GeneratedStart, StringComparison.OrdinalIgnoreCase)
+            || GeneratedEndings.Any(ending => name.EndsWith(ending, StringComparison.OrdinalIgnoreCase))
+            || Work.Each(text.Lines).Any(line => line.Contains("<auto", StringComparison.OrdinalIgnoreCase));
+    }
 
     /// <summary>Why the file at <paramref name="path"/>, parsed as <paramref name="root"/>, is generated code: its name, or the marker a generator writes in the comments it begins with; <see langword="null"/> where it is none.</summary>
     internal static string? Generated(string path, CompilationUnitSyntax root)
@@ -1463,6 +1489,9 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         private readonly ExtractLiterals _literals = new();
         /// <summary>Whether the file is read to be compared, so each declaration's own code is read too (<see cref="CodeFileInput.Compared"/>).</summary>
         public bool Compared { get; init; }
+
+        /// <summary>Whether the file's declarations alone are read, none of their code (<see cref="CSharpExtractor.Heads"/>).</summary>
+        public bool Heads { get; init; }
 
         /// <summary>Each syntax that declares a node, with its id, where the file is read to be compared.</summary>
         private readonly List<(SyntaxNode Syntax, QualifiedName Id)> _declares = [];
@@ -2875,6 +2904,11 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
         /// </summary>
         private void Walk(ExtractNode from, TypeFrame? type, IEnumerable<SyntaxNode> code, IEnumerable<ParameterSyntax>? scope = null)
         {
+            if (Heads)
+            {
+                return;
+            }
+
             var nodes = code.SelectMany(part => part.DescendantNodesAndSelf()).ToList();
             var fields = type?.Fields ?? new Dictionary<string, string?>(StringComparer.Ordinal);
             var held = type?.Held ?? new Dictionary<string, Holding>(StringComparer.Ordinal);
@@ -3866,7 +3900,7 @@ public sealed class CSharpExtractor : ICodeGraphExtractor
                     }
 
                     // What its compiler binds to a method is a call of it, whatever value a type around it declares of the name.
-                    if (walk.Model?.GetSymbolInfo(called).Symbol is not IMethodSymbol && walk.Known.TryGet(name, out var declared))
+                    if ((walk.Model is { } model ? CSharpBinder.Named(model, called).Symbol : null) is not IMethodSymbol && walk.Known.TryGet(name, out var declared))
                     {
                         Dynamic(called, declared == DynamicType ? $"a call on '{name}', which is dynamic" : $"a delegate invoked through '{name}'", walk.From);
 

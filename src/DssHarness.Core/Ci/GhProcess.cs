@@ -52,9 +52,6 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// </summary>
     internal const string RepositoryOverrideVariable = "GH_REPO";
 
-    /// <summary>The variable that keeps git from looking for a repository in a directory above where it starts (<see cref="RunApartAsync"/>).</summary>
-    internal const string CeilingVariable = "GIT_CEILING_DIRECTORIES";
-
     /// <summary>The variable that sends a <c>gh</c> call that names no host to another host than github.com.</summary>
     public const string HostVariable = "GH_HOST";
 
@@ -200,7 +197,7 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
     /// <summary>
     /// Runs <c>gh</c> with <paramref name="arguments"/>, which name the repository it answers for (<c>--repo</c>), in
     /// <paramref name="directory"/> - a directory of the tool's own, which no work writes and which holds no repository -
-    /// with git told to look for none above it (<see cref="CeilingVariable"/>, its parent): so each git it runs to read
+    /// with git told to look for none above it (<see cref="Git.GitCeilings.Variable"/>, its parent): so each git it runs to read
     /// its remotes, its branch or its uncommitted changes finds no repository, and none reads, or waits on, what a work
     /// left in one. Its answer as <see cref="RunAsync"/>'s.
     /// </summary>
@@ -217,7 +214,7 @@ public sealed class GhProcess(IProcessRunner processRunner, GitLocalVariables? l
 
         var whole = Path.GetFullPath(directory);
 
-        return RunAsync(whole, arguments, notDone, limit, cancellationToken, late, new Dictionary<string, string?>(StringComparer.Ordinal) { [CeilingVariable] = Path.GetDirectoryName(whole) ?? whole });
+        return RunAsync(whole, arguments, notDone, limit, cancellationToken, late, new Dictionary<string, string?>(StringComparer.Ordinal) { [Git.GitCeilings.Variable] = Path.GetDirectoryName(whole) ?? whole });
     }
 
     /// <summary>Runs <c>gh</c> with <paramref name="arguments"/> in <paramref name="repositoryRoot"/> and answers what it printed.</summary>

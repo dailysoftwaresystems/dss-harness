@@ -2,6 +2,7 @@ using DssHarness.Core.Configuration;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
+using DssHarness.Core.Testing;
 
 namespace DssHarness.Tests;
 
@@ -93,7 +94,11 @@ public sealed partial class ShardsEndToEndTests
             again: ShardProjects.NeededByOthers,
             keeps: caches => caches.Playwright);
 
-    /// <summary><c>dart test</c> runs, in four shards, every file of its whole run but one that is another platform's, which neither runs.</summary>
+    /// <summary>
+    /// <c>dart test</c> runs, in four shards, every file of its whole run but one that is another platform's, which neither
+    /// runs; and passes as one pattern reads it on a CI machine too, where it ends in other words unless its args name the
+    /// reporter (<see cref="DartTest"/>).
+    /// </summary>
     [Fact]
     public Task DartTestsShards_AreItsRunThatWasNotSplit()
         => AreTheWholeRunAsync(
@@ -103,8 +108,8 @@ public sealed partial class ShardsEndToEndTests
             (harness, caches) => new TestInvocation
             {
                 Runner = Named(harness, "dart"),
-                Args = [Unreported, "test", "--file-reporter=json:{resultsDir}/dart.jsonl"],
-                Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
+                Args = [Unreported, "test", DartTest.ReporterArg, "--file-reporter=json:{resultsDir}/dart.jsonl"],
+                Env = new() { ["GITHUB_ACTIONS"] = "true", [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
             });
 
@@ -118,8 +123,8 @@ public sealed partial class ShardsEndToEndTests
             (harness, caches) => new TestInvocation
             {
                 Runner = Named(harness, "flutter", "flutter.bat"),
-                Args = [.. FlutterQuiet, "test", "--no-pub", "--file-reporter=json:{resultsDir}/flutter.jsonl"],
-                Env = new() { [ToolCaches.PubVariable] = caches.PubCache },
+                Args = [.. FlutterQuiet, "test", "--no-pub", DartTest.ReporterArg, "--file-reporter=json:{resultsDir}/flutter.jsonl"],
+                Env = new() { ["GITHUB_ACTIONS"] = "true", [ToolCaches.PubVariable] = caches.PubCache },
                 SuccessPattern = "All tests",
             });
 

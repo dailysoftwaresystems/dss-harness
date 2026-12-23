@@ -2,6 +2,7 @@ using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Help;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Projects;
@@ -281,12 +282,14 @@ public sealed class DefaultConfigFactoryTests
         // summary - the witness and the count - unchanged by the file beside it.
         Assert.Equal(["{resultsDir}/dart-test-results.jsonl"], config.Projects[0].Test?.All?.Results);
         Assert.Equal(
-            ["test", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl", "--name", "parser|lexer", "--concurrency=6"],
+            ["test", "--reporter=expanded", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl", "--name", "parser|lexer", "--concurrency=6"],
             TestInvocationResolver.CommandFor(TestInvocationResolver.Resolve(config.Projects[0].Test!, Os), cores: 6, filters: ["parser", "lexer"], excludes: null).Arguments);
     }
 
     [Theory]
     [InlineData("100% tests passed, 0 tests failed out of 12", "cmake", false, 12)]
+    [InlineData("100% tests passed out of 12", "cmake", false, 12)]
+    [InlineData("88% tests passed, 1 tests failed out of 8", "cmake", false, 8)]
     [InlineData("Test run summary: Passed!\n  total: 259\n  failed: 0\n  succeeded: 257", "dotnet", true, 259)]
     [InlineData(
         "Passed!  - Failed:     0, Passed:    42, Skipped:     0, Total:    42, Duration: 1 s - U.dll (net10.0)\n"
@@ -295,6 +298,7 @@ public sealed class DefaultConfigFactoryTests
         false,
         50)]
     [InlineData("00:02 +42 ~1: All tests passed!", "dart", false, 42)]
+    [InlineData("00:02 +42: All tests passed!", "dart", false, 42)]
     public void SeededPatterns_MatchTheirRunnersSummaries(string summary, string projectType, bool testingPlatform, int total)
     {
         // A seeded pattern that never matches would report every healthy run as unwitnessed.
@@ -303,6 +307,19 @@ public sealed class DefaultConfigFactoryTests
         Assert.NotNull(invocation);
         Assert.Matches(invocation.SuccessPattern!, summary);
         Assert.Equal(total, TestService.CountFrom(TestService.CompileCountPattern(invocation.CountPattern), PhaseOutput.Of(summary)));
+    }
+
+    /// <summary>
+    /// The README and 'help config' name the count pattern init writes for ctest as it is written, so a configuration an
+    /// earlier version wrote is mended by what they say.
+    /// </summary>
+    [Fact]
+    public void CtestsCountPattern_IsTheOneTheDocumentsName()
+    {
+        var written = Create(new DetectedProject("cmake", ".", "CMakeLists.txt")).Projects[0].Test!.All!.CountPattern!;
+
+        Assert.Contains($"changed to `{written}`, which `init` writes now", Prose.Document("README.md"), StringComparison.Ordinal);
+        Assert.Contains($"the pattern init writes, '{written}', reads both", Prose.Words(HelpTopics.Render("config")), StringComparison.Ordinal);
     }
 
     [Fact]

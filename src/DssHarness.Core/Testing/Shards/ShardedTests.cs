@@ -4,6 +4,7 @@ using System.Text;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
 
@@ -181,16 +182,18 @@ internal sealed record ShardRan(LegShard Fact, ReachedVerdict Reached, IReadOnly
 {
     /// <summary>
     /// What <paramref name="reached"/>, each of a part of one leg's tests, come to together: the worst of them, but that
-    /// tests that failed, or passed unwitnessed, are never hidden by others the machine did not take. Those say nothing of
-    /// the code, and run again later; their refusal is said beside what did fail.
+    /// tests that failed, or passed unwitnessed, are never hidden by others the machine did not take, or had no room to start.
+    /// Those say nothing of the code, and run again later; why is said beside what did fail.
     /// </summary>
     /// <param name="reached">What each came to, at least one, in the order a tie is settled by.</param>
     public static ReachedVerdict Together(IReadOnlyList<ReachedVerdict> reached)
     {
         ArgumentNullException.ThrowIfNull(reached);
 
-        var refused = reached.Where(part => part.Verdict == LegVerdict.NotAdmitted).ToList();
-        var ran = reached.Where(part => part.Verdict != LegVerdict.NotAdmitted).ToList();
+        static bool SaysNothing(ReachedVerdict part) => part.Verdict is LegVerdict.NotAdmitted or LegVerdict.Unmeasured;
+
+        var refused = reached.Where(SaysNothing).ToList();
+        var ran = reached.Where(part => !SaysNothing(part)).ToList();
 
         if (refused.Count == 0 || !ran.Any(part => Verdicts.IsFailure(part.Verdict)))
         {
@@ -201,7 +204,7 @@ internal sealed record ShardRan(LegShard Fact, ReachedVerdict Reached, IReadOnly
 
         return worst with
         {
-            Detail = $"{ReportText.Clause(worst.Detail)}; {refused[0].Detail}" + (refused.Count == 1 ? string.Empty : $" - and {ReportText.Counted(refused.Count - 1, "shard")} more not admitted"),
+            Detail = $"{ReportText.Clause(worst.Detail)}; {refused[0].Detail}" + (refused.Count == 1 ? string.Empty : $" - and {ReportText.Counted(refused.Count - 1, "shard")} more {(refused.All(part => part.Verdict == LegVerdict.NotAdmitted) ? "not admitted" : "that did not run")}"),
         };
     }
 }
@@ -711,7 +714,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
     /// </summary>
     private async Task ShardAsync(ShardedLeg leg, Running shard, Part part, int dealt, ShardStarts starts, CancellationToken cancellationToken)
     {
-        if (shard.Refusal is not null || part.Runs.Count == 0)
+        if (shard.Refusal is not null || shard.Unstarted is not null || part.Runs.Count == 0)
         {
             return;
         }
@@ -724,12 +727,21 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             return;
         }
 
-        part.Taken = true;
-
-        foreach (var run in part.Runs)
+        try
         {
-            shard.Ran.Add(await ProcessAsync(leg, run, LegTestsRun.Shard, dealt, start, cancellationToken).ConfigureAwait(false));
+            foreach (var run in part.Runs)
+            {
+                shard.Ran.Add(await ProcessAsync(leg, run, LegTestsRun.Shard, dealt, start, cancellationToken).ConfigureAwait(false));
+            }
         }
+        catch (ProgramStartException unstarted) when (unstarted.NoRoom)
+        {
+            // This shard's own end, as one its machine did not take: it says nothing of what the others reached, nor stops them.
+            shard.Unstarted = unstarted.Message;
+            return;
+        }
+
+        part.Taken = true;
     }
 
     /// <summary>Runs <paramref name="run"/> under <paramref name="start"/>, its phase named for its results directory (<see cref="PhaseOf"/>).</summary>
@@ -772,9 +784,7 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         if (start.Refusal is { } refusal)
         {
-            var none = ReachedVerdict.Of(LegVerdict.NotAdmitted, $"{LegWhole.Name}: {refusal}");
-
-            return (new WholeRan(new LegWhole(0, 0, Verdicts.Display(none.Verdict), none.Detail), none, []), null);
+            return (NotRun(LegVerdict.NotAdmitted, refusal), null);
         }
 
         var results = Path.Combine(leg.Results, LegWhole.Name);
@@ -788,7 +798,17 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
 
         RefuseReread(leg, run.Command);
 
-        var process = await ProcessAsync(leg, run, LegTestsRun.Again, dealt: 1, start, cancellationToken).ConfigureAwait(false);
+        Process process;
+
+        try
+        {
+            process = await ProcessAsync(leg, run, LegTestsRun.Again, dealt: 1, start, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProgramStartException unstarted) when (unstarted.NoRoom)
+        {
+            return (NotRun(LegVerdict.Unmeasured, unstarted.Message), null);
+        }
+
         var whole = new Dictionary<Told, int>();
         var red = new List<LegRedTest>();
         string? unnamed = null;
@@ -861,6 +881,13 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             missed.Count == 0 ? null : missed,
             added.Count == 0 ? null : added,
             passed ? null : process.Phase.Phase);
+
+        static WholeRan NotRun(LegVerdict verdict, string why)
+        {
+            var none = ReachedVerdict.Of(verdict, $"{LegWhole.Name}: {why}");
+
+            return new WholeRan(new LegWhole(0, 0, Verdicts.Display(none.Verdict), none.Detail), none, []);
+        }
 
         return (new WholeRan(fact, reached, [new TestProcess(process.Phase, results)]) { Red = red, RedUnread = unread ?? unnamed ?? LegRed.Unexplained(WholePart, reached.Verdict == LegVerdict.Failed, red.Count > 0), RedBeyond = beyond, Came = came }, process);
     }
@@ -987,6 +1014,11 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
             }
 
             came.Add(tested);
+        }
+
+        if (shard.Unstarted is { } unstarted)
+        {
+            came.Add(ReachedVerdict.Of(LegVerdict.Unmeasured, $"{dealt.Name}: {unstarted}"));
         }
 
         if (shard.Refusal is { } refusal)
@@ -1307,6 +1339,9 @@ internal sealed class ShardedTests(PhaseRunner phases, IFileSystem fileSystem, T
         public List<Process> Ran { get; } = [];
 
         public string? Refusal { get; set; }
+
+        /// <summary>Why the system had no room to start a process of it; <see langword="null"/> where it had.</summary>
+        public string? Unstarted { get; set; }
     }
 
     /// <summary>How often the reports hold one listed name, of as often as it was listed, and how long they say it took.</summary>

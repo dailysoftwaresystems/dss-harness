@@ -183,7 +183,7 @@ public sealed partial class GitClient
         return renames;
 
         HarnessException Unreadable()
-            => new(HarnessExit.CommandFailed, $"git answered the renames of '{path}' in {tip} in a shape this build cannot read.");
+            => GitFailure.Of($"git answered the renames of '{path}' in {tip} in a shape this build cannot read.");
     }
 
     /// <summary>
@@ -308,7 +308,7 @@ public sealed partial class GitClient
 
             return [.. read.Select((answer, at) => answer is { Type: "blob" } blob
                 ? Encoding.Latin1.GetBytes(blob.Content)
-                : throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git holds no blob '{ids[at]}'."))];
+                : throw GitFailure.Of($"Could not {what}: git holds no blob '{ids[at]}'."))];
         });
     }
 
@@ -512,7 +512,7 @@ public sealed partial class GitClient
 
                 if (tab < 0 || !record.StartsWith("i/", StringComparison.Ordinal) || attributes < 0 || attributes > tab)
                 {
-                    throw new HarnessException(HarnessExit.CommandFailed, $"git listed an entry's line endings in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                    throw GitFailure.Of($"git listed an entry's line endings in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
                 }
 
                 var name = GitName.FromBytes(record[(tab + 1)..]);
@@ -585,8 +585,7 @@ public sealed partial class GitClient
 
         if (release is not ({ Major: > 2 } or { Major: 2, Minor: >= 41 }))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"Could not {what}: telling git how it would store '{declared.Keys.First()}' takes its --attr-source, which needs git 2.41 or later, and the git installed is {installed}.");
         }
 
@@ -609,8 +608,7 @@ public sealed partial class GitClient
 
             if (declared.FirstOrDefault(path => ConversionAttributes.Any(name => read[path.Key][name] != path.Value[name])) is { Key: { } differing })
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"Could not {what}: the repository's info/attributes decides how '{differing}' is stored, and outranks any attributes declared to git, so how git would read it cannot be told.");
             }
 
@@ -722,7 +720,7 @@ public sealed partial class GitClient
 
                 return conflicts > 0
                     ? GitTextMerge.Conflicting(conflicts, shown)
-                    : throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git said the merge conflicts, and its output holds no conflict's markers.");
+                    : throw GitFailure.Of($"Could not {what}: git said the merge conflicts, and its output holds no conflict's markers.");
             }
 
             return GitTextMerge.Unmerged(merged.FailureMessage);
@@ -924,7 +922,7 @@ public sealed partial class GitClient
 
         if (name.Length == 0 || name.IndexOfAny(['/', '\\']) >= 0)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git unpack-file named '{name}', which is no file of the directory it ran in.");
+            throw GitFailure.Of($"Could not {what}: git unpack-file named '{name}', which is no file of the directory it ran in.");
         }
 
         await _fileSystem.ReplaceFileAsync(Path.Combine(scratch, name), into, cancellationToken).ConfigureAwait(false);
@@ -1001,7 +999,7 @@ public sealed partial class GitClient
 
         if (lines.Count != objects.Count)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git answered {ReportText.Counted(lines.Count, "line")} for the {objects.Count} object(s) it was asked the size of.");
+            throw GitFailure.Of($"git answered {ReportText.Counted(lines.Count, "line")} for the {objects.Count} object(s) it was asked the size of.");
         }
 
         // A blob is its type and size; anything else - another type, or git's word that it holds no such object - is none.
@@ -1046,8 +1044,7 @@ public sealed partial class GitClient
 
                 if (!result.Succeeded)
                 {
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
+                    throw GitFailure.Of(
                         $"git check-attr failed, so {unread ?? $"what git's attributes declare for {ReportText.Counted(batch.Count, "path")} could not be read"}: {result.FailureSentence}");
                 }
 
@@ -1281,7 +1278,7 @@ public sealed partial class GitClient
         // 1 is git's answer that the two differ, as 0 is that they do not: neither is a failure.
         if (result.TimedOut || result.ExitCode is not (0 or 1))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not count the hunks of a merge: {result.FailureSentence}");
+            throw GitFailure.Of($"Could not count the hunks of a merge: {result.FailureSentence}");
         }
 
         if (!_fileSystem.IsFileOrUnlooked(hunks))

@@ -1,3 +1,4 @@
+using System.Runtime.ExceptionServices;
 using DssHarness.Core.Anchors;
 using DssHarness.Core.Application;
 using DssHarness.Core.Build;
@@ -277,13 +278,20 @@ public sealed class InitService(
             .VerifyAsync(startDirectory, cancellationToken)
             .ConfigureAwait(false);
 
+        // Whose repository this is could not be told: nothing is written into what may be the main checkout around a broken worktree. Raised as it came, so it is said, and ends the
+        // command, as it does wherever else it is met.
+        if (git is GitVerification.Undecided undecided)
+        {
+            ExceptionDispatchInfo.Throw(undecided.Cause);
+        }
+
         if (git.Status != VerifyGitStatus.Success)
         {
             return git is GitVerification.NotInstalled missing
                 ? CommandOutcome.Failed(HarnessExit.ToolMissing, missing.Said)
                 : CommandOutcome.Failed(
                     HarnessExit.Refused,
-                    $"'{startDirectory}' is not inside a git repository. Run 'git init' first.");
+                    git is GitVerification.NoTreeOfItsOwn broken ? broken.Said : $"'{startDirectory}' is not inside a git repository. Run 'git init' first.");
         }
 
         var layout = await _repositoryLocator

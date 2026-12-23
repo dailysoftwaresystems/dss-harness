@@ -394,8 +394,7 @@ public sealed class LocalSyncTransport(
 
                     return result.Succeeded
                         ? true
-                        : throw new HarnessException(
-                            HarnessExit.CommandFailed,
+                        : throw GitFailure.Of(
                             $"'{root}' could not be made a git repository, which the harness there needs to find anything: {result.FailureSentence}");
                 })
             .ConfigureAwait(false);
@@ -407,10 +406,10 @@ public sealed class LocalSyncTransport(
     /// another way than the tree's can hold no commit of that tree's.
     /// </summary>
     private Task<GitCommandResult> InitAsync(string repository, string? objectFormat, CancellationToken cancellationToken)
-        => _gitClient.RunAsync(
+        => _gitClient.MakeRepositoryAsync(
             repository,
             objectFormat is null ? ["init", "--quiet", "."] : ["init", "--quiet", $"--object-format={objectFormat}", "."],
-            cancellationToken: cancellationToken);
+            cancellationToken);
 
     /// <inheritdoc/>
     public Task SendHistoryAsync(string root, string pack, long offset, byte[] piece, CancellationToken cancellationToken = default)

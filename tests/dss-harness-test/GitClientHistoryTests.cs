@@ -325,6 +325,43 @@ public sealed class GitClientHistoryTests
     }
 
     /// <summary>
+    /// A commit's date is told in one form, its offset in digits, by the log, by the commit read alone and by a blame:
+    /// whatever form the git here gives a zone of naught, and for a zone no place on earth keeps, which git takes. Red where
+    /// the log hands on git's own ISO 8601, a <c>Z</c> in one git and digits in another, or where a zone past .NET's own
+    /// fourteen hours is no date.
+    /// </summary>
+    [Theory]
+    [InlineData("1700000000 +0000", "2023-11-14T22:13:20+00:00")]
+    [InlineData("1700000000 +0530", "2023-11-15T03:43:20+05:30")]
+    [InlineData("1700000000 -0330", "2023-11-14T18:43:20-03:30")]
+    [InlineData("1700000000 -7530", "2023-11-11T18:43:20-75:30")]
+    [InlineData("1700000000 +51800", "2023-12-06T12:13:20+518:00")]
+    public async Task ACommitsDate_IsToldInOneForm_ByTheLogTheCommitAndABlame(string authored, string expected)
+    {
+        using var temp = new TempDirectory();
+        var harness = new HarnessFactory();
+        await harness.InitializeGitRepositoryAsync(temp.Path, Token);
+        temp.WriteFile("a.txt", "one\n");
+        await harness.CommitAllAsync(temp.Path, "adds a", Token);
+
+        var tree = await GitAsync(["rev-parse", "HEAD^{tree}"]);
+        var commit = await GitAsync(
+            ["hash-object", "-t", "commit", "-w", "--literally", "--stdin"],
+            $"tree {tree}\nauthor A <a@test.invalid> {authored}\ncommitter A <a@test.invalid> 1700000000 +0000\n\nadds a\n");
+
+        Assert.Equal(expected, Assert.Single(await LogAsync(harness.GitClient, temp.Path, null, commit, [])).Date);
+        Assert.Equal(expected, (await harness.GitClient.ReadCommitAsync(temp.Path, commit, Token)).Date);
+        Assert.Equal(expected, Assert.Single(await BlameAsync(harness.GitClient, temp.Path, commit, "a.txt", null, null)).Date);
+
+        async Task<string> GitAsync(string[] arguments, string? input = null)
+        {
+            var ran = await harness.ProcessRunner.RunAsync(new ProcessRequest { FileName = "git", Arguments = arguments, WorkingDirectory = temp.Path, StandardInput = input }, Token);
+            Assert.True(ran.ExitCode == 0, ran.StandardError);
+            return ran.StandardOutput.Trim();
+        }
+    }
+
+    /// <summary>
     /// What changed is told path by path with how - between two commits, from the empty tree, or against the work tree as
     /// it stands - a rename as the two paths it is.
     /// </summary>
@@ -669,7 +706,7 @@ public sealed class GitClientHistoryTests
     /// <summary>
     /// A pack whose file cannot be opened, or cannot be put at its name once written, is the harness's own file failure (16),
     /// naming the file it was written to, as one the disk cannot hold is; and one git ended short of the checksum every pack
-    /// ends with is no pack, said so with how many bytes came - git's failure, as the command it is (20). Red where either
+    /// ends with is no pack, said so with how many bytes came - git's not answering (16), marked so. Red where either
     /// file's failure escaped as it was raised, or a pack cut short was taken (GitClient.PackHistoryAsync).
     /// </summary>
     /// <param name="refused">What is refused: the file's opening, its putting at the pack's name, or nothing of a pack cut short.</param>
@@ -699,7 +736,7 @@ public sealed class GitClientHistoryTests
 
         Assert.Equal(
             refused == "short"
-                ? (HarnessExit.CommandFailed, $"git packed {commit} for a copy of '{temp.Path}' and wrote no whole pack: 4 byte(s).")
+                ? (HarnessExit.FileFailed, $"git packed {commit} for a copy of '{temp.Path}' and wrote no whole pack: 4 byte(s).")
                 : (HarnessExit.FileFailed, $"{commit} could not be packed for a copy of '{temp.Path}': '{Path.Combine(packs, "history.pack.writing")}' could not be written: {PackRefused.Said}"),
             (failed.ExitCode, failed.Message));
         Assert.DoesNotContain(Directory.GetFiles(packs), file => file.EndsWith(".pack", StringComparison.Ordinal));

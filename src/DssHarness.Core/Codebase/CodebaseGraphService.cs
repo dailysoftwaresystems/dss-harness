@@ -31,7 +31,7 @@ public interface ICodebaseGraphService
     /// <param name="cancellationToken">Stops the sync; what it wrote is the last whole manifest and the extracts before it.</param>
     /// <exception cref="HarnessException">
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or failed to list the tree
-    /// (<see cref="HarnessExit.CommandFailed"/>);
+    /// (<see cref="GitFailure.Exit"/>);
     /// a lock of the graph's journal another user on this machine holds (<see cref="HarnessExit.Refused"/>, unmarked: no
     /// record that does not read);
     /// a record could not be read or written, by its cause.
@@ -59,7 +59,7 @@ public interface ICodebaseGraphService
     /// a lock of the graph's journal another user on this machine holds (<see cref="HarnessExit.Refused"/>, unmarked: no
     /// record that does not read);
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or failed to list the paths
-    /// (<see cref="HarnessExit.CommandFailed"/>); a record could not be read or written, by its cause.
+    /// (<see cref="GitFailure.Exit"/>); a record could not be read or written, by its cause.
     /// </exception>
     /// <exception cref="UntoldPathException">Where a file the tree holds leads cannot be told past a place, which is named; no record lists the file.</exception>
     Task<CodebaseGraphSynced?> SyncPathsAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
@@ -88,7 +88,7 @@ public interface ICodebaseGraphService
     /// a lock of the graph's journal another user on this machine holds (<see cref="HarnessExit.Refused"/>, unmarked: no
     /// record that does not read);
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or failed to list or hash the tree
-    /// (<see cref="HarnessExit.CommandFailed"/>); a record could not be read or written, by its cause.
+    /// (<see cref="GitFailure.Exit"/>); a record could not be read or written, by its cause.
     /// </exception>
     /// <exception cref="UntoldPathException">Where a file the tree holds leads cannot be told past a place, which is named; no record lists the file.</exception>
     Task<CodebaseGraphChecked> CheckAsync(CodebaseGraphSync request, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
@@ -105,7 +105,8 @@ public interface ICodebaseGraphService
     Task DropViewAsync(OrchestratorLayout run, string agent, CancellationToken cancellationToken = default);
 
     /// <summary>
-    /// The run's graph as it stands on disk, read only: no gate taken, no sync, nothing written but an extract found that
+    /// The run's graph as it stands on disk, read only: no gate taken, no sync - but of a view left standing on a base that is gone, which this
+    /// process synced before, made again as it is read -, nothing written but an extract found that
     /// does not read taken out, and said, which the next sync makes again - or said with why it could not be taken out,
     /// failing no read - and the process's name among the graph's syncs under way. The base, or the view of <paramref name="agent"/>'s worktree where one is asked - the overlay of what the
     /// worktree holds otherwise over the base as it stands, linked in memory from the extracts on disk. A base whose link
@@ -122,7 +123,7 @@ public interface ICodebaseGraphService
     /// <param name="cancellationToken">Stops the read.</param>
     /// <exception cref="HarnessException">
     /// The base's manifest or the view's record is there and does not read, or the view stands on a base the graph no
-    /// longer keeps (<see cref="HarnessExit.Refused"/>, saying why, marked <see cref="HarnessException.Unreadable"/>: what a
+    /// longer keeps and this process never synced it, or it was left so again (<see cref="HarnessExit.Refused"/>, saying why, marked <see cref="HarnessException.Unreadable"/>, and <see cref="HarnessException.OffItsBase"/> where such a view is it: what a
     /// taker serving such a graph as none asks, through <see cref="CodebaseGraphService.ReadOnlyOrUnreadAsync"/>); a lock of
     /// the graph's journal another user on this machine holds (<see cref="HarnessExit.Refused"/>, unmarked); a record could
     /// not be read at all, by its cause.
@@ -141,7 +142,7 @@ public interface ICodebaseGraphService
     /// <param name="cancellationToken">Stops the lists.</param>
     /// <exception cref="HarnessException">
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or could not compare the tree with the commit - one
-    /// the repository does not hold, for one (<see cref="HarnessExit.CommandFailed"/>).
+    /// the repository does not hold, for one (<see cref="GitFailure.Exit"/>).
     /// </exception>
     Task<IReadOnlyList<string>> DifferingAsync(CodebaseGraphSync request, string baseCommit, CancellationToken cancellationToken = default);
 
@@ -160,7 +161,7 @@ public interface ICodebaseGraphService
     /// <param name="cancellationToken">Stops the reads.</param>
     /// <exception cref="HarnessException">
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or could not compare the tree with the commit - one
-    /// the repository does not hold, for one (<see cref="HarnessExit.CommandFailed"/>).
+    /// the repository does not hold, for one (<see cref="GitFailure.Exit"/>).
     /// </exception>
     Task<CodebaseGraphChanges> ChangesAsync(CodebaseGraphSync request, CodebaseGraphRead read, string baseCommit, CancellationToken cancellationToken = default);
 
@@ -190,7 +191,7 @@ public interface ICodebaseGraphService
     /// <param name="cancellationToken">Stops the reads, and the sync.</param>
     /// <exception cref="HarnessException">
     /// git could not be started (<see cref="HarnessExit.ToolMissing"/>), or could not read the blobs
-    /// (<see cref="HarnessExit.CommandFailed"/>).
+    /// (<see cref="GitFailure.Exit"/>).
     /// </exception>
     Task<CodebaseGraphCompared> CompareAsync(CodebaseGraphSync request, IReadOnlyList<CodeFileSides> files, bool reach, CancellationToken cancellationToken = default);
 }
@@ -552,10 +553,16 @@ public sealed class CodebaseGraphService(
     public const string BaseView = "base";
 
     /// <summary>
-    /// The share of the machine's processors a sync reads files on: one of every this many, so a build beside it is not
-    /// starved - and at least one.
+    /// The share of the machine's processors a sync works on: one of every this many, so a build beside it is not starved
+    /// (<see cref="ReadTogether"/>).
     /// </summary>
     public const int ReadShare = 2;
+
+    /// <summary>How many files a sync reads, parses or binds at once: one of every <see cref="ReadShare"/> of the machine's processors, rounded up, so one at the least.</summary>
+    public static int ReadTogether { get; } = TogetherOf(Environment.ProcessorCount);
+
+    /// <summary>One of every <see cref="ReadShare"/> of <paramref name="processors"/>, rounded up.</summary>
+    internal static int TogetherOf(int processors) => (processors + ReadShare - 1) / ReadShare;
 
     /// <summary>
     /// What no graph lists, and so never serves - the credential slots, the tool's own state, and the workflows' own files
@@ -596,6 +603,14 @@ public sealed class CodebaseGraphService(
 
         return new(Agents.Runtime.ConfinedPaths.Within(fileSystem, platform, tree), new Agents.Runtime.PlacePolicy(And(policy?.Read), And(policy?.Write))) { PassedOver = place => Listed(place).Refusal() is not null };
     }
+
+    /// <summary>What is said of a sync of <paramref name="run"/>'s graph that memory ran out in, beside the end it gives the command (<see cref="KnownCauses.OutOfMemory(Exception)"/>).</summary>
+    /// <param name="run">The run.</param>
+    internal static string MemoryRanOut(OrchestratorLayout run)
+        => $"a sync of the codebase graph of run '{run.Name}' ended as the harness ran out of memory: no file is said to have failed for it, the graph's records stand as they were last written, and the next sync goes on from them.";
+
+    /// <summary>What a sync a read asks of a view whose base is gone is said to be for.</summary>
+    internal const string MadeByItsRead = "the read of a view whose base is gone";
 
     /// <summary>What this process holds of each graph, by its directory.</summary>
     private readonly ConcurrentDictionary<string, Graph> _graphs = new(StringComparer.Ordinal);
@@ -791,6 +806,8 @@ public sealed class CodebaseGraphService(
                     // stops or fails before it is asked again.
                     graph.Views.TryRemove(agent, out _);
                     graph.Standings.TryRemove(agent, out _);
+                    graph.Asked.TryRemove(agent, out _);
+                    graph.Moved.TryRemove(agent, out _);
 
                     foreach (var resolver in _resolvers.All)
                     {
@@ -895,7 +912,7 @@ public sealed class CodebaseGraphService(
     /// as they say it, that very link and its files; over a base whose lookups read, those, each extract read as it is asked; a
     /// view, and a base linked again (<see cref="LinkedTreeAsync"/>), read every extract once.
     /// </summary>
-    private async Task<CodebaseGraphRead?> ReadOnlyOfAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
+    private async Task<CodebaseGraphRead?> ReadOnlyOfAsync(OrchestratorLayout run, string? agent, CancellationToken cancellationToken, bool madeAgain = false)
     {
         // A record that is there and does not read is said with why, never taken for none.
         if (ManifestOrNull(run, out var unread) is not { } manifest)
@@ -924,29 +941,33 @@ public sealed class CodebaseGraphService(
             return refused is null ? null : throw refused;
         }
 
-        // The manifest and the view's record are read as one reading: where another process's sync of the base and its
-        // rebase of the view came between the two reads, both are read again, until a reading finds them as the one before
-        // it did. A view that then stands on another base is held against a base no longer kept, and does not read until
-        // its next whole sync, as a sync finds it.
-        while (record.Base != manifest.Digest)
+        // The manifest and the view's record are one reading: where a sync of the base came between the two reads, both are read
+        // again where no process writes either, for a manifest is written with the views it moves in one section
+        // (OrchestrationStore.ReadGraphViewOnItsBase). A view that then stands on another base was left so - its process ended
+        // between the two, or its record could not be written - and is made again by its read where this process synced it.
+        if (record.Base != manifest.Digest)
         {
-            if (ManifestOrNull(run, out unread) is not { } now)
+            var (now, then, wrong) = _store.ReadGraphViewOnItsBase(run, agent, cancellationToken);
+
+            if (now is null || then is null)
             {
-                return unread is null ? null : throw unread;
+                return wrong is null ? null : throw wrong;
             }
 
-            if (ViewOrNull(run, agent, out refused) is not { } then)
+            if (then.Base != now.Digest)
             {
-                return refused is null ? null : throw refused;
-            }
+                if (GraphOf(run).Asked.TryGetValue(agent, out var asked) && asked.Tree == then.Tree && !madeAgain)
+                {
+                    _ = await SyncAsync(asked with { Rebuild = false, Why = MadeByItsRead }, cancellationToken).ConfigureAwait(false);
+                    return await ReadOnlyOfAsync(run, agent, cancellationToken, madeAgain: true).ConfigureAwait(false);
+                }
 
-            if (now.Digest == manifest.Digest && then.Base == record.Base)
-            {
                 throw new HarnessException(
                     HarnessExit.Refused,
                     $"the codebase graph's view '{agent}' of run '{run.Name}' stands on a base the graph no longer keeps; its next whole sync makes it again against the base as it stands")
                 {
                     Unreadable = true,
+                    OffItsBase = true,
                 };
             }
 
@@ -963,11 +984,15 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// The view <paramref name="view"/> of <paramref name="files"/>, as its <paramref name="record"/> says it, by the lookups of the base of <paramref name="manifest"/> it stands on
-    /// with what it holds otherwise over them, in this process alone; null where the base has none that read, or an extract it is linked from does not.
+    /// with what it holds otherwise over them, in this process alone - or of the base this process holds, where that manifest's are not written yet; null where there are none that read, or an extract it is linked from does not.
     /// </summary>
     private async Task<Tree?> OverBaseAsync(OrchestratorLayout run, string view, CodeGraphView record, IReadOnlyDictionary<string, CodeGraphFileEntry> files, CodeGraphManifest manifest, CancellationToken cancellationToken)
     {
-        if (Followed(run, Tree.Of(manifest.Tree, manifest, GraphOf(run).Base), manifest.KeyNaming) is not { Linked: null } from)
+        // Between a manifest and its lookups the base has none that read: the view is linked from the base this process holds still, by what they
+        // hold otherwise alone, never the tree whole.
+        var held = GraphOf(run).Base;
+
+        if ((Followed(run, Tree.Of(manifest.Tree, manifest, held), manifest.KeyNaming) ?? Followed(run, held, manifest.KeyNaming)) is not { Linked: null } from)
         {
             return null;
         }
@@ -989,10 +1014,10 @@ public sealed class CodebaseGraphService(
 
         try
         {
-            // The base's projects are linked with what they were told to run: told again, every file of the tree read for it, only where a file the view holds otherwise may say it.
+            // The base's projects are linked with what they were told to run: told again, from the files that tell of generators, only where a file the view holds otherwise may say it.
             var tells = otherwise.SelectMany(path => new[] { from.Files!.GetValueOrDefault(path), linked.GetValueOrDefault(path) }).OfType<CodeGraphFile>()
-                .Any(file => _resolvers.All.Any(resolver => resolver.TellsOfGenerators(file)));
-            var generated = tells ? await GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, record.Tree, run, view, cancellationToken).ConfigureAwait(false) : null;
+                .Any(TellsOfGenerators);
+            var generated = tells ? await GeneratingAsync(linked, files, told: null, changed: [], unbound: NoneUnbound, record.Tree, run, view, cancellationToken, beneath: from.Lookups).ConfigureAwait(false) : null;
 
             return MovingFrom(run, from, linked, path => linked.GetValueOrDefault(path), linked.Changed, RootOf(record.Tree), manifest.KeyNaming, cancellationToken) is { } moving
                 ? LayeredOrNull(run, new Tree(view, record.Tree, files, null, linked.ToImmutable(), null, record.Base) { View = record, Generated = generated }, moving with { Moved = [.. moving.Moved.Union(otherwise, StringComparer.Ordinal)] })
@@ -1046,8 +1071,9 @@ public sealed class CodebaseGraphService(
     /// <param name="entry">What the graph keeps of it.</param>
     /// <param name="extracts">The graph's extracts, by the names the entries give them.</param>
     /// <param name="extract">Its extract, where it is at hand: read from the disk where it is asked otherwise.</param>
-    private static CodeGraphFile Linked(string path, CodeGraphFileEntry entry, CodeGraphKeptExtracts extracts, FileExtract? extract = null)
-        => entry.Extract is not { } name || entry.State == CodeFileStates.Generated ? new(path, entry.Language, null) : CodeGraphFile.Kept(path, entry.Language, extracts.Of(path, name, extract));
+    /// <param name="make">Makes its extract where it is asked, and keeps it; null where it is at hand or on the disk.</param>
+    private static CodeGraphFile Linked(string path, CodeGraphFileEntry entry, CodeGraphKeptExtracts extracts, FileExtract? extract = null, Func<FileExtract>? make = null)
+        => entry.Extract is not { } name || entry.State == CodeFileStates.Generated ? new(path, entry.Language, null) : CodeGraphFile.Kept(path, entry.Language, extracts.Of(path, name, extract, make));
 
     /// <summary>
     /// <paramref name="tree"/> as a link of it, or of a tree like it, follows it: with its link, where this process holds one; else with its lookups, which a change is
@@ -1161,6 +1187,7 @@ public sealed class CodebaseGraphService(
         {
             // A view is made against the base: the run's first is made before the view's gate is taken, so no view's gate
             // is held while the base's sync holds every other view against what it made.
+            graph.Asked[agent] = request;
             var baseRequest = request with { Worktree = null, Rebuild = false };
 
             if (new Sync(this, graph, baseRequest, cancellationToken).Readable() is null)
@@ -1225,6 +1252,79 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
+    /// Moves each view of the run that stands on one of <paramref name="stood"/>, or on another manifest this process holds, onto <paramref name="after"/>,
+    /// the manifest being written, inside the section that writes it: its record alone, in no gate - the overlay of the same files over the new base,
+    /// no file read - so whoever reads the two finds them of one base whenever it does. A sync of a view under way meanwhile writes its record over
+    /// the base on disk (<see cref="OrchestrationStore.WriteGraphView"/>); what this process holds of a view follows under its gate, once the sync
+    /// is done (<see cref="RebaseViewsAsync"/>), which tries again, and says, one that could not be moved here.
+    /// </summary>
+    /// <param name="graph">What this process holds of the run's graph.</param>
+    /// <param name="run">The run.</param>
+    /// <param name="after">The manifest written.</param>
+    /// <param name="stood">The manifests before it, where they are known.</param>
+    /// <param name="changed">The manifest the sync followed and the paths it changed of it, where the one written is what it made; null otherwise.</param>
+    private void MoveViews(Graph graph, OrchestratorLayout run, CodeGraphManifest after, IReadOnlyList<CodeGraphManifest?> stood, (string From, IReadOnlyCollection<string> Paths)? changed)
+    {
+        CodeGraphManifest? Known(string digest) => stood.FirstOrDefault(manifest => manifest?.Digest == digest) ?? graph.Bases.GetValueOrDefault(digest) ?? (graph.Base?.Manifest is { } held && held.Digest == digest ? held : null);
+
+        IReadOnlyList<string> agents;
+
+        try
+        {
+            agents = _store.GraphViews(run);
+        }
+        catch (Exception ex) when (ex is not UntoldPathException && (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || KnownCauses.OutOfMemory(ex)))
+        {
+            // The manifest is written: the views are listed again once the sync is done, and said there where they cannot be.
+            return;
+        }
+
+        foreach (var agent in agents)
+        {
+            string? from = null;
+
+            try
+            {
+                var (_, moved, _) = _store.RebaseGraphView(run, agent, view =>
+                {
+                    if (view.Base == after.Digest || Known(view.Base) is not { } on)
+                    {
+                        return null;
+                    }
+
+                    // What a sync of the view under way stands on, and what it stands on after, are found by it still.
+                    (graph.Bases[on.Digest], graph.Bases[after.Digest]) = (on, after);
+                    from = view.Writing;
+                    return Onto(view, on, after, changed, graph);
+                });
+
+                if (moved is not null)
+                {
+                    // Moved twice before its gate was held, it is still told from the writing this process holds the view by.
+                    graph.Moved[agent] = (graph.Moved.TryGetValue(agent, out var earlier) && earlier.View.Writing == from ? earlier.From : from, moved);
+                }
+            }
+            catch (Exception ex) when (ex is not UntoldPathException && (KnownCauses.FileFailure(ex) || KnownCauses.Answerable(ex) || KnownCauses.OutOfMemory(ex)))
+            {
+                // The manifest is written, and its lookups are written next whatever this view meets, memory that ran out too: the view is tried
+                // again under its gate, where what it could not be moved for is said, and memory that ran out ends the sync.
+            }
+        }
+    }
+
+    /// <summary>
+    /// <paramref name="view"/>, which stands on <paramref name="stood"/>, as it stands on <paramref name="after"/>, and on any base on disk in its place: the overlay of the same
+    /// files, by the paths <paramref name="changed"/> names alone where it stood on the manifest they changed.
+    /// </summary>
+    private static (CodeGraphView View, Func<CodeGraphManifest, CodeGraphView> Rebased) Onto(CodeGraphView view, CodeGraphManifest stood, CodeGraphManifest after, (string From, IReadOnlyCollection<string> Paths)? changed, Graph graph)
+    {
+        // A view on the manifest the base's sync followed differs from the new base at the paths it changed alone.
+        var files = view.Whole(stood.Files);
+        var overlay = changed is { } change && change.From == view.Base ? view.OverlayAt(files, after.Files, change.Paths) : CodeGraphView.OverlayOf(files, after.Files);
+        return (view.Onto(after.Digest, overlay), onto => view.Over(files, onto, graph.Bases));
+    }
+
+    /// <summary>
     /// Holds every view of the run against the base's new manifest, one at a time under its gate: a view's worktree did not
     /// change because the base moved, so its files are what they were, and its overlay is what of them the new base does not
     /// hold - the base's earlier entries among them, their extracts kept. A view made against a base this process no longer
@@ -1284,10 +1384,7 @@ public sealed class CodebaseGraphService(
                         return null;
                     }
 
-                    // A view on the manifest the base's sync followed differs from the new base at the paths it changed alone.
-                    var files = view.Whole(stood.Files);
-                    var overlay = moved is { } change && change.From == view.Base ? view.OverlayAt(files, after.Files, change.Paths) : CodeGraphView.OverlayOf(files, after.Files);
-                    return (view.Onto(after.Digest, overlay), onto => view.Over(files, onto, graph.Bases));
+                    return Onto(view, stood, after, moved, graph);
                 });
 
                 // A view with no record that reads stands on no base this rebase keeps: what this process held of it is
@@ -1304,6 +1401,9 @@ public sealed class CodebaseGraphService(
 
                     continue;
                 }
+
+                // One moved as the manifest was written stands on it already; what this process holds of the view follows it now.
+                rebased ??= graph.Moved.TryRemove(agent, out var moving) && moving.View.Writing == record.Writing && graph.Views.TryGetValue(agent, out var stale) && stale.View?.Writing == moving.From ? record : null;
 
                 if (rebased is null)
                 {
@@ -1731,6 +1831,15 @@ public sealed class CodebaseGraphService(
         /// <summary>Each view as its last sync in this process left it, by its agent.</summary>
         public ConcurrentDictionary<string, Tree> Views { get; } = new(StringComparer.Ordinal);
 
+        /// <summary>The last whole sync this process was asked of each view, by its agent: what a read of one whose base is gone asks again.</summary>
+        public ConcurrentDictionary<string, CodebaseGraphSync> Asked { get; } = new(StringComparer.Ordinal);
+
+        /// <summary>
+        /// Each view this process moved onto a manifest as it wrote it, by its agent, with the writing it was moved from: what the view as this
+        /// process holds it is told by once its gate is held (<see cref="RebaseViewsAsync"/>).
+        /// </summary>
+        public ConcurrentDictionary<string, (string? From, CodeGraphView View)> Moved { get; } = new(StringComparer.Ordinal);
+
         /// <summary>Each base manifest a view may stand on, by its digest: what a view is held against the next one from.</summary>
         public ConcurrentDictionary<string, CodeGraphManifest> Bases { get; } = new(StringComparer.Ordinal);
 
@@ -1827,6 +1936,12 @@ public sealed class CodebaseGraphService(
                 else
                 {
                     Forgotten();
+                }
+
+                // What the command ends with says that memory ran out, not what was under way: the sync is named here.
+                if (KnownCauses.OutOfMemory(ex))
+                {
+                    service._output.Warn("graph", MemoryRanOut(run));
                 }
 
                 throw;
@@ -2431,6 +2546,17 @@ public sealed class CodebaseGraphService(
         /// <summary>The extract of each file this sync read, by its path: linked from memory, never read back from disk.</summary>
         private readonly ConcurrentDictionary<string, FileExtract> _read = new(StringComparer.Ordinal);
 
+        /// <summary>
+        /// Each file whose extract is not made yet, by its path: its language's resolver reads it itself (<see cref="ICodeGraphResolver.ReadsEach"/>), and
+        /// what that gives takes the extract's place: every file of a resolver's language is bound by it, or to nothing with what the graph holds of it. Its entry
+        /// names the extract as if it were there; whatever asks for it has it made and kept then (<see cref="Owed"/>), and a resolver that failed has each made
+        /// (<see cref="TakeOwed"/>), so the graph holds what it would.
+        /// </summary>
+        private readonly ConcurrentDictionary<string, (string Blob, string Name, FileStanding Seen)> _owed = new(StringComparer.Ordinal);
+
+        /// <summary>Held while an extract that was owed is made and kept.</summary>
+        private readonly Lock _making = new();
+
         /// <summary>The settings this sync reads a file with (<see cref="Settings"/>), once known.</summary>
         private CodeGraphSettings? _settings;
 
@@ -2939,7 +3065,8 @@ public sealed class CodebaseGraphService(
                     written,
                     out var unread,
                     out var unfollowed,
-                    lookupsKept);
+                    lookupsKept,
+                    (now, onDisk) => _service.MoveViews(_graph, _run, now, [after, onDisk], now.Digest == keptDigest && after is not null && paths is not null ? (after.Digest, paths) : null));
 
                 if (unfollowed is not null)
                 {
@@ -4083,14 +4210,17 @@ public sealed class CodebaseGraphService(
         /// grown and shrunk back, reads clean to git again though what was read of it was none of what git lists: its size or
         /// time after the listing is what tells. An unreadable one keeps nothing.
         /// </remarks>
-        private async Task<IReadOnlyList<(string Path, CodeGraphFileEntry Entry)>> ReadAsync(IReadOnlyList<(string Path, string Blob)> files)
+        /// <param name="files">The files, each with its blob.</param>
+        /// <param name="now">Whether each extract is made now; false where one a resolver makes itself is left to it (<see cref="_owed"/>).</param>
+        private async Task<IReadOnlyList<(string Path, CodeGraphFileEntry Entry)>> ReadAsync(IReadOnlyList<(string Path, string Blob)> files, bool now = false)
         {
+            now |= _graph.ReadsEvery;
             var read = new ConcurrentBag<(string Path, string Blob, CodeGraphFileEntry Entry, CodeGraphStoredExtract? Stored, FileStanding? Seen)>();
-            var options = new ParallelOptions { MaxDegreeOfParallelism = Math.Max(1, Environment.ProcessorCount / ReadShare), CancellationToken = _cancellationToken };
+            var options = new ParallelOptions { MaxDegreeOfParallelism = ReadTogether, CancellationToken = _cancellationToken };
 
             await Parallel.ForEachAsync(files, options, async (file, token) =>
             {
-                var (entry, stored, seen) = await ReadOneAsync(file.Path, file.Blob, token).ConfigureAwait(false);
+                var (entry, stored, seen) = await ReadOneAsync(file.Path, file.Blob, now, token).ConfigureAwait(false);
                 read.Add((file.Path, file.Blob, entry, stored, seen));
             }).ConfigureAwait(false);
 
@@ -4111,6 +4241,8 @@ public sealed class CodebaseGraphService(
 
             foreach (var file in read)
             {
+                _owed.TryRemove(file.Path, out _);
+
                 // A file read again that keeps nothing - read before the settings were known as one they now leave untold, or
                 // written while read - holds no extract of an earlier read of this sync's: it is linked as holding none.
                 if (moved.Contains(file.Path))
@@ -4124,6 +4256,12 @@ public sealed class CodebaseGraphService(
                 {
                     Keep(file.Entry.Extract!, stored);
                     _read[file.Path] = stored.Extract;
+                    _extracted++;
+                }
+                else if (file.Entry.Extract is { } owed)
+                {
+                    _read.TryRemove(file.Path, out _);
+                    _owed[file.Path] = (file.Blob, owed, file.Seen!);
                     _extracted++;
                 }
                 else
@@ -4161,7 +4299,7 @@ public sealed class CodebaseGraphService(
         /// they stand now, when every file read with others is read again (<see cref="LinkAsync"/>); none where the process
         /// linked it not - a sync reads no extract of the records but through its link, which tells them.
         /// </summary>
-        private CodeGraphSettings Settings => _settings ??= _service.ViewOf(_run, _request.Agent)?.Held?.Settings ?? CodeGraphSettings.None;
+        private CodeGraphSettings Settings => _settings ??= _service.ViewOf(_run, _request.Agent, _cancellationToken)?.Held?.Settings ?? CodeGraphSettings.None;
 
         /// <summary>
         /// Whether the file at <paramref name="path"/>, which <paramref name="entry"/> holds an extract of, was read otherwise
@@ -4221,7 +4359,11 @@ public sealed class CodebaseGraphService(
         /// with every node's digest: its entry, the extract to store once its blob is confirmed, and how the file stood when
         /// it was read, where its bytes decided its entry.
         /// </summary>
-        private async Task<(CodeGraphFileEntry Entry, CodeGraphStoredExtract? Stored, FileStanding? Seen)> ReadOneAsync(string path, string blob, CancellationToken token)
+        /// <param name="path">The file's path.</param>
+        /// <param name="blob">Its blob.</param>
+        /// <param name="now">Whether its extract is made now, though a resolver makes one itself (<see cref="_owed"/>).</param>
+        /// <param name="token">Stops the read.</param>
+        private async Task<(CodeGraphFileEntry Entry, CodeGraphStoredExtract? Stored, FileStanding? Seen)> ReadOneAsync(string path, string blob, bool now, CancellationToken token)
         {
             var absolute = Absolute(path);
             FileStanding? standing;
@@ -4260,7 +4402,7 @@ public sealed class CodebaseGraphService(
             using (decoded)
             {
                 await _service.ReadyAsync(_readings, [path], _shape, token).ConfigureAwait(false);
-                var read = _service.Read(path, blob, decoded, standing.Length, _shape, standing.Written, Settings, _readings);
+                var read = _service.Read(path, blob, decoded, standing.Length, _shape, standing.Written, Settings, _readings, leave: !now);
 
                 if (read.Untold is { } untold)
                 {
@@ -4341,7 +4483,7 @@ public sealed class CodebaseGraphService(
                 // Read from the disk where it is first asked, but the one this sync read of the file.
                 if (_read.TryGetValue(path, out var read) || !every)
                 {
-                    files[path] = Linked(path, entry, _graph.Extracts, read);
+                    files[path] = Linked(path, entry, _graph.Extracts, read, Making(path, entry));
                     continue;
                 }
 
@@ -4435,7 +4577,7 @@ public sealed class CodebaseGraphService(
 
             // A resolver is told the change of the tree the link follows, whichever process bound that: what the resolver keeps
             // of a tree says which it stands for.
-            var unbound = await BindAsync(entries, files, follows, Before(from), failed, preparation).ConfigureAwait(false);
+            var unbound = await BindAsync(entries, files, follows, Before(from), failed, preparation, OwedAsync).ConfigureAwait(false);
 
             // What changed since the telling it follows - this tree's own, never another's, whose projects' builds read their own
             // restores: each file not the very one it held, and each it held that is gone. A resolver that failed this sync tells
@@ -4455,6 +4597,7 @@ public sealed class CodebaseGraphService(
                 _view,
                 _cancellationToken,
                 entries.LinkedFiles,
+                beneath: from is { Linked: null } ? from.Lookups : null,
                 whole: told is not null && (follows || ReferenceEquals(told, _untold)) ? (language, why) => Whole(language, WholeTold, why) : null).ConfigureAwait(false);
 
             // Made again from the link it follows, or the lookups of one, by the files not the very ones that was given alone - each come or
@@ -4485,9 +4628,9 @@ public sealed class CodebaseGraphService(
             return new(files.ToImmutable(), linked, null, from, settled, generated);
 
             // Each file read while linking: counted as read, and no longer as kept.
-            async Task MadeAsync(IReadOnlyList<(string Path, string Blob)> toRead)
+            async Task MadeAsync(IReadOnlyList<(string Path, string Blob)> toRead, bool now = false)
             {
-                foreach (var (path, made) in await ReadAsync(toRead).ConfigureAwait(false))
+                foreach (var (path, made) in await ReadAsync(toRead, now).ConfigureAwait(false))
                 {
                     entries[path] = made;
 
@@ -4496,14 +4639,72 @@ public sealed class CodebaseGraphService(
                         _reused--;
                     }
 
-                    files[path] = Linked(path, made, _graph.Extracts, _read.GetValueOrDefault(path));
+                    files[path] = Linked(path, made, _graph.Extracts, _read.GetValueOrDefault(path), Making(path, made));
                 }
             }
 
+            // Each extract still owed, made now as any other is.
+            async Task OwedAsync()
+            {
+                await MadeAsync(TakeOwed(entries), now: true).ConfigureAwait(false);
+            }
+
             // The settings of the files as they stand, from those of the files as they stood before this sync wrote any: changed
-            // by each path whose file or entry it wrote, alone.
+            // by each path whose file or entry it wrote, alone. The extract of one whose language gives none is not asked for: a resolver may not have made it yet.
             CodeGraphSettings Settled(CodeGraphSettings basis)
-                => basis.With([.. files.Written.Union(entries.Written, StringComparer.Ordinal).Select(path => (path, files.GetValueOrDefault(path)?.Extract, entries.TryGetValue(path, out var entry) ? _service.UntoldGiver(path, entry, _shape) : null))]);
+                => basis.With([.. files.Written.Union(entries.Written, StringComparer.Ordinal).Select(path => (
+                    path,
+                    files.TryGetValue(path, out var file) && GivesSettings(file.Language) ? file.Extract : null,
+                    entries.TryGetValue(path, out var entry) ? _service.UntoldGiver(path, entry, _shape) : null))]);
+        }
+
+        /// <summary>Each file of <paramref name="entries"/> whose extract is owed still (<see cref="_owed"/>), in order, none owed after: read again, and counted then.</summary>
+        private List<(string Path, string Blob)> TakeOwed(EntryMap entries)
+        {
+            List<(string Path, string Blob)> owed = [.. Work.Each(_owed).Where(file => entries.TryGetValue(file.Key, out var entry) && entry.Extract == file.Value.Name)
+                .Select(file => (file.Key, file.Value.Blob)).OrderBy(file => file.Key, StringComparer.Ordinal)];
+            _extracted -= owed.Count;
+            _owed.Clear();
+            return owed;
+        }
+
+        /// <summary>What makes the extract <paramref name="entry"/> names of the file at <paramref name="path"/> where it is owed (<see cref="_owed"/>); null where it is not.</summary>
+        private Func<FileExtract>? Making(string path, CodeGraphFileEntry entry)
+            => _owed.TryGetValue(path, out var owed) && owed.Name == entry.Extract ? () => Owed(path, owed.Name, owed.Blob, owed.Seen) : null;
+
+        /// <summary>
+        /// The extract <paramref name="name"/> of the file at <paramref name="path"/>, asked for before a resolver gave its own: made as the sync's
+        /// reading of the file would have made it, and kept. One of a file that no longer stands as it was read is there no more, as one taken off the disk is.
+        /// </summary>
+        /// <exception cref="CodeGraphExtractUnreadException">The file moved since, or gives none.</exception>
+        private FileExtract Owed(string path, string name, string blob, FileStanding seen)
+        {
+            lock (_making)
+            {
+                if (!_owed.ContainsKey(path))
+                {
+                    return ExtractOrNull(name, path, out _)?.Extract ?? throw new CodeGraphExtractUnreadException(path, name);
+                }
+
+                try
+                {
+                    var bytes = _service._fileSystem.ReadAllBytes(Absolute(path));
+
+                    if (StandsAsSeen(path, seen)
+                        && _service.Read(path, blob, CodeFileText.Decode(bytes), bytes.LongLength, _shape, seen.Written, Settings, _readings).Stored is { } stored)
+                    {
+                        Keep(name, stored);
+                        _owed.TryRemove(path, out _);
+                        return stored.Extract;
+                    }
+                }
+                catch (Exception ex) when (KnownCauses.FileFailure(ex))
+                {
+                    // It is gone, or is held: what asked begins again with every extract read.
+                }
+
+                throw new CodeGraphExtractUnreadException(path, name);
+            }
         }
 
         /// <summary>Whether the implementation of <paramref name="language"/> gives settings (<see cref="ICodeGraphExtractor.Gives"/>): the extracts of its files alone are read to know them.</summary>
@@ -4538,8 +4739,9 @@ public sealed class CodebaseGraphService(
         /// <param name="before">How the tree was when it was last bound (<see cref="CodeGraphTree.Before"/>); null where none is known.</param>
         /// <param name="failed">What a resolver's judgement whether its reading moved said where it failed, by its language.</param>
         /// <param name="preparation">The sync's preparation, holding the judgement whether each resolver's reading moved where the sync asked it; a new one where none is given.</param>
+        /// <param name="owedAsync">Makes each extract left to a resolver (<see cref="_owed"/>), many at once, where that failed: its files are bound to nothing with what each holds.</param>
         /// <returns>The languages whose resolver failed as it judged or bound the tree (<see cref="CodeGraphBinding.Failed"/>), whose projects' generators are told whole.</returns>
-        private async Task<IReadOnlySet<string>> BindAsync(EntryMap entries, ChangedMap<CodeGraphFile> files, bool follows, CodeGraphBefore? before, IReadOnlyDictionary<string, string>? failed, ResolverPreparation? preparation)
+        private async Task<IReadOnlySet<string>> BindAsync(EntryMap entries, ChangedMap<CodeGraphFile> files, bool follows, CodeGraphBefore? before, IReadOnlyDictionary<string, string>? failed, ResolverPreparation? preparation, Func<Task> owedAsync)
         {
             preparation ??= _service._resolvers.Preparation();
             var unbound = new HashSet<string>(StringComparer.Ordinal);
@@ -4550,9 +4752,16 @@ public sealed class CodebaseGraphService(
                 var extractor = _service._extractors.Find(resolver.Language)
                     ?? throw new InvalidOperationException($"the resolver of the language '{resolver.Language}' is of a language an implementation of the graph reads");
 
-                var tree = TreeOf(resolver, entries, follows ? entries.Written.Union(files.Written, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal) : null) with { Before = before };
+                var tree = TreeOf(resolver, entries, follows ? entries.Written.Union(files.Written, StringComparer.Ordinal).ToHashSet(StringComparer.Ordinal) : null) with { Before = before, HeldAsync = owedAsync, IsLeft = _owed.ContainsKey };
                 Func<string, FileExtract?> held = path => files.TryGetValue(path, out var file) ? file.Extract : null;
-                var binding = failed?.GetValueOrDefault(resolver.Language) is { } why
+                var why = failed?.GetValueOrDefault(resolver.Language);
+
+                if (why is not null)
+                {
+                    await owedAsync().ConfigureAwait(false);
+                }
+
+                var binding = why is not null
                     ? CodeGraphResolvers.Failing(resolver, tree, held, why)
                     : await _service._resolvers.BindAsync(resolver, tree, held, preparation, _cancellationToken).UnwoundAsync().ConfigureAwait(false);
 
@@ -4573,6 +4782,13 @@ public sealed class CodebaseGraphService(
                     Work.Step();
 
                     var entry = entries[path];
+
+                    // One written while the resolver failed, found so as its extract was made after all, is read by the next sync.
+                    if (entry.Extract is null)
+                    {
+                        continue;
+                    }
+
                     var name = CodeGraphIds.ExtractName(entry.Blob!, path, resolver.Language, extractor.Version, file.Tag);
 
                     if (name != entry.Extract)
@@ -4584,11 +4800,14 @@ public sealed class CodebaseGraphService(
                         _read[path] = file.Extract;
                     }
 
-                    // The very extract it holds handed back keeps the very file, so nothing it is linked by moves.
-                    if (!files.TryGetValue(path, out var had) || !ReferenceEquals(had.Extract, file.Extract))
+                    // The very extract it holds handed back keeps the very file, so nothing it is linked by moves: never one left to the resolver.
+                    if (_owed.ContainsKey(path) || !files.TryGetValue(path, out var had) || !ReferenceEquals(had.Extract, file.Extract))
                     {
                         files[path] = Linked(path, entry, _graph.Extracts, file.Extract);
                     }
+
+                    // Its extract is at hand from here on: a link made again in this sync, over another process's manifest, tells it as it stands.
+                    _owed.TryRemove(path, out _);
                 }
 
                 // Each project whose own code it bound: the extract its implementation read, with what that code reaches, named by
@@ -4919,10 +5138,10 @@ public sealed class CodebaseGraphService(
     /// What the link was made with is in the source then, and is let go of (<see cref="CodeGraphLinked.Forget"/>), so it is not held beside what is written. A method
     /// of its own: one compiled without optimizing holds what it read of a link, in no local of it, until it returns.
     /// </summary>
-    private static (GraphLookupsSource Source, string? Root, IReadOnlyList<string>? KeyNaming) Whole(CodeGraphLinked linked, Tree tree)
+    private (GraphLookupsSource Source, string? Root, IReadOnlyList<string>? KeyNaming) Whole(CodeGraphLinked linked, Tree tree)
     {
         var (root, naming) = (linked.Memory?.Root.Directory, linked.Memory?.KeyNaming);
-        var source = GraphLookupsSource.Of(linked, tree.Entries, tree.Files!);
+        var source = GraphLookupsSource.Of(linked, tree.Entries, tree.Files!, TellsOfGenerators);
         linked.Forget();
         return (source, root, naming);
     }
@@ -4957,9 +5176,12 @@ public sealed class CodebaseGraphService(
     /// <summary><paramref name="tree"/> linked from every file of it, holding that link and no lookups.</summary>
     private Tree LinkedWhole(Tree tree, IReadOnlyList<string>? keyNaming) => tree with { Lookups = null, Linked = CodeGraphLinker.Link([.. tree.Files!.Values], RootOf(tree.Path), keyNaming) };
 
+    /// <summary>Whether a telling of the generators of a tree's projects reads <paramref name="file"/>, by any resolver.</summary>
+    private bool TellsOfGenerators(CodeGraphFile file) => _resolvers.All.Any(resolver => resolver.TellsOfGenerators(file));
+
     /// <summary>What lookups over those a change was linked from are written from: what it moved, and each file whose entry <paramref name="tree"/> holds otherwise.</summary>
-    private static GraphLookupsSource SourceOf(Tree tree, LinkMoving moving)
-        => GraphLookupsSource.Of(moving.Patch, moving.Beneath, tree.Entries, path => tree.Files!.GetValueOrDefault(path)?.Extract, moving.Moved);
+    private GraphLookupsSource SourceOf(Tree tree, LinkMoving moving)
+        => GraphLookupsSource.Of(moving.Patch, moving.Beneath, tree.Entries, path => tree.Files!.GetValueOrDefault(path)?.Extract, moving.Moved, TellsOfGenerators);
 
     private static GraphLookupsMade MadeOf(Tree tree, LinkMoving moving, (int Nodes, int Names, int NextNode, int NextFile) counted)
     {
@@ -5496,7 +5718,8 @@ public sealed class CodebaseGraphService(
     /// <summary>Each file two views hold another extract of, with both: one neither side's binding moved is the tree's own in each.</summary>
     private static IEnumerable<(string Path, FileExtract? Then, FileExtract? Now)> Differing(IReadOnlyDictionary<string, CodeGraphFile> then, IReadOnlyDictionary<string, CodeGraphFile> now)
         => ReferenceEquals(then, now) ? []
-            : Work.Each(then.Keys.Union(now.Keys, StringComparer.Ordinal)).Select(path => (path, then.GetValueOrDefault(path)?.Extract, now.GetValueOrDefault(path)?.Extract)).Where(file => !ReferenceEquals(file.Item2, file.Item3));
+            : Work.Each(then.Keys.Union(now.Keys, StringComparer.Ordinal)).Select(path => (Path: path, Then: then.GetValueOrDefault(path), Now: now.GetValueOrDefault(path)))
+                .Where(file => !ReferenceEquals(file.Then, file.Now)).Select(file => (file.Path, file.Then?.Extract, file.Now?.Extract)).Where(file => !ReferenceEquals(file.Item2, file.Item3));
 
     /// <summary>
     /// <paramref name="tree"/>, the tree as its sync left it, with each file of <paramref name="sides"/> as that side holds it - one
@@ -5573,7 +5796,7 @@ public sealed class CodebaseGraphService(
             }
         }
 
-        var generated = await GeneratingAsync(files, entries, tree.Generated, [.. moved.Keys], NoneUnbound, tree.Path, run, tree.Name, cancellationToken, comparing: true).ConfigureAwait(false);
+        var generated = await GeneratingAsync(files, entries, tree.Generated, [.. moved.Keys], NoneUnbound, tree.Path, run, tree.Name, cancellationToken, comparing: true, beneath: tree.Lookups).ConfigureAwait(false);
 
         var root = RootOf(tree.Path);
         var compared = tree with { Entries = entries, Files = files.ToImmutable(), Generated = generated, Compared = true };
@@ -5645,6 +5868,7 @@ public sealed class CodebaseGraphService(
     /// <param name="cancellationToken">Stops each resolver's telling.</param>
     /// <param name="linkedFiles">Which of <paramref name="entries"/> each resolver binds, where the tree's maker keeps it (<see cref="CodeGraphTree.LinkedFiles"/>); null to look at each entry.</param>
     /// <param name="comparing">Whether it is told for a comparison of the tree as its link holds it (<see cref="CodeGraphGenerating.Comparing"/>).</param>
+    /// <param name="beneath">The lookups of the tree <paramref name="files"/> were changed from, which keep the files a telling reads (<see cref="CodeGraphGenerating.Telling"/>); null where it has none, or its own link.</param>
     /// <param name="whole">
     /// Where a telling of every project is a whole fallback - the link follows the tree's last, this tree's own, whose
     /// telling of every resolver is <paramref name="told"/> (<see cref="Tree.Generated"/>) - what is told the language of
@@ -5665,10 +5889,12 @@ public sealed class CodebaseGraphService(
         CancellationToken cancellationToken,
         CodeGraphLinkedFiles? linkedFiles = null,
         bool comparing = false,
+        GraphLookupsKept? beneath = null,
         Action<string, string>? whole = null)
     {
         var answered = new Dictionary<string, CodeGraphGenerated>(StringComparer.Ordinal);
         var asked = new HashSet<string>(changed, StringComparer.Ordinal);
+        var telling = TellingOver(beneath, files);
 
         foreach (var resolver in _resolvers.All)
         {
@@ -5678,7 +5904,7 @@ public sealed class CodebaseGraphService(
                 : last?.Failed is not null && !comparing ? WholeToldUntold
                 : null;
             var follows = again is null ? last : null;
-            var answer = await CodeGraphResolvers.GeneratingAsync(resolver, new CodeGraphGenerating(tree, files, follows, follows is null ? [] : asked) { Comparing = comparing, ToldWhole = why => whole?.Invoke(resolver.Language, why) }, cancellationToken).UnwoundAsync().ConfigureAwait(false);
+            var answer = await CodeGraphResolvers.GeneratingAsync(resolver, new CodeGraphGenerating(tree, files, follows, follows is null ? [] : asked) { Telling = telling, Comparing = comparing, ToldWhole = why => whole?.Invoke(resolver.Language, why) }, cancellationToken).UnwoundAsync().ConfigureAwait(false);
             answered[resolver.Language] = answer;
 
             if (again is not null)
@@ -5704,6 +5930,23 @@ public sealed class CodebaseGraphService(
     }
 
     /// <summary>
+    /// The files that may be among those a telling of generators reads: each <paramref name="beneath"/>, the lookups of the tree
+    /// <paramref name="files"/> were changed from, says one of, and each that changed since; null where there are none, or they do
+    /// not read, which the link made over them says.
+    /// </summary>
+    private static IReadOnlyCollection<string>? TellingOver(GraphLookupsKept? beneath, ChangedMap<CodeGraphFile> files)
+    {
+        try
+        {
+            return beneath is null ? null : new SortedSet<string>(LinkKeptFile.Open(beneath).Generating().Concat(files.Changed), StringComparer.Ordinal);
+        }
+        catch (Exception ex) when (ex is InvalidDataException || KnownCauses.FileFailure(ex))
+        {
+            return null;
+        }
+    }
+
+    /// <summary>
     /// Where <paramref name="resolver"/> keeps what it asks of the projects of the tree of <paramref name="run"/>'s view
     /// <paramref name="view"/>: its language's folder under the view's (<see cref="OrchestratorLayout.GraphResolvedDirectory"/>) -
     /// the one place a bind writes its records, and a judgement, a telling of the generators and a telling of the build units
@@ -5722,7 +5965,7 @@ public sealed class CodebaseGraphService(
     /// (<see cref="SettingsOf"/>, <see cref="Sync.Settings"/>) and the build units (<see cref="UnitsOfAsync(CodebaseGraphSync, IReadOnlySet{string}, CancellationToken)"/>)
     /// of a request's files are of, so a side is never read with one view's settings under another's units.
     /// </summary>
-    private ViewRead? ViewOf(OrchestratorLayout run, string? agent)
+    private ViewRead? ViewOf(OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
     {
         var graph = GraphOf(run);
 
@@ -5731,9 +5974,15 @@ public sealed class CodebaseGraphService(
             return new ViewRead(held.Name, held.Entries, held);
         }
 
-        var manifest = ManifestOrNull(run);
+        var (manifest, record) = (ManifestOrNull(run), agent is null ? null : ViewOrNull(run, agent));
 
-        if (agent is not null && manifest is not null && ViewOrNull(run, agent) is { } record && record.Base == manifest.Digest)
+        // The two are one reading: where a sync of the base came between them, both are read again where no process writes either.
+        if (agent is not null && manifest is not null && record is not null && record.Base != manifest.Digest)
+        {
+            (manifest, record, _) = _store.ReadGraphViewOnItsBase(run, agent, cancellationToken);
+        }
+
+        if (agent is not null && manifest is not null && record is not null && record.Base == manifest.Digest)
         {
             return new ViewRead(agent, record.Whole(manifest.Files), null);
         }
@@ -5759,7 +6008,7 @@ public sealed class CodebaseGraphService(
         var run = request.Run;
         var tree = request.Tree;
 
-        if (ViewOf(run, request.Agent) is not { } view)
+        if (ViewOf(run, request.Agent, cancellationToken) is not { } view)
         {
             return SideUnits.None;
         }
@@ -5820,11 +6069,11 @@ public sealed class CodebaseGraphService(
     /// One of those whose extract none of the records holds that reads (<see cref="ReadExtract"/>), and one that may give
     /// settings the records hold as given to no implementation (<see cref="UntoldGiver"/>), as the sync that linked the tree
     /// holds it, is untold (<see cref="CodeGraphSettings.Untold"/>), never taken as giving none: a file it governs is read as
-    /// one whose settings are not known (<see cref="Read(string, string, CodeText, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?)"/>).
+    /// one whose settings are not known (<see cref="Read(string, string, CodeText, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?, bool)"/>).
     /// </summary>
     private CodeGraphSettings SettingsOf(CodebaseGraphSync request, CancellationToken cancellationToken)
     {
-        if (ViewOf(request.Run, request.Agent) is not { } view)
+        if (ViewOf(request.Run, request.Agent, cancellationToken) is not { } view)
         {
             return CodeGraphSettings.None;
         }
@@ -6174,7 +6423,8 @@ public sealed class CodebaseGraphService(
     /// null for a sync's read of the file, its resolver naming it as it binds it.
     /// </param>
     /// <param name="readings">What the tree's files are read with (<see cref="CodeGraphReadings"/>), made ready for the file (<see cref="ReadyAsync"/>).</param>
-    private FileRead Read(string path, string blob, CodeFileDecoding decoded, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units = null)
+    /// <param name="leave">Whether a file whose language's resolver reads it itself is left to it (<see cref="ICodeGraphResolver.ReadsEach"/>): its entry as it would be, and no extract made.</param>
+    private FileRead Read(string path, string blob, CodeFileDecoding decoded, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units = null, bool leave = false)
     {
         if (!decoded.IsRead)
         {
@@ -6183,7 +6433,7 @@ public sealed class CodebaseGraphService(
 
         try
         {
-            return Read(path, blob, decoded.Text, length, shape, written, settings, readings, units);
+            return Read(path, blob, decoded.Text, length, shape, written, settings, readings, units, leave);
         }
         catch (CodeTextChangedException)
         {
@@ -6195,7 +6445,7 @@ public sealed class CodebaseGraphService(
 
     /// <summary>
     /// What <paramref name="text"/>, the decoded text of the file at <paramref name="path"/>, is by the implementation that
-    /// claims it (<see cref="Read(string, string, CodeFileDecoding, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?)"/>),
+    /// claims it (<see cref="Read(string, string, CodeFileDecoding, long, CodebaseGraphShape, DateTime?, CodeGraphSettings, CodeGraphReadings, SideUnits?, bool)"/>),
     /// read by position - its lines are the text's, made strings only as they are read - with the settings of each kind it
     /// takes that <paramref name="settings"/> give the file, and under the build units <paramref name="units"/> tell of it, whose
     /// digest its extract's name and its entry hold. A side whose units are untold is not read: what it declares cannot be named
@@ -6203,7 +6453,7 @@ public sealed class CodebaseGraphService(
     /// (<see cref="CodeGraphReadings.Of"/>), whose key its extract's name and its entry hold; one whose reading cannot be had is
     /// not read, with why, and tried again.
     /// </summary>
-    private FileRead Read(string path, string blob, CodeText text, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units)
+    private FileRead Read(string path, string blob, CodeText text, long length, CodebaseGraphShape shape, DateTime? written, CodeGraphSettings settings, CodeGraphReadings readings, SideUnits? units, bool leave)
     {
         var route = _extractors.Route(path, text, shape.Claims);
         var lines = text.Lines;
@@ -6250,6 +6500,12 @@ public sealed class CodebaseGraphService(
         // finds none by its name (CodebaseGraphRead.Extract). What its units see is no part of it: nothing reads a side's
         // name but that look-up, which misses whatever they see.
         var digest = CodeGraphReadings.Digest(given.Digest, under.Names, key);
+
+        if (leave && !reader.MayBeGenerated(path, text) && _resolvers.All.Any(resolver => resolver.ReadsEach && resolver.Language == extractor.Language))
+        {
+            return new FileRead(EntryOf(null), null, true, lines);
+        }
+
         FileExtract extract;
 
         try
@@ -6285,18 +6541,18 @@ public sealed class CodebaseGraphService(
             return new FileRead(new CodeGraphFileEntry(blob, CodeFileStates.Unreadable, length) { Why = $"its implementation '{extractor.Language}' answered what is no extract: {wrong}", Mtime = written }, null, false, lines);
         }
 
+        return new FileRead(EntryOf(extract.Generated), stored, true, lines);
+
         // A file read keeps why it is generated, where its implementation said, in its why: the mark a later sync keeps.
-        var entry = new CodeGraphFileEntry(blob, StateOf(extractor, extract.Generated is not null, shape), length)
+        CodeGraphFileEntry EntryOf(string? generated) => new(blob, StateOf(extractor, generated is not null, shape), length)
         {
             Language = extractor.Language,
-            Why = extract.Generated,
+            Why = generated,
             Lines = lines.Count,
             Mtime = written,
             Extract = CodeGraphIds.ExtractName(blob, path, extractor.Language, extractor.Version, digest),
             Settings = digest,
         };
-
-        return new FileRead(entry, stored, true, lines);
     }
 
     /// <summary>

@@ -151,7 +151,7 @@ public sealed class AgentRepositoriesTests
         var refused = await Repositories(harness, refusing).MakeAsync(main, WorktreeAddress.Nested("o1", "b"), second, Token);
 
         Assert.Null(refused.BaseCommit);
-        Assert.Equal(HarnessExit.CommandFailed, refused.Failure!.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.Failure!.ExitCode);
         Assert.Equal(
             $"The repository 'o1/b' works in could not be made at '{second}': the commit it is made at, {head!}, could not be kept alive in the main "
             + "checkout as 'refs/harness/worktree-base/o1/b': fatal: the ref store is read-only. Nothing was created.",
@@ -180,7 +180,7 @@ public sealed class AgentRepositoriesTests
         var refused = await Repositories(harness, answering).MakeAsync(main, Address, path, Token);
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"The repository 'o1/a' works in could not be made at '{path}': git answered '.git' for the common directory of '{main}', which "
+            (HarnessExit.FileFailed, $"The repository 'o1/a' works in could not be made at '{path}': git answered '.git' for the common directory of '{main}', which "
                 + "is no whole path, read from wherever each program reading it starts, so no place of it can be told; run a git that answers it as a whole path. "
                 + "Nothing was created."),
             (refused.Failure!.ExitCode, refused.Failure.Message));
@@ -209,7 +209,7 @@ public sealed class AgentRepositoriesTests
         if (OperatingSystem.IsWindows())
         {
             Assert.Equal(
-                (HarnessExit.CommandFailed, $"The repository 'o1/a' works in could not be made at '{path}': git answered 'store ' for lfs.storage of '{main}', "
+                (HarnessExit.FileFailed, $"The repository 'o1/a' works in could not be made at '{path}': git answered 'store ' for lfs.storage of '{main}', "
                     + "which Windows reads as another place wherever it is read whole, so no place of it can be told; set lfs.storage to one in a directory "
                     + "on a drive or a share whose names Windows keeps as they are spelt. Nothing was created."),
                 (made.Failure!.ExitCode, made.Failure.Message));
@@ -270,7 +270,7 @@ public sealed class AgentRepositoriesTests
 
         var made = await Repositories(harness, failing).MakeAsync(main, Address, path, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, made.Failure!.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, made.Failure!.ExitCode);
         Assert.Equal(
             $"The repository 'o1/a' works in could not be made at '{path}': git could not check out {head!} in it: error: the checkout was stopped. "
             + "What was made of it was taken back: nothing was created.",
@@ -677,7 +677,7 @@ public sealed class AgentRepositoriesTests
 
         var failed = await Assert.ThrowsAsync<HarnessException>(() => Service(harness, harness.FileSystem, git).ListAsync(main, Token));
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.Equal($"Which objects the repository at '{path}' borrows could not be read: {InterceptingGitClient.LostItsDirectory}.", failed.Message);
         Assert.True(Directory.Exists(Path.Combine(path, ".git")));
     }
@@ -969,7 +969,7 @@ public sealed class AgentRepositoriesTests
     /// A link made on the way after it was looked at - here as the directory is about to be made - is never followed: the
     /// directory is made by handles held from the main checkout's root, so the making fails naming the link, in the code of a
     /// file failure the harness met in its own place (16), nothing is made where it leads, the take-back never follows it
-    /// either, and the commit kept alive for it is let go. Red where the making answers it as git's failing (20).
+    /// either, and the commit kept alive for it is let go. Red where the making answers it as git's not answering.
     /// </summary>
     [Fact]
     public async Task ALinkMadeOnTheWayAfterTheLook_IsNeverFollowed_ByTheMakingNorTheTakeBack()

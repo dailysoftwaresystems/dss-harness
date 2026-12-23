@@ -152,7 +152,7 @@ public sealed record FlowCheckout(
     /// <param name="definition">The workflow the run runs, whose <c>push</c> step may name the remote.</param>
     /// <param name="platform">The system git runs on, which says how it reads the remote's address (<see cref="GitRemotes.ForgeAddress"/>).</param>
     /// <param name="cancellationToken">Cancels the git processes.</param>
-    /// <exception cref="HarnessException">Git could not answer (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">Git could not answer (<see cref="GitFailure.Exit"/>).</exception>
     public static async Task<FlowCheckout> ReadAsync(IGitClient gitClient, string root, WorkflowDefinition definition, IHostPlatform platform, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);

@@ -229,6 +229,30 @@ public static class PlatformPaths
     }
 
     /// <summary>
+    /// The place on a drive that <paramref name="path"/> names as a system beside Windows spells it - <c>/c/x</c> as Git Bash and MSYS spell <c>C:\x</c>, <c>/cygdrive/c/x</c> as
+    /// Cygwin does, <c>/mnt/c/x</c> as WSL does by default - as Windows spells it; null where the path spells no drive so. The one reading of such a spelling on Windows, which keeps no
+    /// table of another system's mounts; inside a distribution, that table is read (<see cref="Hosts.WindowsMountTable"/>).
+    /// </summary>
+    /// <param name="path">The path.</param>
+    public static string? WindowsDriveOfAMount(string path)
+    {
+        ArgumentNullException.ThrowIfNull(path);
+
+        foreach (var mount in new[] { "/", "/cygdrive/", "/mnt/" })
+        {
+            if (path.StartsWith(mount, StringComparison.OrdinalIgnoreCase)
+                && path.Length > mount.Length
+                && char.IsAsciiLetter(path[mount.Length])
+                && (path.Length == mount.Length + 1 || path[mount.Length + 1] == '/'))
+            {
+                return $"{char.ToUpperInvariant(path[mount.Length])}:\\{path[(mount.Length + 1)..].TrimStart('/')}";
+            }
+        }
+
+        return null;
+    }
+
+    /// <summary>
     /// Whether <paramref name="path"/> starts with a drive letter, as <c>C:tools</c> and
     /// <c>C:\tools</c> both do. Windows reads either as naming a place on that drive.
     /// </summary>

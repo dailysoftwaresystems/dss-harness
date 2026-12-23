@@ -527,9 +527,11 @@ public sealed partial class ArchitectureTests
     {
         [@"DssHarness.Core\Orchestration\AgentService.cs|AgentService.WorktreeOf"] = "every agent verb asks what stands there of the one rule (AgentWorktrees.StandingAsync) before it reads or writes anything of the tree",
         [@"DssHarness.Core\Orchestration\AgentWorktrees.cs|AgentWorktrees.WorkedIn"] = "the one rule itself",
+        [@"DssHarness.Core\Orchestration\Flow\FlowGraphSyncs.cs|FlowGraphSyncs.RequestOfTheRunAsync"] = "a command that is not the run's engine asks what stands there of the one rule (AgentWorktrees.StandingAsync) before its view is synced",
         [@"DssHarness.Core\Orchestration\Flow\FlowOutputLogs.cs|FlowOutputLogs.AddRun"] = "the path is named as left out of the archive, and nothing under it is read",
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.RunFactOf"] = "a template's text that names the place, read by nothing here: a step that works in or reads it finds it by the one rule",
         [@"DssHarness.Core\Orchestration\OrchestratorService.cs|OrchestratorService.InventoryAsync"] = "the listing asks what stands there of the one rule (AgentWorktrees.StandingAsync) before it says anything of the tree",
+        [@"DssHarness.Core\Repository\WorktreeStart.cs|WorktreeStart.StandsAtAnAgents"] = "compared with where a command was typed, by what git told of that place, never looked through",
         [@"DssHarness.Core\Worktrees\WorktreeService.cs|WorktreeService.RefuseALiveAgentsWorktree"] = "compared with the path a deletion was asked of, never looked through",
     };
 

@@ -231,11 +231,11 @@ public static partial class HelpTopics
         builder.AppendLine("       --current-commit or --current-pr");
         builder.AppendLine($"  {HarnessExit.FileFailed,3}  a registry, or a file git lists, cannot be read, the directories at the");
         builder.AppendLine("       top of the tree cannot be listed, or the machine-wide lock on the registries");
-        builder.AppendLine("       could not be opened: a file failure of the harness's own");
+        builder.AppendLine("       could not be opened, each a file failure of the harness's own; or git cannot say");
+        builder.AppendLine("       what the command asks of the tree, or of the arms registry's history");
         builder.AppendLine($"  {HarnessExit.CommandFailed,3}  a registry is malformed or is a directory, the base names no commit or");
         builder.AppendLine("       shares no history with HEAD, a shallow clone's history may stop before where the");
-        builder.AppendLine("       two part, or git cannot say what check-anchor-arms asks of the tree and the arms");
-        builder.AppendLine("       registry's history");
+        builder.AppendLine("       two part");
         builder.AppendLine();
         builder.AppendLine("read-anchors --lint, check-anchor-balance and check-anchor-arms report a missing or");
         builder.AppendLine($"malformed registry as one of their findings instead, so for them it exits {AnchorExit.Findings}.");

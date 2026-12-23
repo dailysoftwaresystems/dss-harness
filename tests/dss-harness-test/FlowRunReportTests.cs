@@ -369,6 +369,24 @@ public sealed class FlowRunReportTests
     }
 
     /// <summary>
+    /// An issue owed the next round that a triage of the same issue took up before it is said so, by that triage, whose own record
+    /// says what became of it - given up, here. Red where the report says a later round fixed it.
+    /// </summary>
+    [Fact]
+    public void AnIssueATriageTookUpBeforeItsRound_IsNotSaidFixedInALaterOne()
+    {
+        var source = Source();
+        var triage = new FlowStepRecord("triage", "triage", false, "Skipped", 1, 1, [], [], Type: "reason", StartedAt: Began, FinishedAt: Began.AddSeconds(1), Issue: new FlowPreExistingReport("a line dropped", "what it is", "src/a.cs", "read the file and saw it", true));
+        var report = FlowRunReport.Of(source with
+        {
+            Flow = source.Flow with { Steps = [.. source.Flow.Steps, triage] },
+            NextRound = new FlowNextRoundFile(1, "r1", Began, [new FlowNextIssue("nx-1", "a line dropped", "what it is", ["src/a.cs"], ["src/a.cs"], "the parser", [], "triage", Began) { SettledBy = "triage" }]),
+        });
+
+        Assert.Equal("'nx-1' a line dropped: taken up again before that round, by 'triage'", report["convergence"]!["nextRound"]![0]!["said"]!.GetValue<string>());
+    }
+
+    /// <summary>
     /// The run's own times are its records': its pause the time between its sessions, its active time the union of every
     /// attempt's runs - two steps running at once counted once, a step whose measure keeps no runs by its own start and
     /// end - and its wait for a person each question's to its first answer, or to the run's last record where it is still

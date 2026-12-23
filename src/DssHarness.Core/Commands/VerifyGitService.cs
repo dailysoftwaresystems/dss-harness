@@ -1,5 +1,9 @@
+using DssHarness.Core.Configuration;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
+using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Commands;
@@ -8,7 +12,12 @@ namespace DssHarness.Core.Commands;
 /// Answers whether this machine and this directory can be worked with at all:
 /// git installed, and a repository present.
 /// </summary>
-public sealed class VerifyGitService(IGitClient gitClient) : DssHarness.Core.Application.IUseCase
+/// <param name="gitClient">Asks git.</param>
+/// <param name="locator">Finds the main checkout, whose configuration names the worktrees root.</param>
+/// <param name="configs">Reads it.</param>
+/// <param name="fileSystem">Looks for it, and at the orchestrators' records.</param>
+/// <param name="output">Where the store of those says what it must.</param>
+public sealed class VerifyGitService(IGitClient gitClient, IRepositoryLocator locator, IConfigStore configs, IFileSystem fileSystem, IHarnessOutput output) : DssHarness.Core.Application.IUseCase
 {
     private readonly IGitClient _gitClient = gitClient;
 
@@ -32,9 +41,44 @@ public sealed class VerifyGitService(IGitClient gitClient) : DssHarness.Core.App
 
         return await UnplacedStarts.OrSaidMissingAsync(
                 GitClient.GitExecutable,
-                async () => await _gitClient.IsRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) ? GitVerification.Verified : GitVerification.NotARepository,
+                async () => await _gitClient.IsRepositoryAsync(directory, cancellationToken).ConfigureAwait(false) ? await OfItsOwnAsync(directory, cancellationToken).ConfigureAwait(false) : GitVerification.NotARepository,
                 why => new GitVerification.NotInstalled(why))
             .ConfigureAwait(false);
+    }
+
+    /// <summary>
+    /// A directory git finds a repository from, or one that stands where a worktree should and is answered for by the main checkout around it (<see cref="WorktreeStart"/>), which
+    /// is none of its own. A repository with no configuration yet is held to the root init gives it. Where
+    /// the configuration or a record does not read, or what is asked is refused for another reason, which of the two it is stays undecided (<see cref="GitVerification.Undecided"/>): the command
+    /// keeps git's own answer, for it answers of git alone, and init, which would write, stops on why.
+    /// </summary>
+    private async Task<GitVerification> OfItsOwnAsync(string directory, CancellationToken cancellationToken)
+    {
+        try
+        {
+            if (await locator.LocateAsync(directory, cancellationToken).ConfigureAwait(false) is not { } layout)
+            {
+                return GitVerification.Verified;
+            }
+
+            var root = fileSystem.IsFileOrUnlooked(layout.ConfigFile) ? configs.Load(layout.ConfigFile).Worktrees.Root : WorktreeSettings.SeededRoot;
+
+            WorktreeStart.RequireItsOwnTree(fileSystem, output, layout, directory, root);
+        }
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused))
+        {
+            return refused.NoTreeOfItsOwn ? new GitVerification.NoTreeOfItsOwn(refused.Message) : new GitVerification.Undecided(refused);
+        }
+        catch (ConfigException unread)
+        {
+            return new GitVerification.Undecided(unread);
+        }
+        catch (Exception unread) when (KnownCauses.FileFailureOrUntoldPlace(unread))
+        {
+            return new GitVerification.Undecided(unread);
+        }
+
+        return GitVerification.Verified;
     }
 
     /// <summary>
@@ -49,6 +93,7 @@ public sealed class VerifyGitService(IGitClient gitClient) : DssHarness.Core.App
         {
             GitVerification.NotInstalled missing => CommandOutcome.Failed((int)missing.Status, missing.Said),
             { Status: VerifyGitStatus.Success } => CommandOutcome.Ok($"git is available and '{directory}' is a repository."),
+            GitVerification.NoTreeOfItsOwn broken => CommandOutcome.Failed((int)broken.Status, broken.Said),
             { Status: VerifyGitStatus.NotAGitRepository } => CommandOutcome.Failed(
                 (int)verification.Status, $"'{directory}' is not inside a git repository."),
             _ => CommandOutcome.Failed(HarnessExit.CommandFailed, $"Unexpected status '{verification.Status}'."),
@@ -75,6 +120,25 @@ public abstract class GitVerification
 
     /// <summary>A status git was found for, which carries nothing beside it.</summary>
     private sealed class Found(VerifyGitStatus status) : GitVerification(status);
+
+    /// <summary>git there, and the directory where a worktree should be, in none git can read (<see cref="WorktreeStart"/>).</summary>
+    /// <param name="said">How that is said.</param>
+    public sealed class NoTreeOfItsOwn(string said) : GitVerification(VerifyGitStatus.NotAGitRepository)
+    {
+        /// <summary>What it is, and what to do.</summary>
+        public string Said { get; } = said;
+    }
+
+    /// <summary>
+    /// git there, and a repository by git's own word, but whether it is the directory's own, or the main checkout around a worktree that lost its <c>.git</c>, could not be told
+    /// (<see cref="WorktreeStart"/>). The command says git's word; whoever would write there stops on the cause.
+    /// </summary>
+    /// <param name="cause">What kept it from being told, as it was raised.</param>
+    public sealed class Undecided(Exception cause) : GitVerification(VerifyGitStatus.Success)
+    {
+        /// <summary>What kept it from being told, as it was raised.</summary>
+        public Exception Cause { get; } = cause;
+    }
 
     /// <summary>git missing, and how that is said.</summary>
     /// <param name="why">

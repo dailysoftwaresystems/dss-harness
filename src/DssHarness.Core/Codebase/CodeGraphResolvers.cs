@@ -59,6 +59,12 @@ public interface ICodeGraphResolver
     bool IsProjectFile(CodeGraphFile file) => false;
 
     /// <summary>
+    /// Whether it answers each file it is asked to bind with an extract it reads of the file's text itself, bound or not, and never of the one the
+    /// graph holds: a sync then leaves the file's own reading to it, and makes one only where it is asked for, or the resolver gave none.
+    /// </summary>
+    bool ReadsEach => false;
+
+    /// <summary>
     /// Whether what <paramref name="file"/> holds may say which generators a project runs, so <see cref="GeneratingAsync"/> may tell otherwise where it came, went or changed: a tree that
     /// differs from another by none that does runs what that one does. Every file may of a resolver that does not say.
     /// </summary>
@@ -361,6 +367,13 @@ public sealed record CodeGraphGenerating(CodeGraphTree Tree, IReadOnlyDictionary
     public bool Comparing { get; init; }
 
     /// <summary>
+    /// The files that may be among those a telling reads (<see cref="ICodeGraphResolver.TellsOfGenerators"/>), where the lookups the
+    /// tree is linked over keep which do: theirs, and each file that is not the very one they were made of, held or gone. A telling of every
+    /// project looks at these and at no other file; null where nothing keeps them, and it looks at every file.
+    /// </summary>
+    public IReadOnlyCollection<string>? Telling { get; init; }
+
+    /// <summary>
     /// Tells why every project is told though <see cref="Told"/> was handed, where the resolver cannot follow it: the one way a
     /// resolver tells a telling's whole fallback, which the sync says as it says a bind's
     /// (<see cref="CodeGraphResolveRequest.BoundWhole"/>). Told nothing where the telling follows the one handed, or none was.
@@ -440,6 +453,15 @@ public sealed record CodeGraphTree(string Root, string Place, IReadOnlyDictionar
     /// sync asks of its own reads. Null where the tree's maker tells it not.
     /// </summary>
     internal Func<IReadOnlyList<(string Path, FileStanding? Seen)>, CancellationToken, Task<bool>>? ListedStillAsync { get; init; }
+
+    /// <summary>
+    /// Makes each extract the graph left to the resolver (<see cref="ICodeGraphResolver.ReadsEach"/>), many at once: awaited where the resolver failed, before
+    /// each of its files is bound to nothing with what the graph holds of it. Null where the graph holds each.
+    /// </summary>
+    internal Func<Task>? HeldAsync { get; init; }
+
+    /// <summary>Whether the extract of the file at a path is left to the resolver, so none it gives of it is the one the graph holds: told without making that.</summary>
+    internal Func<string, bool> IsLeft { get; init; } = _ => false;
 
     /// <summary>
     /// The change a sync made since the link the tree follows - each path whose entry or file it wrote, of any language,
@@ -1005,6 +1027,11 @@ public sealed class CodeGraphResolvers(IReadOnlyList<ICodeGraphResolver> all, IP
         }
         catch (Exception ex) when (!KnownCauses.Stop(ex) && !KnownCauses.OutOfMemory(ex, Longest(resolver, tree)) && ex is not (UntoldPathException or CodeGraphExtractUnreadException))
         {
+            if (tree.HeldAsync is { } heldAsync)
+            {
+                await heldAsync().ConfigureAwait(false);
+            }
+
             return Failing(resolver, tree, held, FailedWith(ex, resolver, tree));
         }
 

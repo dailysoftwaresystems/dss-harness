@@ -1386,6 +1386,38 @@ internal sealed class HeldReads(IFileSystem inner, string path) : PassThroughFil
 }
 
 /// <summary>
+/// The real file system, whose first removal of each file <paramref name="held"/> names meets another program's open of it
+/// that shares no deletion, as a scanner's does: a real one on Windows, let go as soon as the removal was refused; elsewhere,
+/// where an open refuses no removal, that refusal as the system would number it.
+/// </summary>
+/// <param name="inner">The file system every member passes through to.</param>
+/// <param name="held">Whether the file at a path is held.</param>
+internal sealed class HeldRemovals(IFileSystem inner, Func<string, bool> held) : PassThroughFileSystem(inner)
+{
+    private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _met = new(StringComparer.Ordinal);
+
+    /// <summary>The name of each file whose removal was refused.</summary>
+    public IReadOnlyList<string> Met => [.. _met.Keys.Select(path => Path.GetFileName(path)!).Order(StringComparer.Ordinal)];
+
+    public override void DeleteFile(string path)
+    {
+        if (!held(path) || !File.Exists(path) || !_met.TryAdd(path, true))
+        {
+            base.DeleteFile(path);
+            return;
+        }
+
+        if (!OperatingSystem.IsWindows())
+        {
+            throw HeldReads.Refusal();
+        }
+
+        using var scanner = new FileStream(path, FileMode.Open, FileAccess.Read, FileShare.ReadWrite);
+        base.DeleteFile(path);
+    }
+}
+
+/// <summary>
 /// The real file system, but that <paramref name="writing"/> is told the path of each file as it is written or made: a
 /// whole write, a write into a file already there, or an append.
 /// </summary>

@@ -5,6 +5,7 @@ using DssHarness.Core.Application;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Processes;
@@ -1776,8 +1777,7 @@ public sealed class SyncService(
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"What git ignores in '{root}' could not be listed, so a sync cannot tell which files are "
                 + $"local to this machine: {result.FailureSentence}");
         }

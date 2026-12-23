@@ -154,10 +154,10 @@ public sealed class ExitCodeContractTests
             (HarnessExit.FileFailed, HarnessExit.FileFailed, HarnessExit.FileFailed, HarnessExit.FileFailed),
             (KnownCauses.MeaningAmong(full).ExitCode, KnownCauses.InOtherWords(full, why => why).ExitCode, KnownCauses.PartWay(full).ExitCode, together.ExitCode));
         Assert.Equal(
-            new ExitCodeDescription(HarnessExit.FileFailed, nameof(HarnessExit.FileFailed), "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, or its own memory ran out; nothing asked about failed: free or allow what it names, then run again."),
+            new ExitCodeDescription(HarnessExit.FileFailed, nameof(HarnessExit.FileFailed), "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; nothing asked about failed: free, allow or repair what it names, then run again."),
             HarnessExit.Describe(HarnessExit.FileFailed));
         Assert.Equal(
-            new ExitCodeDescription(HarnessExit.CommandFailed, nameof(HarnessExit.CommandFailed), "The wrapped command ran and reported failure."),
+            new ExitCodeDescription(HarnessExit.CommandFailed, nameof(HarnessExit.CommandFailed), "The wrapped command ran and reported failure - git or gh only where a commit, a push, a pull request or a workflow's fetch was the work asked for."),
             HarnessExit.Describe(HarnessExit.CommandFailed));
     }
 

@@ -1,3 +1,4 @@
+using System.Globalization;
 using System.Text.RegularExpressions;
 using DssHarness.Core.Processes;
 
@@ -10,14 +11,16 @@ namespace DssHarness.Tests;
 public sealed class TestMatrixTests
 {
     /// <summary>
-    /// Every shard of a run runs the classes the run's one deal handed it: the deal job, which the matrix needs, deals
-    /// every runner's shards before any starts and gives the matrix as its output, and a shard reads its classes from
+    /// Every shard of a run runs what the run's one deal handed it: the deal job, which the matrix needs, deals
+    /// every runner's shards before any starts and gives the matrix as its output, and a shard reads its tests from
     /// that deal, never from a dealing or a listing of its own. A shard that deals itself reads whichever times another
     /// shard of the same run has just saved, so two shards of one runner dealt from different numbers run a class
-    /// twice, or never, while the check goes green, and a failed shard run again deals itself anew.
+    /// twice, or never, while the check goes green, and a failed shard run again deals itself anew. It names them by one
+    /// kind of filter, for the suite runs nothing of two, and through a file, for Windows takes no command line of more
+    /// than 32,767 characters.
     /// </summary>
     [Fact]
-    public void EveryShard_RunsTheClassesTheRunsOneDealHandedIt()
+    public void EveryShard_RunsWhatTheRunsOneDealHandedIt()
     {
         var deal = WorkflowFiles.Job("test.yml", "deal");
         var test = WorkflowFiles.Job("test.yml", "test");
@@ -34,11 +37,12 @@ public sealed class TestMatrixTests
         var shard = WorkflowFiles.StepNamed("test.yml", "Test");
 
         Assert.All(shard, line => Assert.Contains(line, test));
-        Assert.Contains("--filter-class \"$@\"", shard);
+        Assert.Contains("\"@$filters\"", shard);
+        Assert.DoesNotContain(shard, line => line.Contains("--filter-class", StringComparison.Ordinal));
         Assert.Contains("RUNS_ON: ${{ matrix.os }}", shard);
         Assert.Contains("SHARD: ${{ matrix.shard }}", shard);
-        Assert.Contains("done < \"$deal/shards/$RUNS_ON/$SHARD.txt\"", shard);
-        Assert.DoesNotContain(test, line => line.Contains("--xunit-list", StringComparison.Ordinal) || line.Contains("--list-tests", StringComparison.Ordinal));
+        Assert.Contains("sed 's/^/--filter-method /' \"$deal/shards/$RUNS_ON/$SHARD.txt\" > \"$filters\"", shard);
+        Assert.DoesNotContain(test, line => line.Contains("--xunit-list", StringComparison.Ordinal) || line.Contains("--list-tests", StringComparison.Ordinal) || line.Contains("-automated", StringComparison.Ordinal));
     }
 
     /// <summary>
@@ -49,7 +53,7 @@ public sealed class TestMatrixTests
     [Fact]
     public void OnlyTheDealReadsTheTimes_AndOnlyTheJobAfterTheShardsKeepsThem()
     {
-        const string Key = "key: test-class-times-${{ github.run_id }}-${{ github.run_attempt }}";
+        const string Key = "key: test-method-times-${{ github.run_id }}-${{ github.run_attempt }}";
         var lines = WorkflowFiles.Lines("test.yml").Select(line => line.Trim()).ToList();
         var deal = WorkflowFiles.Job("test.yml", "deal");
         var times = WorkflowFiles.Job("test.yml", "times");
@@ -57,27 +61,27 @@ public sealed class TestMatrixTests
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/restore@", StringComparison.Ordinal)), deal);
         Assert.Contains(Assert.Single(lines, line => line.Contains("actions/cache/save@", StringComparison.Ordinal)), times);
         Assert.Contains(Key, deal);
-        Assert.Contains("restore-keys: test-class-times-", deal);
+        Assert.Contains("restore-keys: test-method-times-", deal);
         Assert.Contains(Key, times);
         Assert.Contains("needs: [deal, test]", times);
         Assert.Contains("if: always() && needs.deal.result == 'success'", times);
     }
 
     /// <summary>
-    /// A class the deal would leave out, or deal twice, fails the run rather than pass unrun: the deal holds the suite's
-    /// two listings - its classes, and its tests by name - to one set of classes, and each runner's shards to every class
-    /// once, each shard one at least, and ends the job, saying why, where any of them does not hold.
+    /// A test the deal would leave out, or deal twice, fails the run rather than pass unrun: the deal holds the suite's
+    /// two listings - its classes, and its tests by name - to one set of classes, and each runner's shards to every method
+    /// of every class once, each shard one at least, and ends the job, saying why, where any of them does not hold.
     /// </summary>
     [Fact]
-    public void AClassTheDealWouldLeaveOut_FailsTheRun()
+    public void ATestTheDealWouldLeaveOut_FailsTheRun()
     {
         var deal = WorkflowFiles.StepNamed("test.yml", "Deal").ToList();
 
         foreach (var check in new[]
         {
-            "if ! cut -d ' ' -f 2 \"$deal/tests.txt\" | LC_ALL=C sort | cmp -s - \"$deal/classes.txt\"; then",
+            "if ! cmp -s - \"$deal/listed.txt\" <<< \"$named\"; then",
             "if [ ! -s \"$deal/shards/$os/$shard.txt\" ]; then",
-            "if ! cat \"$deal/shards/$os\"/*.txt | LC_ALL=C sort | cmp -s - \"$deal/classes.txt\"; then",
+            "{ print }' \"$deal/methods.txt\" - | LC_ALL=C sort | cmp -s - <(cut -d ' ' -f 2 \"$deal/methods.txt\" | LC_ALL=C sort); then",
         })
         {
             var at = deal.IndexOf(check);
@@ -92,7 +96,8 @@ public sealed class TestMatrixTests
     /// The deal, run as the job runs it over a suite of five classes: by the times the last run kept; by the repository's own
     /// where that run kept none; and by the tests each class holds where the repository has no file, or one nobody can read.
     /// A line of the repository's that is no seconds and a class, or names a class that is gone, ends no deal, and a class it does not
-    /// name weighs its tests at what a test it times took. A deal always holds every class once.
+    /// name weighs its tests at what a test it times took. A deal always holds every class once: a class of one method is dealt whole, however
+    /// heavy it is.
     /// </summary>
     /// <param name="kept">The times the last run kept, a line each.</param>
     /// <param name="held">The times the repository holds, a line each; null for no file.</param>
@@ -110,23 +115,7 @@ public sealed class TestMatrixTests
         Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
 
         using var temp = new TempDirectory();
-        var deal = temp.WriteFile("deal.sh", WorkflowFiles.Script("test.yml", "Deal"));
-        var suite = temp.WriteFile(
-            "build/bin/dss-harness-test/release/dss-harness-test",
-            """
-            #!/bin/sh
-            if [ "$1" = --xunit-list ]; then
-              printf 'Suite.Few\nSuite.Many\nSuite.One\nSuite.Outer+Inner\nSuite.Two\n'
-            else
-              printf '  Suite.Few.A\n  Suite.One.A\n  Suite.Outer+Inner.A\n  Suite.Two.A\n'
-              for at in 1 2 3 4 5 6 7 8 9; do printf '  Suite.Many.Holds(at: %s)\n' "$at"; done
-            fi
-            """.ReplaceLineEndings("\n"));
-
-        if (!OperatingSystem.IsWindows())
-        {
-            File.SetUnixFileMode(suite, UnixFileMode.UserRead | UnixFileMode.UserExecute);
-        }
+        Suite(temp, ["Few.A", "One.A", "Outer+Inner.A", "Two.A", .. Enumerable.Range(1, 9).Select(at => $"Many.Holds(at: {at})")]);
 
         if (kept.Length > 0)
         {
@@ -138,28 +127,359 @@ public sealed class TestMatrixTests
             temp.WriteFile(".github/test-times/ubuntu-latest.txt", held.Replace('|', '\n') + "\n");
         }
 
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Contains($"ubuntu-latest: 5 test classes, 0 of them cut by their methods, in 2 shards, dealt by {by}.", ran.StandardOutput, StringComparison.Ordinal);
+        Assert.Equal(first.Split(' ').Select(name => name + ".*"), Shard(temp, 1));
+        Assert.Equal(second.Split(' ').Select(name => name + ".*"), Shard(temp, 2));
+    }
+
+    /// <summary>
+    /// A class heavier than a fourth of an even shard is dealt by its methods, in pieces no heavier: each method of it to one
+    /// shard, once, whole with its cases - one the times do not name, one a nested class holds, one the class takes from
+    /// another and lists as its own -, while a method the times name and the suite lists no more is dealt to none, and
+    /// every other class is dealt whole. A method alone heavier than a piece is a piece.
+    /// </summary>
+    [Fact]
+    public async Task AClassTooHeavyForAShard_IsDealtByItsMethods_EachOnce()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        string[] methods = ["Suite.Heavy.A", "Suite.Heavy.B", "Suite.Heavy.C", "Suite.Heavy.Came", "Suite.Heavy.FromItsBase", "Suite.Heavy+Nested.D", "Suite.Heavy+Nested.E"];
+        Suite(temp, ["Heavy.A(at: 1)", "Heavy.A(at: 2)", "Heavy.B", "Heavy.C", "Heavy.Came", "Heavy.FromItsBase", "Heavy+Nested.D", "Heavy+Nested.E", "Light.A", "Light.B", "Lighter.A"]);
+        temp.WriteFile(
+            "runner/test-times/ubuntu-latest.txt",
+            """
+            100 Suite.Heavy
+            60 Suite.Heavy.A
+            20 Suite.Heavy.B
+            10 Suite.Heavy.C
+            10 Suite.Heavy.Gone
+            40 Suite.Heavy+Nested
+            20 Suite.Heavy+Nested.D
+            20 Suite.Heavy+Nested.E
+            5 Suite.Light
+            5 Suite.Lighter
+
+            """.ReplaceLineEndings("\n"));
+
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Contains("ubuntu-latest: 4 test classes, 2 of them cut by their methods, in 2 shards", ran.StandardOutput, StringComparison.Ordinal);
+
+        var dealt = Shard(temp, 1).Concat(Shard(temp, 2)).Order(StringComparer.Ordinal);
+        Assert.Equal(methods.Concat(["Suite.Light.*", "Suite.Lighter.*"]).Order(StringComparer.Ordinal), dealt);
+        Assert.Equal(1, Enumerable.Range(1, 2).Count(shard => Shard(temp, shard).Contains("Suite.Heavy.A")));
+        Assert.DoesNotContain("Suite.Heavy.A", Shard(temp, Shard(temp, 1).Contains("Suite.Heavy.B") ? 1 : 2));
+    }
+
+    /// <summary>
+    /// A class that runs with nothing beside it holds its shard four times as long as one that others run beside, and
+    /// is dealt as one that heavy.
+    /// </summary>
+    [Fact]
+    public async Task AClassThatRunsAlone_WeighsFourTimesItsSeconds()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Alone.A", "Few.A", "Many.A", "Two.A"]);
+        temp.WriteFile(".github/tests-alone.txt", "Suite.Alone\nSuite.Gone\n");
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "20 Suite.Alone\n30 Suite.Few\n25 Suite.Many\n24 Suite.Two\n");
+
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["Suite.Alone.*"], Shard(temp, 1));
+        Assert.Equal(["Suite.Few.*", "Suite.Many.*", "Suite.Two.*"], Shard(temp, 2));
+    }
+
+    /// <summary>
+    /// A test the suite lists as explicit is dealt to no shard and weighs nothing: a class is dealt by the tests of it that run,
+    /// one whose tests are all explicit is not dealt, and a theory is by those of its cases that are not.
+    /// </summary>
+    [Fact]
+    public async Task AnExplicitTest_IsDealtToNoShard_AndWeighsNothing()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Few.A", "Few.B", "Many.A(at: 1)", "!Many.A(at: 2)", .. Enumerable.Range(1, 9).Select(at => $"!Many.Asked(at: {at})"), "!OnlyAsked.A"]);
+
+        var ran = await RunAsync(temp, "Deal", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Contains("ubuntu-latest: 2 test classes, ", ran.StandardOutput, StringComparison.Ordinal);
+        Assert.Equal(["1 Suite.Many", "2 Suite.Few"], File.ReadAllLines(temp.Combine("runner", "test-deal", "tests.txt")).Order(StringComparer.Ordinal));
+        Assert.Equal(["1 Suite.Many.A", "1 Suite.OnlyAsked.A", "9 Suite.Many.Asked"], File.ReadAllLines(temp.Combine("runner", "test-deal", "explicit.txt")).Order(StringComparer.Ordinal));
+        Assert.DoesNotContain(Shard(temp, 1).Concat(Shard(temp, 2)), name => name.Contains("Asked", StringComparison.Ordinal));
+    }
+
+    /// <summary>A listing that says a test in a form the deal does not read ends the deal, naming the test, rather than leave it out.</summary>
+    [Fact]
+    public async Task ATestListedInAFormTheDealDoesNotRead_FailsTheRun()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Few.A", "Few.B"], said: listing => listing.Replace("\"Method\":\"B\",\"Explicit\":false", "\"Method\":\"B\"", StringComparison.Ordinal));
+
+        var ran = await RunAsync(temp, "Deal", shards: 1);
+
+        Assert.NotEqual(0, ran.ExitCode);
+        Assert.Contains("::error::The suite lists a test in a form the deal does not read: \"ID\":\"1\",\"Class\":\"Suite.Few\",\"Method\":\"B\"", ran.StandardError, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The suite itself says which of its tests are explicit, as the deal asks it: a test of each kind, one after another in the
+    /// form the deal reads, and each it says is explicit is one its source marks so.
+    /// </summary>
+    [Fact]
+    public async Task TheSuite_SaysWhichOfItsTestsAreExplicit()
+    {
+        var marked = typeof(TestMatrixTests).Assembly.GetTypes()
+            .Where(type => type is { IsClass: true, IsAbstract: false })
+            .SelectMany(type => type.GetMethods()
+                .Where(method => method.GetCustomAttributes(typeof(FactAttribute), inherit: true).Cast<FactAttribute>().Any(fact => fact.Explicit))
+                .Select(method => (Class: type.FullName!, method.Name)))
+            .Order()
+            .ToList();
+        Assert.NotEmpty(marked);
+
+        var asked = new List<string> { "-automated", "-list", "full", "-preEnumerateTheories", "-class", typeof(TestMatrixTests).FullName! };
+        asked.AddRange(marked.Select(test => test.Class).Distinct(StringComparer.Ordinal).SelectMany(name => new[] { "-class", name }));
         var ran = await new HarnessFactory().ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = Environment.ProcessPath!, Arguments = asked, WorkingDirectory = AppContext.BaseDirectory },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        var said = Regex.Matches(ran.StandardOutput, @"""ID"":""[^""]*"",""Class"":""([^""\\]+)"",""Method"":""([^""\\]+)"",""Explicit"":(true|false)");
+        Assert.Equal(Regex.Count(ran.StandardOutput, @"""ID"":"""), said.Count);
+        Assert.Contains(said, test => test.Groups[1].Value == typeof(TestMatrixTests).FullName && test.Groups[3].Value == "false");
+        Assert.Equal(marked, said.Where(test => test.Groups[3].Value == "true").Select(test => (Class: test.Groups[1].Value, Name: test.Groups[2].Value)).Distinct().Order());
+    }
+
+    /// <summary>The classes the deal is told run alone are those the suite runs so: each of a collection nothing runs beside, and no other.</summary>
+    [Fact]
+    public void TheClassesTheDealIsToldRunAlone_AreThoseTheSuiteRunsAlone()
+    {
+        var types = typeof(TestMatrixTests).Assembly.GetTypes();
+        var alone = types
+            .Select(type => type.GetCustomAttributes(typeof(CollectionDefinitionAttribute), inherit: false).Cast<CollectionDefinitionAttribute>().SingleOrDefault())
+            .Where(definition => definition is { DisableParallelization: true })
+            .Select(definition => definition!.Name)
+            .ToHashSet(StringComparer.Ordinal);
+
+        Assert.NotEmpty(alone);
+        Assert.Equal(
+            types
+                .Where(type => type.GetCustomAttributes(typeof(CollectionAttribute), inherit: true).Cast<CollectionAttribute>().Any(of => alone.Contains(of.Name)))
+                .Select(type => type.FullName!)
+                .Order(StringComparer.Ordinal),
+            File.ReadAllLines(Path.Combine(Prose.RepositoryRoot(), ".github", "tests-alone.txt")));
+    }
+
+    /// <summary>
+    /// The job that joins the shards fails, naming the method, where a test the suite lists was reported by none, or by two,
+    /// or with fewer cases than it lists, or with more though it lists several, and where one was reported that it does not
+    /// list; it passes where each was reported once, a theory it lists by its method alone with whatever cases it found as it ran.
+    /// A test the suite lists as explicit passes unreported, and fails the run where one was reported.
+    /// </summary>
+    /// <param name="first">What the first shard reported, a test each; null for no report.</param>
+    /// <param name="second">What the second reported.</param>
+    /// <param name="said">What the job says of it; null where it passes.</param>
+    [Theory]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Found.Each(of: 1)|Found.Each(of: 2)|Outer+Inner.A", null)]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Outer+Inner.A", "Suite.Found.Each: 0 of its 1 tests reported")]
+    [InlineData("Few.A|Few.B(at: 1)", "Found.Each|Outer+Inner.A", "Suite.Few.B: 1 of its 2 tests reported")]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Few.A|Found.Each|Outer+Inner.A", "Suite.Few.A: reported by shards 1 2")]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)|Few.B(at: 2)", "Found.Each|Outer+Inner.A", "Suite.Few.B: 3 tests reported, of the 2 it lists")]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Found.Each|Outer+Inner.A|Outer.A", "Suite.Outer.A: reported, and not listed")]
+    [InlineData(null, "Found.Each|Outer+Inner.A", "Suite.Few.A: 0 of its 1 tests reported")]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Found.Each|Outer+Inner.A|Few.Asked(at: 1)", "Suite.Few.Asked: reported, and explicit, so no shard was to run it")]
+    [InlineData("Few.A|Few.B(at: 1)|Few.B(at: 2)", "Found.Each|Outer+Inner.A(at: 1)|Outer+Inner.A(at: 2)", "Suite.Outer+Inner.A: 2 tests reported, of the 1 it lists")]
+    public async Task ATestTheShardsDidNotReportOnce_FailsTheRun(string? first, string second, string? said)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Few.A", "Few.B(at: 1)", "Few.B(at: 2)", "!Few.Asked(at: 1)", "!Few.Asked(at: 2)", "Found.Each", "Outer+Inner.A", "!Outer+Inner.A(at: 2)", "!OnlyAsked.A"]);
+        var dealt = await RunAsync(temp, "Deal", shards: 2);
+        Assert.True(dealt.ExitCode == 0, dealt.StandardOutput + dealt.StandardError);
+
+        foreach (var (number, tests) in new[] { (1, first), (2, second) })
+        {
+            if (tests is not null)
+            {
+                temp.WriteFile(
+                    $"runner/test-report/ubuntu-latest-{number}.xml",
+                    $"<testsuites>{string.Concat(tests.Split('|').Select(test => $"<testcase name=\"Suite.{test}\" time=\"1.5\" classname=\"Suite.{test[..test.LastIndexOf('.')]}\" />"))}</testsuites>");
+            }
+        }
+
+        var ran = await RunAsync(temp, "Every test ran once", shards: 2);
+
+        if (said is null)
+        {
+            Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+            Assert.Contains("ubuntu-latest: every test the suite lists was reported once, and none of the 4 explicit ones.", ran.StandardOutput, StringComparison.Ordinal);
+            return;
+        }
+
+        Assert.Equal(1, ran.ExitCode);
+        Assert.Contains(said, ran.StandardOutput.Split('\n'));
+    }
+
+    /// <summary>
+    /// The times kept of a run: each class's, summed over the shards its methods were dealt to, and each method's of one near
+    /// what the deal cuts; a class no shard reported keeps the time it had, and one the suite lists no more is let go.
+    /// </summary>
+    [Fact]
+    public async Task TheTimesKept_AreOfEachClass_AndOfEachMethodOfALongOne()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Long.A", "Long.B(at: 1)", "Long.B(at: 2)", "Short.A", "Unreported.A"]);
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "7 Suite.Gone\n9 Suite.Unreported\n4 Suite.Long\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 2)).ExitCode);
+        temp.WriteFile("runner/test-report/ubuntu-latest-1.xml", "<testsuites><testcase name=\"Suite.Long.A\" time=\"50\" classname=\"Suite.Long\" /><testcase name=\"Suite.Short.A\" time=\"2\" classname=\"Suite.Short\" /></testsuites>");
+        temp.WriteFile("runner/test-report/ubuntu-latest-2.xml", "<testsuites><testcase name=\"Suite.Long.B(at: 1)\" time=\"10\" classname=\"Suite.Long\" /><testcase name=\"Suite.Long.B(at: 2)\" time=\"5\" classname=\"Suite.Long\" /></testsuites>");
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 2);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Contains("ubuntu-latest: 3 of 3 test classes timed.", ran.StandardOutput, StringComparison.Ordinal);
+        Assert.Equal(["65.000 Suite.Long", "50.000 Suite.Long.A", "15.000 Suite.Long.B", "2.000 Suite.Short", "9.000 Suite.Unreported"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+    }
+
+    /// <summary>
+    /// A class cut among shards is timed by its methods where a shard of it handed on no report: each method reported by what it
+    /// took, one no shard reported by the time it had, and one never timed by what a test of the others took.
+    /// </summary>
+    [Fact]
+    public async Task ACutClassWithAPieceUnreported_KeepsThatPiecesTime()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Cut.Heavy", "Cut.Light", "Cut.New", "Cut.Rows(at: 1)", "Cut.Rows(at: 2)", "!Cut.Asked", "Short.A"]);
+        temp.WriteFile("runner/test-times/ubuntu-latest.txt", "103 Suite.Cut\n100 Suite.Cut.Heavy\n3 Suite.Cut.Light\n1 Suite.Short\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 2)).ExitCode);
+        temp.WriteFile("runner/test-report/ubuntu-latest-2.xml", "<testsuites><testcase name=\"Suite.Cut.Light\" time=\"4\" classname=\"Suite.Cut\" /><testcase name=\"Suite.Cut.Rows(at: 1)\" time=\"8\" classname=\"Suite.Cut\" /></testsuites>");
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 2);
+
+        // 100 kept, 4 and twice 8 of this run: 120 over four tests, and the fifth at 30.
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["150.000 Suite.Cut", "100.000 Suite.Cut.Heavy", "4.000 Suite.Cut.Light", "16.000 Suite.Cut.Rows", "1.000 Suite.Short"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+    }
+
+    /// <summary>
+    /// The methods of a class that runs alone are kept where the class, weighed as the deal weighs it, is near what the deal cuts:
+    /// the deal cuts it by what it weighs, four times its seconds.
+    /// </summary>
+    [Fact]
+    public async Task AClassThatRunsAlone_KeepsItsMethodsTimes_ByWhatItWeighs()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "The deal runs on Linux.");
+
+        using var temp = new TempDirectory();
+        Suite(temp, ["Alone.A", "Alone.B", "Beside.A", "Beside.B", "Rest.A"]);
+        temp.WriteFile(".github/tests-alone.txt", "Suite.Alone\n");
+        Assert.Equal(0, (await RunAsync(temp, "Deal", shards: 1)).ExitCode);
+        temp.WriteFile("runner/test-report/ubuntu-latest-1.xml", "<testsuites>" + string.Concat(new[] { ("Alone.A", 4), ("Alone.B", 1), ("Beside.A", 4), ("Beside.B", 1), ("Rest.A", 75) }.Select(test => $"<testcase name=\"Suite.{test.Item1}\" time=\"{test.Item2}\" classname=\"Suite\" />")) + "</testsuites>");
+
+        var ran = await RunAsync(temp, "Keep test times", shards: 1);
+
+        // The whole weighs 100, so 12.5 is near what is cut: 20 is past it, and 5 is not.
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        Assert.Equal(["5.000 Suite.Alone", "4.000 Suite.Alone.A", "1.000 Suite.Alone.B", "5.000 Suite.Beside", "75.000 Suite.Rest", "75.000 Suite.Rest.A"], File.ReadAllLines(temp.Combine("runner", "test-times", "ubuntu-latest.txt")));
+    }
+
+    /// <summary>
+    /// The suite takes its filters from a file as a shard hands them to it, longer than any command line Windows takes: a class whole by its name and
+    /// <c>.*</c>, no class nested in it with it, a nested one by its own, and one method of a class.
+    /// </summary>
+    [Fact]
+    public async Task TheSuite_TakesAShardsFiltersFromAFile_LongerThanACommandLine()
+    {
+        using var temp = new TempDirectory();
+        var filters = temp.WriteFile("filters.rsp", string.Concat(new[]
+        {
+            $"{typeof(TestMatrixTests).FullName}.*",
+            $"{typeof(Named).FullName}.*",
+            $"{typeof(FlowRandomRunTests).FullName}.{nameof(FlowRandomRunTests.TheLastFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass)}",
+        }.Concat(Enumerable.Range(0, 1_000).Select(at => $"DssHarness.Tests.NoClassOfThisName{at.ToString(CultureInfo.InvariantCulture)}.*")).Select(filter => $"--filter-method {filter}\n")));
+        Assert.True(new FileInfo(filters).Length > 32_767);
+
+        var ran = await new HarnessFactory().ProcessRunner.RunAsync(
+            new ProcessRequest { FileName = Environment.ProcessPath!, Arguments = ["--list-tests", $"@{filters}"], WorkingDirectory = temp.Path },
+            TestContext.Current.CancellationToken);
+
+        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
+        var listed = Regex.Matches(ran.StandardOutput, @"^  (DssHarness\.[^(\r\n]*)", RegexOptions.Multiline).Select(match => match.Groups[1].Value).Distinct(StringComparer.Ordinal).ToList();
+        Assert.Contains($"{typeof(TestMatrixTests).FullName}.{nameof(TheSuite_TakesAShardsFiltersFromAFile_LongerThanACommandLine)}", listed);
+        Assert.Contains($"{typeof(Named).FullName}.{nameof(Named.ANestedClass_IsListedByItsOwnName)}", listed);
+        Assert.Single(listed, name => name.StartsWith($"{typeof(FlowRandomRunTests).FullName}.", StringComparison.Ordinal));
+        Assert.All(listed, name => Assert.StartsWith("DssHarness.Tests.", name, StringComparison.Ordinal));
+        Assert.Equal(typeof(TestMatrixTests).GetMethods().Count(method => method.GetCustomAttributes(typeof(FactAttribute), inherit: true).Length > 0) + 2, listed.Count);
+    }
+
+    /// <summary>A class nested in another, for the row above to name.</summary>
+    public sealed class Named
+    {
+        /// <summary>The suite writes a nested class's name with a <c>+</c>, which a filter of the class it is in does not reach.</summary>
+        [Fact]
+        public void ANestedClass_IsListedByItsOwnName() => Assert.Equal("DssHarness.Tests.TestMatrixTests+Named", typeof(Named).FullName);
+    }
+
+    /// <summary>
+    /// A suite of the tests <paramref name="tests"/>, below <c>Suite.</c>, one after a <c>!</c> explicit, that lists itself as this one does where
+    /// the jobs build it: its classes a line each, and its tests as JSON on one line, a terminal's reset after it, as the suite ends its own on Linux.
+    /// </summary>
+    /// <param name="temp">Where it is written.</param>
+    /// <param name="tests">Its tests.</param>
+    /// <param name="said">What becomes of the listing of its tests; null where it is said as it is.</param>
+    private static void Suite(TempDirectory temp, IReadOnlyList<string> tests, Func<string, string>? said = null)
+    {
+        var parts = tests.Select(test => (Explicit: test[0] == '!', Method: test.TrimStart('!').Split('(')[0]))
+            .Select(test => (test.Explicit, Class: test.Method[..test.Method.LastIndexOf('.')], Method: test.Method[(test.Method.LastIndexOf('.') + 1)..])).ToList();
+        var classes = parts.Select(test => test.Class).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal);
+        var listing = "[" + string.Join(',', parts.Select((test, at) =>
+            $"{{\"Assembly\":\"suite.dll\",\"DisplayName\":\"Suite.{test.Class}.{test.Method}(of: \\\"ID\\\":\\\"0\\\")\",\"ID\":\"{at.ToString(CultureInfo.InvariantCulture)}\",\"Class\":\"Suite.{test.Class}\",\"Method\":\"{test.Method}\",\"Explicit\":{(test.Explicit ? "true" : "false")}}}")) + "]";
+        var suite = temp.WriteFile(
+            "build/bin/dss-harness-test/release/dss-harness-test",
+            $"#!/bin/sh\nif [ \"$1\" = --xunit-list ]; then\ncat <<'END'\n{string.Concat(classes.Select(name => $"Suite.{name}\n"))}END\nelse\ncat <<'END'\n{said?.Invoke(listing) ?? listing}\n\u001b[0m\nEND\nfi\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(suite, UnixFileMode.UserRead | UnixFileMode.UserExecute);
+        }
+    }
+
+    /// <summary>Runs the script of the workflow's step <paramref name="step"/> as its job does, on one runner of <paramref name="shards"/> shards.</summary>
+    private static Task<ProcessResult> RunAsync(TempDirectory temp, string step, int shards)
+        => new HarnessFactory().ProcessRunner.RunAsync(
             new ProcessRequest
             {
                 FileName = "bash",
-                Arguments = [deal],
+                Arguments = [temp.WriteFile("step.sh", WorkflowFiles.Script("test.yml", step))],
                 WorkingDirectory = temp.Path,
                 Environment = new Dictionary<string, string?>(StringComparer.Ordinal)
                 {
                     ["RUNNER_TEMP"] = temp.Combine("runner"),
-                    ["RUNNERS"] = "ubuntu-latest 2  # Linux\n",
+                    ["RUNNERS"] = $"ubuntu-latest {shards.ToString(CultureInfo.InvariantCulture)}  # Linux\n",
                     ["GITHUB_OUTPUT"] = temp.Combine("output"),
                 },
             },
             TestContext.Current.CancellationToken);
 
-        Assert.True(ran.ExitCode == 0, ran.StandardOutput + ran.StandardError);
-        Assert.Contains($"of 5 test classes, dealt by {by}.", ran.StandardOutput, StringComparison.Ordinal);
-        Assert.Equal(first.Split(' '), Shard(1));
-        Assert.Equal(second.Split(' '), Shard(2));
-
-        string[] Shard(int number) => [.. File.ReadAllLines(temp.Combine("runner", "test-deal", "shards", "ubuntu-latest", $"{number}.txt")).Order(StringComparer.Ordinal)];
-    }
+    private static string[] Shard(TempDirectory temp, int number)
+        => [.. File.ReadAllLines(temp.Combine("runner", "test-deal", "shards", "ubuntu-latest", $"{number.ToString(CultureInfo.InvariantCulture)}.txt")).Order(StringComparer.Ordinal)];
 
     /// <summary>
     /// No awk of the matrix's is handed a value through <c>-v</c>, which reads the escapes in it: on Windows the runner's

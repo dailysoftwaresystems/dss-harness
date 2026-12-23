@@ -2275,6 +2275,28 @@ public sealed class FlowStepRunnerTests : IDisposable
     }
 
     /// <summary>
+    /// An agent git did not make the tree of ends its step unmeasured, to be run again, and any other failure of its making
+    /// as that ended: the answer carries whether git did not answer it, never its code.
+    /// </summary>
+    [Theory]
+    [InlineData(true, LegExit.InputsMoved)]
+    [InlineData(false, HarnessExit.FileFailed)]
+    public async Task CreateAgent_WhoseTreeGitDidNotMake_EndsUnmeasured(bool git, int exit)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var failed = git ? DssHarness.Core.Git.GitFailure.Answer("the tree could not be made") : CommandOutcome.Failed(HarnessExit.FileFailed, "the tree could not be made");
+        var agents = NSubstitute.Substitute.For<IAgentService>();
+        _ = NSubstitute.SubstituteExtensions.Returns(agents.CreateAsync(NSubstitute.Arg.Any<AgentCreateRequest>(), NSubstitute.Arg.Any<CancellationToken>()), UseCaseResult<AgentCreated>.From(failed));
+
+        var result = await new CreateAgentRunner(kit.Harness.ContextLoader, kit.Harness.Platform, kit.Harness.OrchestrationStore, agents)
+            .RunAsync(Run(CreateStep, kit.Main, made: new FlowMadeAgent("ag", "model-b"), run: "o1"), Token);
+
+        Assert.Equal((false, exit, git), (result.Passed, result.Exit, result.NotAnswered));
+        Assert.StartsWith("the tree could not be made", result.Error, StringComparison.Ordinal);
+    }
+
+    /// <summary>
     /// A making whose hand-over of the main tree's uncommitted state stopped part way is not whole: made again by hand it
     /// says so, never that it is already as asked, and the step run again hands it the rest by seeding it - so the step
     /// never passes with an agent missing part of what it was to be handed.

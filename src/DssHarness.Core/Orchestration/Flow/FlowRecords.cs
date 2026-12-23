@@ -4680,13 +4680,15 @@ public sealed record FlowNextIssue(
     public const string SettledState = "fixed in a later round";
 
     /// <summary>
-    /// What became of the issue, as the run's report says it: fixed in a later round, by the work item that settled it,
-    /// or owed the next round still - what a run that ended with it so left.
+    /// What became of the issue, as the run's report says it: fixed in a later round, by the work item that settled it;
+    /// taken up in the round that owed it, by a triage of the same issue, whose own record says what became of it; or owed the
+    /// next round still - what a run that ended with it so left.
     /// </summary>
-    /// <param name="ids">The run's instances, which the item that settled it is said by.</param>
-    public string Said(FlowInstanceTree ids)
+    /// <param name="ids">The run's instances, which what settled it is said by.</param>
+    /// <param name="byATriage">Whether what settled it is a triage.</param>
+    public string Said(FlowInstanceTree ids, bool byATriage)
         => SettledBy is { } settled
-            ? $"'{Id}' {Title}: {SettledState}, by '{(ids ?? throw new ArgumentNullException(nameof(ids))).Said(settled)}'"
+            ? $"'{Id}' {Title}: {(byATriage ? "taken up again before that round" : SettledState)}, by '{(ids ?? throw new ArgumentNullException(nameof(ids))).Said(settled)}'"
             : $"'{Id}' {Title}: {OwedState}, not settled";
 
     /// <summary>

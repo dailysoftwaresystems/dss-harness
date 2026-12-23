@@ -141,6 +141,29 @@ public sealed class GitPublisherTests
         Assert.Equal("fix: the parser\n\n#42 is closed by it\n", await MessageAsync(harness, temp));
     }
 
+    /// <summary>
+    /// A commit git made is never said not made: where its id cannot be read after - git not answering, or finding no room to
+    /// start - it is said to stand, its id not read, unfinished (21), so nothing of it is unstaged as a refusal's is.
+    /// </summary>
+    [Fact]
+    public async Task ACommitGitMade_WhoseIdCannotBeRead_IsSaidToStand_NothingUnstaged()
+    {
+        using var temp = new TempDirectory();
+        var harness = await RepositoryAsync(temp);
+        var before = await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token);
+        temp.WriteFile("a.txt", "changed\n");
+        temp.WriteFile("message.txt", "subject\n");
+        var silent = new InterceptingGitClient(harness.GitClient) { ResolveCommitFails = (_, reference) => reference == "HEAD" };
+        var commits = new DssHarness.Core.Orchestration.Flow.MainTreeCommits(silent, new GitPublisher(silent, new GhProcess(harness.ProcessRunner, harness.LocalVariables)));
+
+        var said = await Assert.ThrowsAsync<HarnessException>(() => commits.MadeAsync(temp.Path, ["a.txt"], [], temp.Combine("message.txt"), signOff: false, null, null, Token));
+
+        Assert.Equal(HarnessExit.Incomplete, said.ExitCode);
+        Assert.StartsWith("git made the commit, which stands, and its id could not be read: ", said.Message, StringComparison.Ordinal);
+        Assert.NotEqual(before, await harness.GitClient.ResolveCommitAsync(temp.Path, "HEAD", Token));
+        Assert.Equal("subject\n", await MessageAsync(harness, temp));
+    }
+
     /// <summary>git refusing to commit - nothing staged, a hook - is a failed command, said in git's own words.</summary>
     [Fact]
     public async Task GitRefusingToCommit_IsAFailedCommand_InItsOwnWords()

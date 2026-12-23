@@ -170,9 +170,9 @@ public sealed partial class HelpTests
 
         Assert.Contains(
             $"{HarnessExit.FileFailed} a registry, or a file git lists, cannot be read, the directories at the top of the tree cannot be listed, "
-            + "or the machine-wide lock on the registries could not be opened: "
-            + $"a file failure of the harness's own {HarnessExit.CommandFailed} a registry is malformed or is a directory, the base names no commit or "
-            + "shares no history with HEAD,",
+            + "or the machine-wide lock on the registries could not be opened, each a file failure of the harness's own; or git cannot say what the "
+            + $"command asks of the tree, or of the arms registry's history {HarnessExit.CommandFailed} a registry is malformed or is a directory, the base names no commit or "
+            + "shares no history with HEAD, a shallow clone's history may stop before where the two part",
             topic,
             StringComparison.Ordinal);
     }

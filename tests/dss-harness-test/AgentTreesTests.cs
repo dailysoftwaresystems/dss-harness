@@ -97,7 +97,7 @@ public sealed class AgentTreesTests
 
         var refused = await kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git).RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token);
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             $"The base of agent 'ag' of 'o1' was not moved: the commit it would move to, {OrchestrationReports.Base(to)}, could not be kept alive in the "
             + "main checkout as 'refs/harness/worktree-moving/o1/ag': fatal: cannot lock ref. Nothing was changed.",

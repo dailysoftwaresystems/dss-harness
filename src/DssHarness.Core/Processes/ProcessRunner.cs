@@ -4,6 +4,7 @@ using System.Diagnostics.CodeAnalysis;
 using System.IO.Pipes;
 using System.Runtime.ExceptionServices;
 using System.Text;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
@@ -35,6 +36,9 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
     /// way the test assembly stands in for the commands it drives.
     /// </summary>
     private readonly string? _containThrough = containThrough;
+
+    /// <summary>The variables git reads a repository from, asked of it once a start beneath a worktrees root needs them (<see cref="SteeringGitAsync"/>).</summary>
+    private GitLocalVariables? _gitVariables;
 
     /// <summary>ERROR_PATH_NOT_FOUND on Windows. On Linux and macOS the same number means something else.</summary>
     private const int WindowsErrorPathNotFound = 3;
@@ -222,6 +226,14 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             throw WorkingDirectoryGone(request.FileName, request.WorkingDirectory);
         }
 
+        var over = request.AskedBeforeAStart ? null : GitCeilings.Over(string.IsNullOrEmpty(request.WorkingDirectory) ? ThisDirectory : () => request.WorkingDirectory);
+        var steering = over is null ? [] : await SteeringGitAsync(cancellationToken).ConfigureAwait(false);
+
+        if (over is { Sayable: false } unsayable && !request.MakesItsRepository && await GoesAboveAsync(request.WorkingDirectory, unsayable.Beneath, steering, cancellationToken).ConfigureAwait(false))
+        {
+            throw new HarnessException(HarnessExit.Refused, $"'{request.FileName}' was not started: {Repository.WorktreeStart.Said(request.WorkingDirectory ?? ThisDirectory()!, mainCheckoutRoot: null)}") { NoTreeOfItsOwn = true };
+        }
+
         var startInfo = new ProcessStartInfo
         {
             WorkingDirectory = request.WorkingDirectory ?? string.Empty,
@@ -240,11 +252,19 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             CreateNoWindow = true,
         };
 
+        // What this process was handed goes first, and what the request gives on purpose stands.
+        Give(startInfo.Environment, steering.Select(name => new KeyValuePair<string, string?>(name, null)));
         Give(startInfo.Environment, request.Environment);
 
         if (ChildrenTold.Current is { } told)
         {
             Give(startInfo.Environment, [new KeyValuePair<string, string?>(told.Key, told.Value)]);
+        }
+
+        // Of every program, not of git alone: a build, a test, a step or an agent's client runs git itself.
+        if (over is { Sayable: true } ceiling)
+        {
+            GitCeilings.Give(startInfo.Environment, ceiling.Root);
         }
 
         PutAround(startInfo.Environment, request.ProgramDirectories);
@@ -596,6 +616,11 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             uncontained = await EndContainerAsync(job, process, Left(), resolved).ConfigureAwait(false);
         }
 
+        if (!stopped && grouped && request.Isolation?.Mechanism.EndsAfter is { } own)
+        {
+            await OwnEndedAsync(process.Id, own, Task.WhenAll(standardOutput.Reading, standardError.Reading), cancellationToken).ConfigureAwait(false);
+        }
+
         // The child has ended, and a contained child's session with it, at its own end or at a stop: its record has nothing
         // left to name - save a group that still holds what the child left running at its own end, which lives on as a
         // bound child's leftovers do until the process that started it ends, and is ended by the sweep that follows. A
@@ -684,6 +709,23 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             ErrorLog = request.ErrorLog,
             OutputHeld = held,
         };
+    }
+
+    /// <summary>
+    /// Waits, once an isolated child has ended, while all that is left of its group is the mechanism's own process on its way out
+    /// (<see cref="IIsolationMechanism.EndsAfter"/>), or until both streams ended: it holds the output a moment longer, and a look
+    /// taken then would call it one the child left running. What the child did leave ends the wait at once, and is said.
+    /// </summary>
+    /// <param name="leader">The child, which led the group.</param>
+    /// <param name="name">The name of the mechanism's process.</param>
+    /// <param name="read">The end of both streams.</param>
+    /// <param name="cancellationToken">Gives the wait up.</param>
+    private static async Task OwnEndedAsync(int leader, string name, Task read, CancellationToken cancellationToken)
+    {
+        for (var pause = 1; !read.IsCompleted && !cancellationToken.IsCancellationRequested && Containment.HoldsOnly(leader, name); pause = Math.Min(2 * pause, 20))
+        {
+            await Task.WhenAny(read, Task.Delay(pause, CancellationToken.None)).ConfigureAwait(false);
+        }
     }
 
     /// <summary>
@@ -1111,7 +1153,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
             case { Failure: { } stage }:
                 return new ProgramStartException(
                     requested,
-                    $"'{resolved}' could not be started: contain-exec could not {ContainExec.Doing(stage)}: {heard.Reason}");
+                    $"'{resolved}' could not be started: contain-exec could not {ContainExec.Doing(stage)}: {heard.Reason}",
+                    new Win32Exception(heard.Code));
         }
 
         // Its refusal of its own command line, or the failure of this tool's own start, is on its
@@ -1127,7 +1170,8 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
 
         return new ProgramStartException(
             requested,
-            $"'{resolved}' could not be started: contain-exec ended with {process.ExitCode} before it started it{(said.Length == 0 ? "." : $": {said}")}");
+            $"'{resolved}' could not be started: contain-exec ended with {process.ExitCode} before it started it{(said.Length == 0 ? "." : $": {said}")}",
+            ContainExec.NoMemory(process.ExitCode, said));
     }
 
     /// <summary>The job a contained child on Windows is held in, or the reason it could not be made as the start's failure.</summary>
@@ -1438,6 +1482,51 @@ public sealed class ProcessRunner(IHostPlatform platform, IFilePermissions fileP
         Give(sees, environment);
 
         return sees;
+    }
+
+    /// <summary>
+    /// The variables that name git a repository (<see cref="GitLocalVariables.OfARepositoryAsync"/>), asked of it once, which a process started beneath a worktrees root is not handed: each
+    /// outranks where it starts, and any ceiling. None where no git is here to read them.
+    /// </summary>
+    /// <exception cref="HarnessException">git could not name them (<see cref="GitFailure.Exit"/>).</exception>
+    private async Task<IReadOnlyList<string>> SteeringGitAsync(CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await (_gitVariables ??= new GitLocalVariables(this)).OfARepositoryAsync(static _ => { }, cancellationToken).ConfigureAwait(false);
+        }
+        catch (ProgramStartException)
+        {
+            return [];
+        }
+    }
+
+    /// <summary>
+    /// Whether git, started in <paramref name="directory"/>, <paramref name="beneath"/> names beneath a worktrees root it cannot be told of, finds a repository at that root or
+    /// above it: the top it finds is that many names up, or more, by its own count. No repository, one it refuses, or no git here goes nowhere above.
+    /// </summary>
+    private async Task<bool> GoesAboveAsync(string? directory, int beneath, IReadOnlyList<string> steering, CancellationToken cancellationToken)
+    {
+        try
+        {
+            var told = await RunAsync(
+                    new ProcessRequest
+                    {
+                        FileName = GitClient.GitExecutable,
+                        Arguments = ["rev-parse", "--show-prefix"],
+                        WorkingDirectory = directory,
+                        Environment = steering.ToDictionary(name => name, _ => (string?)null, StringComparer.Ordinal),
+                        AskedBeforeAStart = true,
+                    },
+                    cancellationToken)
+                .ConfigureAwait(false);
+
+            return told is { ExitCode: 0, TimedOut: false } && told.StandardOutput.Count(letter => letter == '/') >= beneath;
+        }
+        catch (ProgramStartException)
+        {
+            return false;
+        }
     }
 
     /// <summary>Puts <paramref name="environment"/> over <paramref name="inherited"/>, what a process has of this one's own.</summary>

@@ -202,6 +202,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Application\CommandSession.cs|CommandSession.RunHandedEndsAsync#1"] = BringsDown,
         [@"DssHarness.Core\Application\Hosting\SyncServeHandler.cs|SyncServeHandler.ServeAsync#1"] = "taken only beside what arrived otherwise, which decides the end: raised together, or answered as that arrival, to be sent again",
         [@"DssHarness.Core\Codebase\CodebaseGraphServer.cs|GraphAlone.ServeAsync#1"] = "the call's own answer is that it failed, in the failure's words, and the server stands for the next",
+        [@"DssHarness.Core\Codebase\CodebaseGraphService.cs|CodebaseGraphService.MoveViews#1"] = "the base's manifest is written and its lookups are next: they are written whatever a view met, and the views are listed and moved again under their gates (CodebaseGraphService.RebaseViewsAsync), where memory that runs out ends the sync",
+        [@"DssHarness.Core\Codebase\CodebaseGraphService.cs|CodebaseGraphService.MoveViews#2"] = "the base's manifest is written and its lookups are next: they are written whatever a view met, and the views are listed and moved again under their gates (CodebaseGraphService.RebaseViewsAsync), where memory that runs out ends the sync",
         [@"DssHarness.Core\Codebase\Languages\CSharpCompilers.cs|CSharpCompilers.SdkAsync#1"] = "raised as it came once the ask is let go: only another's stop is asked again",
         [@"DssHarness.Core\Execution\HeavyCommands.cs|UnansweredSlots.FreeSlotAsync#1"] = BringsDown,
         [@"DssHarness.Core\Execution\LegExecutor.cs|LegExecutor.RunOneAsync#1"] = MemoryIsItsEnd,
@@ -242,8 +244,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.SessionHeldAsync#2"] = "the session's own end: answered in what it means, 16; or beside the defect that ended it",
         [@"DssHarness.Core\Orchestration\Flow\Runners\FoldFamilyStepRunners.cs|FoldFamilyStepRunner.RunAsync#1"] = "what ended the apply is raised after it; its intent stays, for the next attempt to settle",
         [@"DssHarness.Core\Orchestration\Flow\Runners\FoldFamilyStepRunners.cs|FoldFamilyStepRunner.RunAsync#2"] = "what ended the apply is raised after it; its intent stays, for the next attempt to settle",
-        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAsync#1"] = MemoryIsItsEnd,
-        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAsync#2"] = MemoryIsItsEnd,
+        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAskedAsync#1"] = MemoryIsItsEnd,
+        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAskedAsync#2"] = MemoryIsItsEnd,
         [@"DssHarness.Core\Orchestration\Flow\Runners\RecordsAgentRunner.cs|RecordsAgentRunner.RunAsync#1"] = "handed back with what the call spent, for its caller to raise once the call's record is kept, or to refuse the analysis in 16",
         [@"DssHarness.Core\Output\Echoes.cs|Echoes.Echo#1"] = MemoryKept,
         [@"DssHarness.Core\Output\EventHarnessOutput.cs|EventHarnessOutput.EmitTo#1"] = "a front end's own listener, detached: what it threw is kept for that front end",
@@ -274,6 +276,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Sync\SyncService.cs|SyncService.TakeBackAsync#1"] = "a host that did not answer, or a stop, alone (SyncPieces.Unanswered)",
         [@"DssHarness.Core\Testing\Shards\ShardedTests.cs|ShardedTests.BesideEachOtherAsync#1"] = MemoryKept,
         [@"DssHarness.Core\Walks\DeepCalls.cs|DeepCalls.OnThread#1"] = MemoryKept,
+        [@"DssHarness.Core\Walks\SideBySide.cs|SideBySide.Each#1"] = MemoryKept,
         [@"DssHarness.Core\Web\Index\WebIndexes.cs|WebIndexes.FillAsync#1"] = "a fill in the background, which nothing awaits: what ended it is said where every search of the index reads it",
         [@"DssHarness.Core\Web\Search\HarnessWebSearch.cs|HarnessWebSearch.AskAsync#1"] = MemoryKept,
         [@"DssHarness.Core\Web\Search\HarnessWebSearch.cs|HarnessWebSearch.Beside#1"] = MemoryKept,
@@ -851,6 +854,8 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\OrchestrationStore.cs|OrchestrationStore.UnreadBesideMark#1"] = "asks the mark only a record that does not read is made with, in its own code: never a defect's",
         [@"DssHarness.Core\Orchestration\OrchestrationStore.cs|OrchestrationStore.HowUnread#1"] = "asks the mark only a record that does not read is made with, in its own code: never a defect's",
         [@"DssHarness.Core\Orchestration\OrchestrationStore.cs|OrchestrationStore.ViewsIndexUnkeptHeld#1"] = "asks the mark only a record that does not read is made with, of an end its catch let through as no defect (KnownCauses.Answerable)",
+        [@"DssHarness.Core\Results\Unanswered.cs|Unanswered.Is#1"] = "asks the mark only git's failing is made with (GitFailure.Of), in its own code: never a defect's",
+        [@"DssHarness.Core\Results\Unanswered.cs|Unanswered.Ending#1"] = "asks the mark only this member makes, in the unmeasured code: never a defect's",
         [@"DssHarness.Core\Results\HarnessException.cs|HarnessException.CauseOf#1"] = "reads the words an end was raised with, before any its readers added; it answers nothing, the end goes on as it came",
         [@"DssHarness.Core\Runs\HostRestarts.cs|HostRestarts.On#1"] = "asks the mark only the end of a host's run is made with (KnownCauses.EndOfAHostsRun), in the code the host ended in: never a defect's",
         [@"DssHarness.Core\Sync\SyncPieces.cs|SyncPieces.PutNothing#1"] = "asks the mark only a file that arrived otherwise (HarnessExit.FileFailed) or a host's unreported work (HarnessExit.HostUnavailable) is made with, never a defect's",
@@ -1265,7 +1270,7 @@ public sealed partial class ArchitectureTests
         Assert.Contains(
             Prose.Words(
                 "but where a list says why: each reads what a program that ran answered "
-                + "(gh's or git's words, git's refusal of a commit or of an unstaging, git's answer whether it ignores a slot, gh's checks while it waits)."),
+                + "(gh's or git's words, git's refusal of a commit or of an unstaging, gh's checks while it waits)."),
             Prose.Document("docs", "architecture.md"),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -1640,8 +1645,6 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\Runners\MainTreeCommits.cs|MainTreeCommits.MadeAsync#1"] = "takes git's refusal of the commit, which ran and said no; a file failure the harness met passes as its own end",
         [@"DssHarness.Core\Orchestration\Flow\Runners\MainTreeCommits.cs|MainTreeCommits.MadeAsync#2"] = "takes git's refusal to unstage, which ran and said no, or did not finish; a file failure the harness met passes as its own end",
         [@"DssHarness.Core\Orchestration\Flow\WorkflowGitFetch.cs|WorkflowGitFetch.Unreached#1"] = ReachedByItsWords,
-        [@"DssHarness.Core\Sync\SyncRefusals.cs|SyncRefusals.GitAnsweredAsync#1"] = "takes git's failure asked in the tree for its copies or run on a copy, which git ran to answer, and refuses the copy on it; a file failure the harness met - the packs' place, a pack written, a file of the copy - passes as its own end",
-        [@"DssHarness.Core\Repository\SlotIgnored.cs|SlotIgnored.IsIgnoredAsync#1"] = "takes git's answer that it could not tell whether a slot is ignored, which git ran to give, and refuses on it; a file failure the harness met passes as its own end",
     };
 
     /// <summary>
@@ -1653,7 +1656,7 @@ public sealed partial class ArchitectureTests
     /// (<c>HarnessExit.Failed</c>) beside the wrapped command's failing; or one an arm of which is an interruption
     /// (<c>HarnessExit.Cancelled</c>), beside any other code, whose condition asks whether a stop was met
     /// (<c>KnownCauses.Stop</c>, <c>KnownCauses.Stopped</c>) itself or through a local of its member that asked it. Spelt
-    /// again, one answer would say a stop, a code raised or a file failure as git's failing (20), or a file failure as a
+    /// again, one answer would say a stop, a code raised or a file failure as git's failing (16), or a file failure as a
     /// refusal (13), while the others kept it. Read from every source under <c>src</c> by the compiler's own parser, each
     /// member's locals that ask a stop read once.
     /// </summary>
@@ -1810,7 +1813,7 @@ public sealed partial class ArchitectureTests
     private static readonly Dictionary<string, string> NarrowerThanAFileFailure = new(StringComparer.Ordinal)
     {
         [@"DssHarness.Core\Agents\AppendLog.cs|AppendLog.OpenFileOnceFree#1"] = "asks whether another open holds the log, which passes once it is let go; any other failure is raised as it came (FileHolds.HeldElsewhere)",
-        [@"DssHarness.Core\Agents\AppendLog.cs|AppendLog.Remove#1"] = "asks whether another open holds the file it removes, which passes once it is let go; any other failure is raised as it came (FileHolds.HeldElsewhere)",
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|FileHolds.Delete#1"] = "asks whether another open holds the file it removes, which passes once it is let go; any other failure is raised as it came (FileHolds.HeldElsewhere)",
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#1"] = AnEndingOfItsOwn,
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#2"] = AnEndingOfItsOwn,
         [@"DssHarness.Core\Agents\Runtime\AgentToolRuntime.Writes.cs|AgentToolRuntime.EditAsync#3"] = AnEndingOfItsOwn,
@@ -2026,8 +2029,12 @@ public sealed partial class ArchitectureTests
     {
         [@"DssHarness.Core\Agents\AgentContinuation.cs|AgentContinuationText.ReadAsync#1"] = ("Task.FromException", "a making of the record that raised before it ran: kept as the record's one making, faulted, so every reading of it awaits what was raised as it came, as a making that raised as it ran is"),
         [@"DssHarness.Core\Agents\AgentEventPump.cs|AgentEventPump.CompleteAsync#1"] = ("StopFailure", KeptAsItCame),
+        [@"DssHarness.Core\Commands\VerifyGitService.cs|VerifyGitService.OfItsOwnAsync#1"] = ("new Undecided", "whose repository a directory is: kept as why it could not be told, which init raises as it came before it writes, and verify-git, which answers of git alone, does not say"),
         [@"DssHarness.Core\Agents\Isolation\AgentIsolation.cs|AgentIsolation.WindowsUsers#1"] = ("said.Add", "where a place of the Windows machine's user leads: said in its words as why that user's places stay readable, for no work is refused for them"),
-        [@"DssHarness.Core\Agents\Isolation\HollowedMounts.cs|HollowedMounts.Of#1"] = ("new Reached", "which place of the Windows machine a mount, or a hidden place, really is: kept with why, said of a mount that may open one (HollowedMounts.Untold), for its letter alone may tell the two apart"),
+        [@"DssHarness.Core\Agents\Isolation\HollowedMounts.cs|HollowedMounts.Of#1"] = ("return", "whether a link is on the way of a path that opens a hidden place: goes back as why that path is not held, which is said as the work starts"),
+        [@"DssHarness.Core\Agents\Isolation\HollowedMounts.cs|HollowedMounts.Of#2"] = ("new Reached", "which place of the Windows machine a mount, or a hidden place, really is: kept with why, said of a mount that may open one (HollowedMounts.Untold), for its letter alone may tell the two apart"),
+        [@"DssHarness.Core\Agents\Isolation\HiddenWays.cs|HiddenWays.Followed#1"] = ("new HiddenWay", "where a hidden place leads as a command line is made, or a tool is called: kept with why, and said of a command's as one the work may read, for no command is refused for what cannot be told"),
+        [@"DssHarness.Core\Processes\SandboxExec.cs|SandboxExec.HiddenAt#1"] = ("AsSpelt", "the real spelling of a hidden place as macOS's rules are made: the rule laid at it as it is spelt, for no command is stopped for a hidden place that cannot be walked, and the child cannot walk to it either"),
         [@"DssHarness.Core\Agents\Policy\AgentPolicy.cs|AgentPolicy.ResolvedOrSpelt#1"] = ("AsSpelt", "where a place of the Windows machine's user leads: the place kept as it is spelt, refused to every file tool by that name, for no agent is kept from starting for it"),
         [@"DssHarness.Core\Agents\AgentEventPump.cs|AgentEventPump.RecordAsync#1"] = ("RecordFailure", "the record lost: kept, the run stopped, and raised as it came once the run has ended"),
         [@"DssHarness.Core\Agents\AgentEventPump.cs|AgentEventPump.HandAsync#1"] = ("ListenerFailure", KeptAsItCame),
@@ -2252,10 +2259,10 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Orchestration\Flow\FlowService.cs|FlowService.PollAsync#1"] = ("return", "the engine's poll in the background, stopped by a place or a refusal carrying one (KnownCauses.Meaning): the run is paused, resumable, and the place handed back and said beside the session's end through KnownCauses.AfterTheEnd, ending 13 where it paused the run (FlowService.RunAsync)"),
         [@"DssHarness.Core\Orchestration\Flow\Runners\FoldFamilyStepRunners.cs|FoldFamilyStepRunner.RunAsync#1"] = ("ledger", "left intended for the next attempt, which settles it before it does anything, while what ended this one is raised"),
         [@"DssHarness.Core\Orchestration\Flow\Runners\FoldFamilyStepRunners.cs|FoldFamilyStepRunner.RunAsync#2"] = ("ledger", "left intended for the next attempt, which settles it before it does anything, while what ended this one is raised"),
-        [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|LegStepRunner.RunAsync#1"] = ("KnownCauses.Beside", "the copy the legs worked on taken away however they ended: a place its taking away stopped at is raised beside what ended them, neither hiding the other; as it came where none was met"),
-        [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|LegStepRunner.RunAsync#2"] = ("KnownCauses.Beside", "the place the copy's taking away stopped at, raised beside what ended the legs, neither hiding the other"),
-        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAsync#1"] = ("raised", "what the agent's run raised, a place among it: answered as the engine answers what a runner raises (FlowStepResult.Raised) - a place by its refusal, named - with what its attempt made before it"),
-        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAsync#2"] = ("met", "a place met as the step's graph ends, kept and raised beside what its agent's run raised (KnownCauses.BesideFailure), neither hiding the other, and after the run's own words where that raised nothing (ReasonStepRunner.MetAfter): answered by the same one rule (FlowStepResult.Raised)"),
+        [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|LegStepRunner.RunAskedAsync#1"] = ("KnownCauses.Beside", "the copy the legs worked on taken away however they ended: a place its taking away stopped at is raised beside what ended them, neither hiding the other; as it came where none was met"),
+        [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|LegStepRunner.RunAskedAsync#2"] = ("KnownCauses.Beside", "the place the copy's taking away stopped at, raised beside what ended the legs, neither hiding the other"),
+        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAskedAsync#1"] = ("raised", "what the agent's run raised, a place among it: answered as the engine answers what a runner raises (FlowStepResult.Raised) - a place by its refusal, named - with what its attempt made before it"),
+        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|ReasonStepRunner.RunAskedAsync#2"] = ("met", "a place met as the step's graph ends, kept and raised beside what its agent's run raised (KnownCauses.BesideFailure), neither hiding the other, and after the run's own words where that raised nothing (ReasonStepRunner.MetAfter): answered by the same one rule (FlowStepResult.Raised)"),
         [@"DssHarness.Core\Orchestration\Flow\Runners\RecordsAgentRunner.cs|RecordsAgentRunner.RunAsync#1"] = ("KnownCauses.MeaningAmong", "said through the one reader of what was raised, by itself or together with more (KnownCauses.MeaningAmong), by which an untold place ends 13 naming it"),
         [@"DssHarness.Core\Orchestration\Flow\Runners\RecordsAgentRunner.cs|RecordsAgentRunner.RunAsync#2"] = ("KnownCauses.Words", "the take-back of the copy of the configuration made for an agent no model was asked for, met a failure or a place: said in its own words after why the call gave no answer, which keeps its own code, the call having ended on that before - never dropped"),
         [@"DssHarness.Core\Orchestration\Flow\WorkflowExportService.cs|WorkflowExportService.VendoredAsync#1"] = ("KnownCauses.InOtherWords", FetchCouldNotRun),
@@ -2303,6 +2310,7 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Testing\Shards\CypressShards.cs|Glob.Met#1"] = ("untold.Denied", "a place this process may not look past, read as fast-glob's own stat reads it on Linux and macOS: no file there"),
         [@"DssHarness.Core\Testing\Shards\ShardedTests.cs|ShardedTests.BesideEachOtherAsync#1"] = ("first", KeptAsItCame),
         [@"DssHarness.Core\Walks\DeepCalls.cs|DeepCalls.OnThread#1"] = ("thrown", "a call run on a thread of its own: what it threw is raised as it came on the caller's"),
+        [@"DssHarness.Core\Walks\SideBySide.cs|SideBySide.Each#1"] = ("failed", "an item's work run beside others': what the first item that failed threw is raised as it came on the caller's thread, once every one begun has ended"),
         [@"DssHarness.Core\Web\HarnessFetch.cs|FetchRun.EndTurnAsync#1"] = ("KnownCauses.BesideFailure", "what ended the fetch and what failed letting its turn go are raised together, neither hidden"),
         [@"DssHarness.Core\Web\HarnessFetch.cs|FetchRun.AskWatchedAsync#1"] = ("KnownCauses.BesideFailure", "a defect still leaves the address its line, and is raised as it came - beside what failed recording it, never hidden"),
         [@"DssHarness.Core\Web\HarnessFetch.cs|FetchRun.AskWatchedAsync#2"] = ("KnownCauses.BesideFailure", "a defect still leaves the address its line, and is raised as it came - beside what failed recording it, never hidden"),
@@ -2329,6 +2337,12 @@ public sealed partial class ArchitectureTests
     /// </summary>
     private static readonly Dictionary<string, string> FilterCalls = new(StringComparer.Ordinal)
     {
+        [@"DssHarness.Core\Orchestration\Flow\Runners\FlowStepRunners.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
+        [@"DssHarness.Core\Orchestration\Flow\Runners\LegStepRunner.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
+        [@"DssHarness.Core\Orchestration\Flow\Runners\CommitStepRunner.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
+        [@"DssHarness.Core\Orchestration\Flow\Runners\ReasonStepRunner.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
+        [@"DssHarness.Core\Orchestration\Flow\RedProof.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
+        [@"DssHarness.Core\Git\GitPublisher.cs|Unanswered.Ending"] = "reads what was raised, its marks and the causes it carries, and makes the unmeasured end of it in memory: no file is looked at (Unanswered.Ending)",
         [@"DssHarness.Core\Execution\RunLock.cs|ArgumentNullException.ThrowIfNull"] = "a null check of the refusal given, which what was caught never fails (RunLock.Unread)",
         [@"DssHarness.Core\Execution\RunLock.cs|FileHolds.NoRoom"] = "asks whether the lock's write found no room, by the system's own code read through what carries it; any other failure goes on as it came (FileHolds.NoRoom)",
         [@"DssHarness.Core\Agents\AgentContinuation.cs|Equals"] = "two paths compared as text: no file is looked at",
@@ -2349,6 +2363,10 @@ public sealed partial class ArchitectureTests
         [@"DssHarness.Core\Application\Hosting\SyncServeHandler.cs|HarnessExit.RefusesTheRun"] = "an exit code read against the codes that refuse a run: no file is looked at",
         [@"DssHarness.Core\Codebase\CodeFileText.cs|Pages.TextPages.ReadingOf"] = "reads the exception it is given, and nothing on the disk",
         [@"DssHarness.Core\Execution\LedgerDocument.cs|FileSystem.JsonStateFile.Placed"] = "reads the refusal it is given - its words and the place in the document it names - and nothing on the disk",
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|ArgumentNullException.ThrowIfNull"] = "a null check of the refusal given, which what was caught never fails (FileHolds.HeldElsewhere)",
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|OperatingSystem.IsWindows"] = "asks which system this build runs on: no file is looked at",
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|WindowsHolds.HeldBy"] = "reads the refusal's own code, and nothing on the disk (WindowsHolds.HeldBy)",
+        [@"DssHarness.Core\FileSystem\FileHolds.cs|UnixFiles.WouldBlock"] = "reads the refusal's own code, and nothing on the disk (UnixFiles.WouldBlock)",
         [@"DssHarness.Core\FileSystem\AppendFile.cs|FileHolds.HeldElsewhere"] = "reads the refusal's own code (and, on Windows, which processes hold the file), never walks a path",
         [@"DssHarness.Core\FileSystem\PhysicalFileSystem.cs|File.GetAttributes"] = "the system's own call, which walks no link of this tool's and raises no untold place",
         [@"DssHarness.Core\FileSystem\LookedFiles.cs|HeldDirectory.LeadsRound"] = "reads an error's own code - whether it is the system's word for links that lead round - never walks a path",

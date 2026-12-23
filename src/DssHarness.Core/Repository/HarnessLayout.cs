@@ -1,3 +1,5 @@
+using DssHarness.Core.Git;
+
 namespace DssHarness.Core.Repository;
 
 /// <summary>
@@ -13,6 +15,17 @@ namespace DssHarness.Core.Repository;
 /// </param>
 public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoot)
 {
+    /// <summary>
+    /// Where in the main checkout the directory it was located from stands, as git told it while it placed it (<see cref="RepositoryLocator"/>): null where that is a tree's top, or in
+    /// another tree than the main checkout. What <see cref="WorktreeStart"/> decides by, asking git nothing.
+    /// </summary>
+    internal StartBelow? Start { get; init; }
+
+    /// <summary>A start below the main checkout's top.</summary>
+    /// <param name="Names">The names from the top down to it, every link followed, as git tells them.</param>
+    /// <param name="Trees">The repository's worktrees, as git lists them.</param>
+    internal sealed record StartBelow(string[] Names, GitWorktreeList Trees);
+
     /// <summary>Name of the harness directory, at the root of a repository.</summary>
     public const string DirectoryName = ".harness-config";
 
@@ -493,9 +506,16 @@ public sealed record HarnessLayout(string RepositoryRoot, string MainCheckoutRoo
     /// </remarks>
     public string WorktreesDirectory => Path.Combine(MainHarnessDirectory, WorktreesDirectoryName);
 
-    /// <summary>The worktrees root a configuration declares, resolved against the main checkout.</summary>
+    /// <summary>
+    /// The worktrees root a configuration declares, resolved against the main checkout, and held as a ceiling git never looks above from
+    /// a tree beneath it (<see cref="Git.GitCeilings"/>): whoever finds a worktree's place finds it here.
+    /// </summary>
     /// <param name="root">The configured root, relative to the main checkout.</param>
-    public string WorktreesDirectoryUnder(string root)
+    public string WorktreesDirectoryUnder(string root) => Git.GitCeilings.Holding(WorktreesRootAt(root));
+
+    /// <summary>Where <paramref name="root"/> is, as <see cref="WorktreesDirectoryUnder"/> resolves it, and nothing held: for the one look that decides whether a start may stand there (<see cref="WorktreeStart"/>).</summary>
+    /// <param name="root">The configured root, relative to the main checkout.</param>
+    internal string WorktreesRootAt(string root)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(root);
 

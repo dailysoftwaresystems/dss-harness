@@ -1,3 +1,4 @@
+using System.Collections.Concurrent;
 using System.Diagnostics;
 using System.Globalization;
 using System.IO.Enumeration;
@@ -438,6 +439,9 @@ public sealed class TestService(
     private readonly IHarnessOutput _output = output;
     private readonly IReadOnlyList<ITestShardStrategy> _strategies = strategies ?? TestShardStrategies.All;
     private readonly TimeProvider _time = time ?? TimeProvider.System;
+
+    /// <summary>The legs whose count was said to go unread (<see cref="Ctest.CountUnread"/>): said once a run, however often it runs a leg's tests, as a proof of the affected tests does.</summary>
+    private readonly ConcurrentDictionary<string, byte> _countUnread = new(StringComparer.OrdinalIgnoreCase);
 
     /// <inheritdoc/>
     public async Task<TestLegResult> RunAsync(
@@ -956,6 +960,15 @@ public sealed class TestService(
             reportedTests = reportedTests with { Filtered = true };
         }
 
+        var testCount = CountOf(counter, counted);
+
+        if (testCount is null
+            && counted.Any(process => Ctest.LeavesCountUnread(command.Program, invocation.CountPattern, process.Phase.Output))
+            && _countUnread.TryAdd(request.Leg, 0))
+        {
+            _output.Warn(CommandName, $"{request.Leg}: {Ctest.CountUnread}");
+        }
+
         var entry = new LegEntry
         {
             Leg = request.Leg,
@@ -966,7 +979,7 @@ public sealed class TestService(
             Duration = elapsed.Elapsed,
             CommandTime = took,
             Emulated = request.Emulated,
-            TestCount = CountOf(counter, counted),
+            TestCount = testCount,
             Shards = split,
             Affected = affected,
             KeptOnFailure = kept,
@@ -1997,7 +2010,8 @@ public sealed class TestService(
     /// The verdict <paramref name="phase"/> gives its leg. It says so where it did not pass and ctest had no test to run:
     /// ctest exits 8 then under --no-tests=error, and 0 otherwise with the success pattern unmatched, and either alone
     /// reads as a suite that failed, or one that ran nothing for a reason of its own. Under --no-tests=ignore ctest says
-    /// nothing of it, and nothing here can. And it says why the tests prove nothing of what the leg's tree builds, where
+    /// nothing of it, and nothing here can. It says too where dart test passed in the words of a reporter it chose by
+    /// where it ran (<see cref="DartTest.ChosenReporter"/>). And it says why the tests prove nothing of what the leg's tree builds, where
     /// <paramref name="unproved"/> does (<see cref="Unwitnessed"/>).
     /// </summary>
     private static ReachedVerdict Explained(PhaseResult phase, TestCommand command, IEnumerable<string?> unproved)
@@ -2011,6 +2025,12 @@ public sealed class TestService(
                 Detail = $"{verdict.Detail}: ctest found no test to run - what chose its tests chose none, or it looked "
                     + "where there are none",
             };
+        }
+
+        // Asked only of a run that ended well with its pattern unmatched: a red one is told by its exit and its names.
+        if (verdict.Verdict == LegVerdict.Unwitnessed && DartTest.ChosenReporter(phase.Output) is { } chosen)
+        {
+            verdict = verdict with { Detail = $"{verdict.Detail}: {chosen}" };
         }
 
         return Unwitnessed(verdict, phase.Stopped != PhaseStop.None, unproved);

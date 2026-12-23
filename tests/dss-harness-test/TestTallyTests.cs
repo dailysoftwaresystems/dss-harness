@@ -761,6 +761,22 @@ public sealed partial class TestTallyTests
         Assert.Equal("dart test: 3 passed, 0 failed, 0 skipped, of 3; now: none", Said(Counts(lines, "dart", ended: true)));
     }
 
+    /// <summary>
+    /// dart test's counts are told by each of its reporters' last line: the github one's, which counts apart what passed as it
+    /// was run again, and the failures-only one's, whose lines tell no clock; a line of that form a test prints beside lines
+    /// that tell one is the test's own.
+    /// </summary>
+    /// <param name="lines">What it printed, by line.</param>
+    /// <param name="counts">What is told of it.</param>
+    [Theory]
+    [InlineData("::group::✅ Passing tests|✅ b|::endgroup::||🎉 1 test passed, 1 skipped.", "dart test: 1 passed, 0 failed, 1 skipped, of 2; now: none")]
+    [InlineData("::error::2 tests passed, 2 failed, 1 flaky, 2 skipped.", "dart test: 3 passed, 2 failed, 2 skipped, of 7; now: none")]
+    [InlineData("🎉 2 tests passed.|🎉 3 tests passed.", "dart test: 5 passed, 0 failed, 0 skipped, of 5; now: none")]
+    [InlineData("+2 ~1: test/a_test.dart: b|+2 ~2 -2: Some tests failed.", "dart test: 2 passed, 2 failed, 2 skipped, of 6; now: none")]
+    [InlineData("00:00 +0: a|+9: mine|00:00 +1: All tests passed!", "dart test: 1 passed, 0 failed, 0 skipped, of 1; now: none")]
+    public void EachOfDartsReporters_TellsItsCounts(string lines, string counts)
+        => Assert.Equal(counts, Said(Counts(lines.Split('|'), "dart", ended: true)));
+
     private static string[] Fixture(string name)
         => File.ReadAllText(Path.Combine(Prose.RepositoryRoot(), "tests", "dss-harness-test", "fixtures", "results", name, "output.txt")).ReplaceLineEndings("\n").TrimEnd('\n').Split('\n');
 

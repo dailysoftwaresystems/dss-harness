@@ -67,6 +67,7 @@ internal static class GraphLookupsAlike
             ("extracts", of => of.Extracts.Select(file => file.Key).Order(StringComparer.Ordinal)),
             ("unheld", of => of.Unheld.Order(StringComparer.Ordinal)),
             ("untold", of => of.Untold),
+            ("answering", of => Enum.GetValues<GraphFileAnswers>().Where(asked => asked != GraphFileAnswers.Generators).Select(asked => $"{asked}: {string.Join(",", of.Answering(asked))}")),
         };
 
         foreach (var id in ids)
@@ -79,6 +80,7 @@ internal static class GraphLookupsAlike
             asked.Add(($"parts {id}", of => of.OtherParts(id)));
             asked.Add(($"out {id}", of => of.Out(id)));
             asked.Add(($"in {id}", of => of.In(id)));
+            asked.Add(($"saying {id}", of => of.Saying(id)));
             asked.Add(($"says {id}", of => $"{of.External(id)} {string.Join(",", of.Signs(id))} {of.IsTestByType(id)} {string.Join(",", of.Words(id))} {string.Join(",", of.MarksOf(id))}"));
         }
 
@@ -86,6 +88,8 @@ internal static class GraphLookupsAlike
         {
             asked.Add(($"file {path}", of => $"{of.IsTestFile(path)} {string.Join(",", of.InFile(path))} {string.Join(",", of.Unplaced(path))}"));
             asked.Add(($"said of {path}", of => of.Said(path) is { } said ? $"{said.Bound} {said.Dynamic} {string.Join(",", said.Marks)}" : "none"));
+            asked.Add(($"unsaid in {path}", of => of.Unsaid(path) is var unsaid ? new[] { unsaid.Makes, unsaid.Names, unsaid.Runs }.Select(kind => string.Join(" ", kind.Order())).Append(string.Join(" ", unsaid.Foreign.Order(StringComparer.Ordinal))) : null));
+            asked.Add(($"saying what {path} declares none of", of => held.Unsaid(path).Foreign.Order(StringComparer.Ordinal).Select(id => $"{id}: {string.Join(",", of.Saying(id))}")));
             asked.Add(($"making in {path}", of => of.Making(path)));
         }
 

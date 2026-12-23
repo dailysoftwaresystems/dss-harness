@@ -2443,7 +2443,7 @@ public sealed class PhysicalFileSystemTests
 
         JunctionRemovalException refused;
 
-        using (TestLinks.Undeletable(temp.Combine("tree"), "junction"))
+        using (TestLinks.Undeletable(temp.Combine("tree", "junction")))
         {
             refused = Assert.Throws<JunctionRemovalException>(() => Create().RemoveJunctions(temp.Combine("tree")));
         }

@@ -147,7 +147,7 @@ public sealed class CodebaseAffected
     /// Each file of the view in which a program begins (<see cref="ExtractNode.Entry"/>), in order: what tells a program that
     /// begins in a file of the tree from one whose beginning the view does not hold. A step for each declaration.
     /// </summary>
-    public IReadOnlyList<string> Programs => [.. _queries.Declared().Where(part => part.Node.Entry).Select(part => part.Path).Distinct(StringComparer.Ordinal).Order(StringComparer.Ordinal)];
+    public IReadOnlyList<string> Programs => [.. _queries.Answering(GraphFileAnswers.Entries).Where(path => !_queries.IsKeptOut(path))];
 
     /// <summary>
     /// Those of <see cref="Doubts"/> of no one file: what changed could not be told at all, so where there is one, every test
@@ -525,15 +525,15 @@ public sealed class CodebaseAffected
     internal static string CouldNotRead(CodeGraphFileEntry entry) => entry.Why is { } why ? $"the graph could not read it: {why}" : $"the graph holds it {entry.State}";
 
     /// <summary>
-    /// Each file of the view whose references are not known, once: one it holds as read and holds no extract of that reads
-    /// (<see cref="CodebaseGraphQueries.Unheld"/>), one it holds as given to no implementation where one it uses claims it
+    /// Each file of the view whose references are not known, once: one it holds as read and holds no extract of that reads, where the answer
+    /// was to read it (<see cref="CodebaseGraphQueries.Unheld"/>) - never one the view's lookups say everything asked of -, one it holds as given to no implementation where one it uses claims it
     /// (<see cref="CodebaseGraphQueries.Untold"/>), and one its resolver bound to nothing
     /// (<see cref="CodeGraphResolverMarks.Unbound"/>), with why. What only such a file's extract says is said by none, so no test
     /// is chosen by it.
     /// </summary>
     private IEnumerable<GraphAffectedDoubt> Unreferenced()
     {
-        // Asked first, for it reads the extract of every file: a view knows one that does not read once it was asked for.
+        // Asked first, for it reads what it answers from: a view knows an extract that does not read once it was asked for.
         var unbound = _queries.Affecting.Unbound;
 
         return Work.Each(_queries.Unheld).Select(path => new GraphAffectedDoubt(GraphAffectedDoubts.NotRead, path, NotReadBack))

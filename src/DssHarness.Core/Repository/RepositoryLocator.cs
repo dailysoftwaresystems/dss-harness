@@ -51,11 +51,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
     /// <summary>Where git places <paramref name="startDirectory"/>, asked of it now.</summary>
     private async Task<HarnessLayout?> LocatedAsync(string startDirectory, CancellationToken cancellationToken)
     {
-        var repositoryRoot = await _gitClient
-            .GetRepositoryRootAsync(startDirectory, cancellationToken)
-            .ConfigureAwait(false);
-
-        if (repositoryRoot is null)
+        if (await _gitClient.GetRepositoryRootAndPrefixAsync(startDirectory, cancellationToken).ConfigureAwait(false) is not var (repositoryRoot, prefix))
         {
             return null;
         }
@@ -65,7 +61,7 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // records a drive-lettered gitdir path that a POSIX git cannot follow, and
         // hand-rolled parsing of it is a defect this avoids entirely. Told the tree's top, git is
         // asked twice where the tree is a main checkout, as most are, and more only of the others.
-        var main = await _gitClient
+        var told = await _gitClient
             .GetMainWorktreeAsync(startDirectory, repositoryRoot, cancellationToken)
             .ConfigureAwait(false);
 
@@ -73,10 +69,9 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
         // worktree that guess is wrong, and every path derived from it moves with it:
         // worktrees would nest, and the run lock and ssh secrets would resolve inside
         // the worktree, where two runs of the same leg could no longer see each other.
-        if (main is null)
+        if (told is not var (main, listed))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git found a repository at '{repositoryRoot}' but names no checkout as its main worktree - "
                 + "as for a worktree of one whose git directory was made apart from it, which records none - "
                 + "so the main checkout cannot be located. Run it from the main checkout, or record that "
@@ -123,7 +118,11 @@ public sealed class RepositoryLocator(IGitClient gitClient, IFileSystem fileSyst
             return new HarnessLayout(repositoryRoot, mark.MainCheckout);
         }
 
-        return new HarnessLayout(repositoryRoot, main.Path);
+        // A start below the top may stand where a worktree lost its .git: what git told of it and of the worktrees is kept for the one rule of that (WorktreeStart).
+        return new HarnessLayout(repositoryRoot, main.Path)
+        {
+            Start = prefix.Length > 0 ? new HarnessLayout.StartBelow(prefix.Split('/', StringSplitOptions.RemoveEmptyEntries), listed) : null,
+        };
     }
 
     /// <summary>Whether any live launch's work may write <paramref name="place"/>, whole: none known where no pins are given.</summary>

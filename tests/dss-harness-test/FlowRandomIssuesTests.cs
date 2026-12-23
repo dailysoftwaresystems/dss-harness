@@ -46,6 +46,142 @@ public sealed class FlowRandomIssuesTests
     [InlineData(140)]
     [InlineData(159)]
     [InlineData(184)]
+
+    // An ask was taken in by a join that waited on an issue nothing fixed after, and nobody was asked.
+    [InlineData(21162)]
+    [InlineData(21254)]
+
+    // A question was withdrawn for a fix that nothing had been sent to.
+    [InlineData(21011)]
+    [InlineData(21066)]
+
+    // What a person had ignored was fixed, for the title of an issue a triage alone had listed.
+    [InlineData(21097)]
+    [InlineData(21209)]
+
+    // Two titles were one issue for the session that heard it said, and two for the next.
+    [InlineData(21012)]
+    [InlineData(21403)]
+    [InlineData(21421)]
+
+    // A step two issues stopped was left as it ended, the one fixed and a plan made of the other after.
+    [InlineData(23298)]
+
+    // The same, the fix of the other given up by a person.
+    [InlineData(25553)]
+    [InlineData(25855)]
+
+    // What a person had ignored was fixed for a join that came after the fix it joined.
+    [InlineData(24163)]
+
+    // One is asked of while a join of it waits for a triage that is answering still.
+    [InlineData(24050)]
+
+    // An ask followed a join whose issue, triaged again after its fix was given up, could not be proved.
+    [InlineData(34411)]
+
+    // A question stood beside the fix of its cause, which a later join of it named.
+    [InlineData(36083)]
+    [InlineData(37320)]
+
+    // A join of a join is of the cause that one's fix mended.
+    [InlineData(37780)]
+
+    // Six more of these kinds, each found on another machine.
+    [InlineData(28598)]
+    [InlineData(28675)]
+    [InlineData(29039)]
+    [InlineData(29152)]
+    [InlineData(30032)]
+    [InlineData(31331)]
+
+    // Found among thirty thousand on a third machine: an ask whose cause a person had a workaround built of, one that came to
+    // follow what was only put off, a fix that waited started past what a person had ignored, a fix a person gave one visit more.
+    [InlineData(41186)]
+    [InlineData(58610)]
+    [InlineData(58624)]
+    [InlineData(60513)]
+    [InlineData(63790)]
+    [InlineData(67766)]
+    [InlineData(41092)]
+    [InlineData(59729)]
+    [InlineData(67504)]
+
+    // A step whose issue a person had planned was told to go on, and stays so where that issue is fixed under another title later.
+    [InlineData(50182)]
+    [InlineData(53218)]
+
+    // A repeat of an issue whose own triage was answering still.
+    [InlineData(23171)]
+    [InlineData(23648)]
+
+    // Found among a hundred thousand on a third machine, in the code before the mends of those above.
+    [InlineData(110817)]
+    [InlineData(116473)]
+    [InlineData(117557)]
+    [InlineData(121018)]
+    [InlineData(136450)]
+    [InlineData(139834)]
+    [InlineData(73078)]
+    [InlineData(76018)]
+    [InlineData(87434)]
+    [InlineData(88401)]
+    [InlineData(93790)]
+    [InlineData(95054)]
+    [InlineData(102388)]
+    [InlineData(124654)]
+    [InlineData(112867)]
+    [InlineData(123101)]
+    [InlineData(115556)]
+    [InlineData(133188)]
+    [InlineData(91331)]
+
+    // The same, on a fourth: one step not run again after a cut among the run's writes, and five more.
+    [InlineData(200650)]
+    [InlineData(203866)]
+    [InlineData(209245)]
+    [InlineData(210398)]
+    [InlineData(210950)]
+    [InlineData(214744)]
+
+    // A join of a join that was given a fix of its own goes with that fix; and a question of one once joined to another stands
+    // while that other is fixed again.
+    [InlineData(301283)]
+    [InlineData(310400)]
+    [InlineData(315164)]
+    [InlineData(323083)]
+    [InlineData(372387)]
+    [InlineData(306858)]
+    [InlineData(327972)]
+    [InlineData(391198)]
+    [InlineData(395698)]
+    [InlineData(394024)]
+
+    // What the run tells and counts of a join whose own fix was given up went on with the issue it had joined.
+    [InlineData(34817)]
+
+    // What a run tells of its issues at a pause is what the next session tells: one repeats an issue whose bound was answered and
+    // whose visit waits for its turn, and one's workaround was built as its solution was to follow.
+    [InlineData(101051)]
+    [InlineData(105875)]
+    [InlineData(331371)]
+    [InlineData(1001331)]
+    [InlineData(1003323)]
+    [InlineData(1008418)]
+    [InlineData(1011371)]
+    [InlineData(1021651)]
+    [InlineData(1023673)]
+    [InlineData(1025945)]
+    [InlineData(1023883)]
+
+    // Two engines had each another idea of which fix an issue went with, joined to one that was owed a fix of its own.
+    [InlineData(1019279)]
+
+    // The workflow gives a fix up at its bound, with nobody asked.
+    [InlineData(1000007)]
+    [InlineData(1000031)]
+    [InlineData(1000047)]
+    [InlineData(1000119)]
     public Task IssuesDrawnFromASeed_AreEachFixedAskedOrDecidedOnce_AndTheRunEnds(int seed) => HoldAsync([seed], takenUp: _ => true);
 
     /// <summary>
@@ -75,8 +211,39 @@ public sealed class FlowRandomIssuesTests
     [InlineData(17, Traits = ["thousand", "17"])]
     [InlineData(18, Traits = ["thousand", "18"])]
     [InlineData(19, Traits = ["thousand", "19"])]
+    [InlineData(20, Traits = ["thousand", "20"])]
+    [InlineData(21, Traits = ["thousand", "21"])]
+    [InlineData(22, Traits = ["thousand", "22"])]
+    [InlineData(23, Traits = ["thousand", "23"])]
+    [InlineData(24, Traits = ["thousand", "24"])]
+    [InlineData(25, Traits = ["thousand", "25"])]
+    [InlineData(26, Traits = ["thousand", "26"])]
+    [InlineData(27, Traits = ["thousand", "27"])]
+    [InlineData(28, Traits = ["thousand", "28"])]
+    [InlineData(29, Traits = ["thousand", "29"])]
+    [InlineData(30, Traits = ["thousand", "30"])]
+    [InlineData(31, Traits = ["thousand", "31"])]
+    [InlineData(32, Traits = ["thousand", "32"])]
+    [InlineData(33, Traits = ["thousand", "33"])]
+    [InlineData(34, Traits = ["thousand", "34"])]
+    [InlineData(35, Traits = ["thousand", "35"])]
+    [InlineData(36, Traits = ["thousand", "36"])]
+    [InlineData(37, Traits = ["thousand", "37"])]
+    [InlineData(38, Traits = ["thousand", "38"])]
+    [InlineData(39, Traits = ["thousand", "39"])]
     public Task ThousandsOfIssuesDrawnFromSeeds_AreEachFixedAskedOrDecidedOnce(int thousand)
         => HoldAsync(Enumerable.Range(thousand * 1000, 1000), takenUp: seed => seed % 10 == thousand % 10);
+
+    /// <summary>
+    /// The same of as many seeds as the environment names, from the first it names: <c>OLDER_ISSUE_SEED</c> and
+    /// <c>OLDER_ISSUE_SEEDS</c>, a thousand from 40,000 on where it names none; asked for by name alone, for a machine that looks at
+    /// more than the thousands above.
+    /// </summary>
+    [Fact(Explicit = true)]
+    public Task TheSeedsTheEnvironmentNames_AreEachFixedAskedOrDecidedOnce()
+        => HoldAsync(Enumerable.Range(Told("OLDER_ISSUE_SEED") ?? 40_000, Told("OLDER_ISSUE_SEEDS") ?? 1000), takenUp: seed => seed % 10 == seed / 1000 % 10);
+
+    private static int? Told(string name) => int.TryParse(Environment.GetEnvironmentVariable(name), System.Globalization.NumberStyles.None, System.Globalization.CultureInfo.InvariantCulture, out var told) ? told : null;
 
     private static async Task HoldAsync(IEnumerable<int> seeds, Func<int, bool> takenUp)
     {
@@ -93,6 +260,7 @@ public sealed class FlowRandomIssuesTests
                     var resumed = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.ResumedAtEachPause);
                     Assert.True(string.Equals(one, resumed, StringComparison.Ordinal), $"the issues of seed {seed} end otherwise where another engine takes the run up at every pause\n\nOne engine:\n{one}\n\nAnother at every pause:\n{resumed}");
                     _ = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.StoppedAfterTriages);
+                    _ = await RandomIssues.DriveAsync(seed, RandomIssues.Driven.CutAmongItsWrites);
                 }
             }
             catch (Exception failed) when (!TestContext.Current.CancellationToken.IsCancellationRequested)
@@ -101,6 +269,9 @@ public sealed class FlowRandomIssuesTests
             }
         }
 
-        Assert.True(wrong.Count == 0, $"{wrong.Count} of the runs went wrong:\n{string.Join('\n', wrong.Select(said => said.Split('\n')[0]))}\n\n{string.Join("\n\n", wrong.Take(40))}");
+        Assert.True(wrong.Count == 0, $"{wrong.Count} of the runs went wrong:\n{string.Join('\n', wrong.Select(said => said.Split('\n')[0]))}\n\n{string.Join("\n\n", wrong.GroupBy(Kind).SelectMany(kind => kind.Take(3)))}");
+
+        // What went wrong, without the seed and the steps it names: three of each kind are told whole.
+        static string Kind(string said) => System.Text.RegularExpressions.Regex.Replace(said.Split('\n')[0], @"\d+|\+\d*|'[^']*'|\([^)]*\)|(the lexer|the parser|the writer)[^,(]*", string.Empty);
     }
 }

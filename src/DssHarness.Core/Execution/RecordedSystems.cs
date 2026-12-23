@@ -3,6 +3,7 @@ using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
+using DssHarness.Core.Waiting;
 
 namespace DssHarness.Core.Execution;
 
@@ -260,7 +261,7 @@ public static class BesideRecord
 
         if (fileSystem.KindOf(beside) != PathKind.None)
         {
-            fileSystem.DeleteFile(beside);
+            FileHolds.RemoveRecord(fileSystem, beside);
         }
     }
 }
@@ -370,6 +371,32 @@ public sealed class RecordedSystems
                 .Distinct()],
             written,
             cancellationToken);
+    }
+
+    /// <summary>
+    /// Removes <paramref name="record"/>, then the file beside it that tells its processes' systems, where one stands: the one
+    /// removal of a record this tool wrote of a process - a run's or a side-task's owner, a claim's, a child session's, packs' -
+    /// so neither is left without the other. Each once no other program's open of it forbids that
+    /// (<see cref="FileHolds.RemoveRecord"/>), for such a record goes as the work it was written for ends.
+    /// </summary>
+    /// <param name="fileSystem">Removes them.</param>
+    /// <param name="record">The record.</param>
+    /// <param name="told">Told each wait; the running operation's teller (<see cref="Waits.Told"/>) where null.</param>
+    /// <param name="clock">Times the waits; the system's where null.</param>
+    public static void RemoveWithRecord(IFileSystem fileSystem, string record, Action<WaitTold>? told = null, TimeProvider? clock = null)
+    {
+        ArgumentNullException.ThrowIfNull(fileSystem);
+        ArgumentException.ThrowIfNullOrWhiteSpace(record);
+
+        foreach (var file in new[] { record, FileOf(record) })
+        {
+            if (fileSystem.KindOf(file) == PathKind.None)
+            {
+                continue;
+            }
+
+            FileHolds.RemoveRecord(fileSystem, file, told, clock);
+        }
     }
 
     /// <summary>Removes the file beside <paramref name="record"/> that tells its processes' systems, where one stands.</summary>

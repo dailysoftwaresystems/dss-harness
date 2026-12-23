@@ -1,4 +1,6 @@
 using System.Text.Json.Nodes;
+using DssHarness.Core.Application.Legs;
+using DssHarness.Core.Runs;
 using DssHarness.Core.Agents;
 using DssHarness.Core.Build;
 using DssHarness.Core.Execution;
@@ -548,6 +550,98 @@ public sealed class BuildOutputsFillTests
     }
 
     /// <summary>
+    /// What the model answered is kept before anything of it is checked: where git does not answer the check, the next run of
+    /// the step checks that same answer, asking no model again. Red where a paid answer is lost with the check.
+    /// </summary>
+    [Fact]
+    public async Task AnAnswerGitDoesNotLetItCheck_IsCheckedByTheNextRun_TheModelNotAskedAgain()
+    {
+        using var temp = new TempDirectory();
+        var bed = await Bed.MadeAsync(temp, PlatformNames.Linux);
+        bed.Finds((PlatformNames.Linux, "bin/app", "CMakeLists.txt", 1, "add_executable(app main.c)"));
+        var head = await bed.HeadAsync();
+        var silent = true;
+        var git = new InterceptingGitClient(bed.Kit.Harness.GitClient) { ResolveCommitFails = (_, reference) => silent && reference == "HEAD" };
+
+        _ = await Assert.ThrowsAsync<HarnessException>(() => bed.Over(git).FillAsync());
+        silent = false;
+        bed.Finds();
+        var ended = (await bed.Over(git).FillAsync())!;
+
+        Assert.Equal(1, bed.Reader.Asked);
+        Assert.StartsWith("config.json now holds the buildOutputs of 'app' on linux: bin/app (CMakeLists.txt:1, found by the-model), committed as ", ended.Again, StringComparison.Ordinal);
+        Assert.NotEqual(head, await bed.HeadAsync());
+    }
+
+    /// <summary>
+    /// A write of config.json git committed and whose id it then did not say is said to stand, and left for the step's next
+    /// run to settle, which finds it committed: nothing is put back over it, and what ended the step is not hidden by what
+    /// cleaning up met.
+    /// </summary>
+    [Fact]
+    public async Task AWriteCommitted_WhoseIdGitDoesNotSay_StandsAndIsSettledByTheNextRun()
+    {
+        using var temp = new TempDirectory();
+        var bed = await Bed.MadeAsync(temp, PlatformNames.Linux);
+        bed.Finds((PlatformNames.Linux, "bin/app", "CMakeLists.txt", 1, "add_executable(app main.c)"));
+        var git = new InterceptingGitClient(bed.Kit.Harness.GitClient) { ResolveCommitFails = (_, reference) => reference == "HEAD" && File.ReadAllText(bed.Config).Contains("buildOutputs", StringComparison.Ordinal) };
+
+        var said = await Assert.ThrowsAsync<HarnessException>(() => bed.Over(git).FillAsync());
+
+        Assert.StartsWith("git made the commit, which stands, and its id could not be read: ", said.Message, StringComparison.Ordinal);
+        Assert.Empty(await bed.LinesAsync("status", "--porcelain"));
+        Assert.Equal([".harness-config/config.json"], await bed.LinesAsync("show", "--name-only", "--format=", "HEAD"));
+
+        Assert.Equal("every project it built declares its buildOutputs in config.json now, so the step runs again", (await bed.BeganAsync())!.Again);
+        Assert.False(File.Exists(bed.Kit.Layout.ConfigWriteFile));
+    }
+
+    /// <summary>
+    /// In a run, a fill whose commit git made and whose id it did not say - written by the attempt after the one whose legs
+    /// lacked it, before any leg of its own runs - says in its attempt that the commit stands and is run again, and that run
+    /// finds the write committed, so the build goes on with what is declared, no model asked twice and nobody asked.
+    /// </summary>
+    [Fact]
+    public async Task AFillWhoseCommitGitDidNotName_RunsTheStepAgain_AndSaysTheCommitStands()
+    {
+        using var temp = new TempDirectory();
+        var bed = await Bed.MadeAsync(temp, PlatformNames.Linux);
+        bed.Finds((PlatformNames.Linux, "bin/app", "CMakeLists.txt", 1, "add_executable(app main.c)"));
+        var attempt = 0;
+        int? silent = null;
+        var git = new InterceptingGitClient(bed.Kit.Harness.GitClient)
+        {
+            // Silent for the whole attempt that writes, once it wrote.
+            ResolveCommitFails = (_, reference) => reference == "HEAD" && File.ReadAllText(bed.Config).Contains("buildOutputs", StringComparison.Ordinal) && (silent ??= attempt) == attempt,
+        };
+        var harness = bed.Kit.Harness;
+        var legs = new Undeclared(bed.Recorded, () => File.ReadAllText(bed.Config).Contains("buildOutputs", StringComparison.Ordinal));
+        var runner = new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, bed.Over(git).Fill);
+
+        var (step, waits) = await RunOfOneStep.EndsAsync("name: flow\nsteps:\n  - name: build\n    type: build\n", runner, bed.Kit.Main, OrchestrationKit.Orchestrator, "main", begins: begun => attempt = begun);
+
+        Assert.Equal((FlowInstanceState.Done, (string?)null), (step.State, step.Error));
+        Assert.Contains(10, waits);
+        var ended = Assert.Single(step.Measure!.Attempts!, one => one.N == silent);
+        Assert.Equal(LegExit.InputsMoved, ended.Exit);
+        Assert.StartsWith("git made the commit, which stands, and its id could not be read: ", ended.Error, StringComparison.Ordinal);
+        Assert.Equal(1, bed.Reader.Asked);
+    }
+
+    /// <summary>Legs whose one leg lacks what its project declares until <paramref name="declared"/> says it does.</summary>
+    private sealed class Undeclared(string records, Func<bool> declared) : IBuildLegs
+    {
+        /// <inheritdoc/>
+        public Task<LegRunResult> RunAsync(BuildLegsRequest request, RunId run, CancellationToken cancellationToken = default)
+        {
+            var passed = declared();
+            var leg = passed ? new LegEntry { Leg = "here", Verdict = LegVerdict.Passed } : new LegEntry { Leg = "here", Verdict = LegVerdict.Unwitnessed, Lacks = BuildLacks.Undeclared };
+
+            return Task.FromResult(new LegRunResult("build", run, records, LedgerReport.From([leg], 0), passed ? HarnessExit.Success : LegExit.Unwitnessed, passed ? "passed" : "unwitnessed", Cancelled: false, Unfinished: [], Details: []));
+        }
+    }
+
+    /// <summary>
     /// The model asked is one of the <c>fast</c> tier, once, reading alone: given the project, the repository and each system's
     /// files, its answer held to a schema of the systems asked for, its records under the step's <c>advice/1</c>.
     /// </summary>
@@ -625,6 +719,10 @@ public sealed class BuildOutputsFillTests
 
         public Model Reader => reader;
 
+        public BuildOutputsFill Fill => fill;
+
+        public string Recorded => Records;
+
         public string Config => HarnessFactory.ConfigPath(kit.Main);
 
         private string Records => Path.Combine(kit.Main, ".harness-config", "runs", "r1");
@@ -649,6 +747,10 @@ public sealed class BuildOutputsFillTests
 
             return bed;
         }
+
+        /// <summary>The same bed, its fill asking <paramref name="git"/>.</summary>
+        public Bed Over(DssHarness.Core.Git.IGitClient git)
+            => new(kit, new BuildOutputsFill(reader, kit.Harness.ConfigStore, git, new DssHarness.Core.Git.GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables)), kit.Harness.FileSystem, new TestIsolation()), reader);
 
         public void Finds(params (string System, string Path, string File, int Line, string Text)[] entries)
             => reader.Entries = [.. entries.Select(entry => new BuildOutputsProposed(entry.System, entry.Path, entry.File, entry.Line, entry.Text))];

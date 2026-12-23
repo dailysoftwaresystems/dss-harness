@@ -420,7 +420,7 @@ public sealed class RunStops(IFileSystem fileSystem, IProcessIdentity identity, 
     {
         try
         {
-            _fileSystem.DeleteFile(file);
+            FileHolds.RemoveRecord(_fileSystem, file);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {

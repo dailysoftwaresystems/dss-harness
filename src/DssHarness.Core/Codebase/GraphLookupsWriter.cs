@@ -22,6 +22,9 @@ internal sealed class GraphLookupsSource
     /// <summary>The extract of a file, as it was linked; null where it has none.</summary>
     public required Func<string, FileExtract?> Extract { get; init; }
 
+    /// <summary>Whether a telling of the generators of the tree's projects reads a file (<see cref="ICodeGraphResolver.TellsOfGenerators"/>).</summary>
+    public required Func<CodeGraphFile, bool> Generates { get; init; }
+
     /// <summary>The node of an id; null where the link holds none.</summary>
     public required Func<string, CodeGraphSymbol?> Node { get; init; }
 
@@ -38,14 +41,15 @@ internal sealed class GraphLookupsSource
     public LinkKeptEntries? Kept { get; init; }
 
     /// <summary>
-    /// What <paramref name="linked"/>, the link of <paramref name="files"/>, holds.
+    /// What <paramref name="linked"/>, the link of <paramref name="files"/>, holds; <paramref name="generates"/> says of a file whether a telling of generators reads it.
     /// </summary>
-    public static GraphLookupsSource Of(CodeGraphLinked linked, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, IReadOnlyDictionary<string, CodeGraphFile> files) => new()
+    public static GraphLookupsSource Of(CodeGraphLinked linked, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, IReadOnlyDictionary<string, CodeGraphFile> files, Func<CodeGraphFile, bool> generates) => new()
     {
         Owners = linked.Owners,
         Files = entries.Keys,
         Entries = entries,
         Extract = path => files.GetValueOrDefault(path)?.Extract,
+        Generates = generates,
         Node = linked.SymbolOf,
         Edges = owner => linked.PartOf(owner)?.Edges ?? [],
         External = id => linked.External.GetValueOrDefault(id),
@@ -55,9 +59,9 @@ internal sealed class GraphLookupsSource
 
     /// <summary>
     /// What the link of <paramref name="beneath"/> holds with <paramref name="patch"/> made of it, of what that moved and of the files of
-    /// <paramref name="moved"/>: each edge an owner gives read beneath, but those that moved.
+    /// <paramref name="moved"/>: each edge an owner gives read beneath, but those that moved. <paramref name="generates"/> says of a file whether a telling of generators reads it.
     /// </summary>
-    public static GraphLookupsSource Of(LinkPatch patch, GraphLookupsFile beneath, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, Func<string, FileExtract?> extract, IEnumerable<string> moved)
+    public static GraphLookupsSource Of(LinkPatch patch, GraphLookupsFile beneath, IReadOnlyDictionary<string, CodeGraphFileEntry> entries, Func<string, FileExtract?> extract, IEnumerable<string> moved, Func<CodeGraphFile, bool> generates)
     {
         var kept = new LinkKeptFile(beneath);
         var edges = patch.Edges.ToLookup(edge => edge.Key.From, StringComparer.Ordinal);
@@ -69,6 +73,7 @@ internal sealed class GraphLookupsSource
             Files = moved,
             Entries = entries,
             Extract = extract,
+            Generates = generates,
             Node = Node,
             Edges = owner => [.. (owner.OfFile ? beneath.HeldIn(owner.Name) : [owner.Name]).Concat(come[owner].Select(node => node.Id)).Distinct(StringComparer.Ordinal)
                 .Where(id => Node(id) is { } node && LinkOwner.Of(node) == owner).SelectMany(Leaving).Order(KeptOutput.EdgeOrder)],
@@ -507,6 +512,14 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             value.Write(extract.Dynamic.Count > 0);
             GraphBytes.List(value, extract.Marks, GraphLookupsFile.MarkWritten);
         }));
+        Each(GraphLookupTables.Answers, (path, file) =>
+        {
+            var answers = GraphFileAnswersOf.Extract(file.Extract)
+                | (source.Generates(new CodeGraphFile(path, file.Entry!.Language, file.Extract)) ? GraphFileAnswers.Generators : GraphFileAnswers.None);
+            return answers == GraphFileAnswers.None ? [] : [(byte)answers];
+        });
+        var unsaid = new Dictionary<string, GraphFileUnsaid>(StringComparer.Ordinal);
+        Each(GraphLookupTables.Unsaid, (path, _) => unsaid[path].Written());
         Each(GraphLookupTables.Untold, (path, file) => CodeFileStates.Untold(file.Entry!.State) ? [1] : []);
 
         // What a file names is its own entry, and each name says which files name it.
@@ -522,6 +535,9 @@ internal sealed class GraphLookupsWriter(GraphLookupsSource source, GraphLookups
             outside[path] = [.. OutsideOf(path, file)];
             marks[path] = [.. (file.Extract?.Built?.Dynamic ?? []).Where(mark => mark.Node is not null && CodeGraphResolverMarks.IsOne(mark.Kind))];
 
+            unsaid[path] = GraphFileUnsaid.Of(path, file.Extract);
+
+            Turned(GraphLookupTables.Saying, number, beneath?.UnsaidIn(path).Foreign, unsaid[path].Foreign);
             Turned(GraphLookupTables.Naming, number, beneath?.NamesIn(path), naming[path].Select(name => name.Name));
             Turned(GraphLookupTables.OutsideNaming, number, beneath?.OutsideIn(path).Select(one => one.Name), outside[path].Select(one => one.Name));
             Turned(GraphLookupTables.OutsideAsked, number, beneath?.OutsideIn(path).SelectMany(one => one.Keys), outside[path].SelectMany(one => one.Keys));

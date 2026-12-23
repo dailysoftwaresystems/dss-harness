@@ -275,7 +275,11 @@ internal sealed record CompilerBinding(
     CompilerAssemblies Assemblies,
     IReadOnlyList<string> Only,
     CompilerIds Declared,
-    Action Read);
+    Action Read)
+{
+    /// <summary>Stops the bind before its next file.</summary>
+    public CancellationToken Stop { get; init; }
+}
 
 /// <summary>
 /// The id of each declaration of one bind, by its unit, its file and where it begins. What a file not bound again declares is
@@ -285,6 +289,9 @@ internal sealed record CompilerBinding(
 /// <param name="unitOf">The unit an id is of.</param>
 internal sealed class CompilerIds(Func<string, string?> unitOf)
 {
+    /// <summary>Held while the ids are read or added to: a bind's files are bound side by side.</summary>
+    private readonly Lock _holding = new();
+
     private readonly Dictionary<(string? Unit, string Path, int At), string> _ids = [];
     private readonly Dictionary<string, Func<string, FileExtract?>> _unread = new(StringComparer.Ordinal);
 
@@ -293,18 +300,38 @@ internal sealed class CompilerIds(Func<string, string?> unitOf)
     /// <param name="path">The file's path from the root.</param>
     /// <param name="at">Where the declaration begins.</param>
     /// <param name="id">The id.</param>
-    public void Add(string? unit, string path, int at, string id) => _ids.TryAdd((unit, path, at), id);
+    public void Add(string? unit, string path, int at, string id)
+    {
+        lock (_holding)
+        {
+            _ids.TryAdd((unit, path, at), id);
+        }
+    }
 
     /// <summary>Holds what the file at <paramref name="path"/> declares as the extract <paramref name="extract"/> gives of it says, read once one is asked of.</summary>
     /// <param name="path">The file's path from the root.</param>
     /// <param name="extract">Gives the bound extract of a file.</param>
-    public void Hold(string path, Func<string, FileExtract?> extract) => _unread[path] = extract;
+    public void Hold(string path, Func<string, FileExtract?> extract)
+    {
+        lock (_holding)
+        {
+            _unread[path] = extract;
+        }
+    }
 
     /// <summary>The id of the declaration of <paramref name="path"/>, of <paramref name="unit"/>, that begins at <paramref name="at"/>; null where none is held.</summary>
     /// <param name="unit">The unit the id is of.</param>
     /// <param name="path">The file's path from the root.</param>
     /// <param name="at">Where the declaration begins.</param>
     public string? Of(string? unit, string path, int at)
+    {
+        lock (_holding)
+        {
+            return Held(unit, path, at);
+        }
+    }
+
+    private string? Held(string? unit, string path, int at)
     {
         if (_unread.Remove(path, out var held) && held(path) is { } extract)
         {

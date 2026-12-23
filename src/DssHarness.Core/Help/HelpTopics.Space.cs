@@ -86,7 +86,7 @@ public static partial class HelpTopics
             + "made is said and left; one whose marker does not hold what the harness writes is left failed, and ends the "
             + $"clean in that refusal's code ({HarnessExit.Refused}), never the failed verdict's own ({HarnessExit.CommandFailed}). "
             + "Where the worktrees, or those deleted since, cannot be listed, the leg ends saying so - "
-            + "failed where git could not list them, file-failed where the disk could not say - once the workers of the "
+            + "file-failed, whether git could not list them or the disk could not say - once the workers of the "
             + "trees it knows are dealt with.");
         builder.AppendLine();
         AppendWrapped(

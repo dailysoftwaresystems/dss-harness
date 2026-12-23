@@ -317,24 +317,7 @@ internal sealed class AppendLog : IDisposable
         {
             if (fileSystem.StandsAtNameOrUnlooked(file))
             {
-                _ = FileHolds.OnceFree<string>(
-                    $"'{file}' to be removed",
-                    () =>
-                    {
-                        try
-                        {
-                            fileSystem.DeleteFile(file);
-                            return new RetryTry<string>.Done(file);
-                        }
-                        catch (IOException held) when (FileHolds.HeldElsewhere(held))
-                        {
-                            return FileHolds.Held<string>(held.Message);
-                        }
-                    },
-                    told,
-                    clock,
-                    cancellationToken,
-                    givenNone);
+                FileHolds.Delete(fileSystem, file, told, clock, cancellationToken, givenNone);
             }
         }
     }

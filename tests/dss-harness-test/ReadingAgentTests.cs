@@ -2527,7 +2527,7 @@ public sealed class ReadingAgentTests
 
     /// <summary>
     /// A ref git would not remove - the one that keeps the commit of the tree of one alive - leaves its deletion unfinished, in
-    /// git's own code (20), nothing of the deletion written before it, the ref named and the agent live, as the deletion of one
+    /// the code of git not answering (16), nothing of the deletion written before it, the ref named and the agent live, as the deletion of one
     /// that works ends; run again once it can go, it finishes. Red where the refs delete-worktree could not have git remove are
     /// warned of and no more (AgentService.DeleteReadingAsync).
     /// </summary>
@@ -2542,7 +2542,7 @@ public sealed class ReadingAgentTests
 
         var stopped = await kit.DeleteAsync("a7", apply: true);
 
-        Assert.Equal((HarnessExit.CommandFailed, AgentStates.Live, false), (stopped.ExitCode, kit.Record("a7").State, Directory.Exists(kit.Worktree("a7"))));
+        Assert.Equal((HarnessExit.FileFailed, AgentStates.Live, false), (stopped.ExitCode, kit.Record("a7").State, Directory.Exists(kit.Worktree("a7"))));
         Assert.StartsWith($"Agent 'a7' of 'o1' is not deleted yet: the main checkout still keeps the commit it stood on alive at '{kept}', which could not be removed: ", stopped.Message, StringComparison.Ordinal);
 
         File.Delete(held);

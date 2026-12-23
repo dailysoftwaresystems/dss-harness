@@ -446,8 +446,8 @@ public sealed class CleanService(
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
             // Raised before any worker went, here and on a host alike: the removal lists every place first, and a place
-            // that cannot be looked in stops it there, so it has nothing removed to say - file-failed for a file it met,
-            // failed for a program it ran, as the code says by the one map of the code copies were left with.
+            // that cannot be looked in stops it there, so it has nothing removed to say - file-failed for a file it met
+            // or a list git did not give, failed for a program it ran, as the code says by the one map of the code copies were left with.
             return leg.Entry(Verdicts.OfACopyLeft(ex.ExitCode), ex.Message.TrimEnd('.')) with { Space = WorkersAlone(leg.BuildDirectory) };
         }
 

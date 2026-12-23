@@ -945,6 +945,92 @@ public sealed class ResultParsersTests
     }
 
     /// <summary>
+    /// A red dart test names its failed tests alike in the words of each reporter it may choose by where it runs - expanded;
+    /// github, on a CI machine, whose failures are groups; failures-only, under a coding agent, whose lines tell no clock -
+    /// each with its message, its outcome and where it failed, as each was printed by test_core 0.6.18.
+    /// </summary>
+    [Fact]
+    public void ARedDartTest_NamesItsFailuresAlike_InEachReportersWords()
+    {
+        string[] expanded =
+        [
+            "00:00 +0: test/a_test.dart: adds",
+            "00:00 +1: test/a_test.dart: cart totals",
+            "00:00 +1 -1: test/a_test.dart: cart totals [E]",
+            "  Expected: [1, 3]",
+            "    Actual: [1, 2]",
+            "     Which: at location [1] is <2> instead of <3>",
+            "  ",
+            "  package:matcher        expect",
+            "  test/a_test.dart 5:40  main.<fn>.<fn>",
+            "  ",
+            "00:00 +1 -2: test/a_test.dart: cart throws [E]",
+            "  Bad state: empty",
+            "  second line",
+            "  test/a_test.dart 6:25  main.<fn>.<fn>",
+            "  ",
+            "00:00 +1 ~1 -2: Some tests failed.",
+        ];
+        string[] github =
+        [
+            string.Empty,
+            "::group::✅ Passing tests",
+            "✅ test/a_test.dart: adds",
+            "::endgroup::",
+            "::group::❌ test/a_test.dart: cart totals (failed)",
+            "Expected: [1, 3]",
+            "  Actual: [1, 2]",
+            "   Which: at location [1] is <2> instead of <3>",
+            string.Empty,
+            "package:matcher        expect",
+            "test/a_test.dart 5:40  main.<fn>.<fn>",
+            "::endgroup::",
+            "::group::❌ test/a_test.dart: cart throws (failed after 2 attempts)",
+            "Bad state: empty",
+            "second line",
+            "test/a_test.dart 6:25  main.<fn>.<fn>",
+            "::endgroup::",
+            "::group::⏭️ Skipped tests",
+            "⏭️ test/a_test.dart: cart left out (skipped)",
+            "Skip: later",
+            "::endgroup::",
+            string.Empty,
+            "::error::1 test passed, 2 failed, 1 skipped.",
+        ];
+        string[] failuresOnly =
+        [
+            "+1 -1: test/a_test.dart: cart totals [E]",
+            "  Expected: [1, 3]",
+            "    Actual: [1, 2]",
+            "     Which: at location [1] is <2> instead of <3>",
+            "  ",
+            "  package:matcher        expect",
+            "  test/a_test.dart 5:40  main.<fn>.<fn>",
+            "  ",
+            "+1 -2: test/a_test.dart: cart throws [E]",
+            "  Bad state: empty",
+            "  second line",
+            "  test/a_test.dart 6:25  main.<fn>.<fn>",
+            "  ",
+            "+1 ~1 -2: Some tests failed.",
+        ];
+        var read = Read(expanded);
+
+        Assert.Equal(
+            [
+                ("test/a_test.dart: cart totals", "failed", (string?)"[1, 3]", "package:matcher:|test/a_test.dart:5"),
+                ("test/a_test.dart: cart throws", "errored", null, "test/a_test.dart:6"),
+            ],
+            read.Select(failure => (failure.Id, failure.Outcome, failure.Expected, failure.Stack)));
+        Assert.Equal(read, Read(github));
+        Assert.Equal(read, Read(failuresOnly));
+
+        static IEnumerable<(string Id, string Outcome, string? Message, string? Expected, string Stack)> Read(string[] lines)
+            => [.. Digested(lines, PhaseParsers.ForTests(new HarnessConfig(), "dart", null))!.Failures
+                .Select(failure => (failure.Id, failure.Outcome, failure.Message, failure.Expected, string.Join('|', (failure.Exception?.Stack ?? failure.Stack).Select(frame => $"{frame.File}:{frame.Line}"))))];
+    }
+
+    /// <summary>
     /// CTest says a failed test only where nothing printed under its status line said why: a test whose GoogleTest output
     /// names its failure is said by that, and one that printed nothing by CTest's own line.
     /// </summary>

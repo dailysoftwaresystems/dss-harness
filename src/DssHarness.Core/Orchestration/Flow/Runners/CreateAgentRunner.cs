@@ -110,19 +110,20 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
     /// </summary>
     /// <param name="run">The step that starts, its templates filled.</param>
     /// <param name="agent">The agent it works as.</param>
+    /// <param name="named">Whether the agent's record names the attempt once the tree stands there; false for one that goes on in its conversation, whose runner names it once its agent is told.</param>
     /// <param name="cancellationToken">Cancels what has not begun writing; the service sees a making or a bringing through once it has.</param>
-    public async Task<FlowStepResult?> ReadyAsync(FlowStepRun run, string agent, CancellationToken cancellationToken)
+    public async Task<FlowStepResult?> ReadyAsync(FlowStepRun run, string agent, bool named, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
         var (place, _) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var commit = run.Step.Commit;
-        var ready = await agents.ReadyAsync(new AgentReadyRequest(place.Repository, place.Run, agent, commit, ReadiedFor(run)), cancellationToken).ConfigureAwait(false);
+        var ready = await agents.ReadyAsync(new AgentReadyRequest(place.Repository, place.Run, agent, commit, named ? ReadiedFor(run) : null), cancellationToken).ConfigureAwait(false);
         var target = commit is null ? "the main checkout's HEAD" : "the commit its step names";
 
         return ready.Outcome.Succeeded
             ? null
-            : FlowStepResult.Failed(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
+            : Ended(ready.Outcome, $"the tree of agent '{agent}' of '{place.Run}', which only reads, was not brought to {target}: {ready.Outcome.Message}");
     }
 
     /// <summary>
@@ -179,7 +180,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return seeded.Outcome.Succeeded
                 ? Made(made.Name)
-                : FlowStepResult.Failed(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
+                : Ended(seeded.Outcome, $"agent '{made.Name}' of '{place.Run}' was made part way, and finishing its seeding did not succeed: {seeded.Outcome.Message}");
         }
 
         if (record is { State: AgentStates.Deleted })
@@ -200,7 +201,7 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
             return deleted.Outcome.Succeeded
                 ? Spent($"agent '{made.Name}' of '{place.Run}' {why}, so it was deleted{(unfinished ? ", its work abandoned" : string.Empty)}; its name is spent, and the step's next attempt makes a new agent")
-                : FlowStepResult.Failed(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
+                : Ended(deleted.Outcome, $"agent '{made.Name}' of '{place.Run}' {why}, and deleting it did not finish: {deleted.Outcome.Message}");
         }
 
         // None, and it is made; one there, whole, is answered as already made where it is what the step asked for, and
@@ -216,8 +217,18 @@ public sealed class CreateAgentRunner(IHarnessContextLoader contextLoader, IHost
 
         return created.Outcome.Succeeded
             ? Made(made.Name)
-            : FlowStepResult.Failed(created.Outcome);
+            : Ended(created.Outcome, created.Outcome.Message);
     }
+
+    /// <summary>
+    /// The step's ending where a call of the agents' service did not succeed: unmeasured, to be tried again, where git did
+    /// not answer it (<see cref="Unanswered.Ending"/>) - each such call finishes what one before it left - else as the call
+    /// ended (<see cref="FlowStepResult.Failed"/>).
+    /// </summary>
+    private static FlowStepResult Ended(CommandOutcome outcome, string error)
+        => outcome.GitFailed && Unanswered.Ending(KnownCauses.RefusalOf(outcome, error)) is { } ending
+            ? FlowStepResult.Refused(ending)
+            : FlowStepResult.Failed(outcome, error);
 
     /// <summary>The step's ending where the agent it was named can never be its agent: it fails, and the name is spent.</summary>
     private static FlowStepResult Spent(string why)

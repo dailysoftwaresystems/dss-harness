@@ -31,20 +31,17 @@ namespace DssHarness.Core.Agents.Policy;
 /// </remarks>
 public sealed partial class AgentPolicy
 {
-    /// <summary>Every place a decision of a path compares it with, by its key (<see cref="Placed"/>).</summary>
-    private IReadOnlyList<RefusingKey>? _tracked;
-
     /// <summary>
     /// Every place a decision of a path compares it with, each by the key a refusal compares it by
     /// (<see cref="PathCase.Refusing"/>), once: the places no action reaches, the tool's state, every tree and its
     /// <c>.git</c>, every root, the working directory and the reporter's root - one of them, a directory that holds one, or
     /// one on the disk is a place a reading is read at as it is spelled.
     /// </summary>
-    private IReadOnlyList<RefusingKey> Tracked => _tracked ??=
+    private IReadOnlyList<RefusingKey> Tracked => Reached is var reached && reached.Tracked is { } tracked ? tracked : reached.Tracked =
     [
         .. new[]
         {
-            _unreachable.SelectMany(kind => kind.Places), _state, _gitTrees, _gitTrees.Select(tree => Path.Combine(tree, ".git")),
+            reached.Kinds.SelectMany(kind => kind.Places), _state, _gitTrees, _gitTrees.Select(tree => Path.Combine(tree, ".git")),
             _allRoots, _readRoots, _refusalReadRoots, _writableRoots, [_workingRoot, _ground.WorkingDirectory],
             new[] { _reporterRoot, _resolvedReporterRoot }.OfType<string>(),
         }.SelectMany(places => places).Select(place => PathCase.Refusing(Whole(place))).Distinct(),
@@ -139,7 +136,7 @@ public sealed partial class AgentPolicy
     /// <param name="matchers">The patterns the decision asking matches a path by, so where each stands to a reading tells two apart; null where none does.</param>
     private IReadOnlyList<string> Lengthenings(string whole, IReadOnlyList<Matcher>? matchers)
     {
-        var parts = WindowsNames.Lengthenings(whole, _guardedNames);
+        var parts = WindowsNames.Lengthenings(whole, Reached.Names);
         var first = 0;
 
         while (first < parts.Count && parts[first].Count == 1)

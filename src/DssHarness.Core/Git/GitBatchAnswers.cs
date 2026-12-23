@@ -39,7 +39,7 @@ internal sealed class GitBatchAnswers(TextReader output)
 
         return long.TryParse(bytes, NumberStyles.None, CultureInfo.InvariantCulture, out var size)
             ? (type, size)
-            : throw new HarnessException(HarnessExit.CommandFailed, $"git cat-file answered an object of {bytes} bytes, more than any file holds.");
+            : throw GitFailure.Of($"git cat-file answered an object of {bytes} bytes, more than any file holds.");
     }
 
     /// <summary>
@@ -108,7 +108,7 @@ internal sealed class GitBatchAnswers(TextReader output)
     }
 
     /// <summary>The failure of an answer that ends before what it said.</summary>
-    private static HarnessException Short() => new(HarnessExit.CommandFailed, "git cat-file answered with less than it said it would.");
+    private static HarnessException Short() => GitFailure.Of("git cat-file answered with less than it said it would.");
 
     /// <summary>
     /// An object's bytes, read from the answer as they are read, each character one byte: <see cref="Block"/> characters at

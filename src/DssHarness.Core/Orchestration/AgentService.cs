@@ -1588,7 +1588,7 @@ public sealed class AgentService(
             if (await WorktreeKeepalive.WriteMovingAsync(_gitClient, main, record.Worktree!, to, CancellationToken.None).ConfigureAwait(false) is { } unkept)
             {
                 return CommandOutcome.Failed(
-                    HarnessExit.CommandFailed,
+                    GitFailure.Exit,
                     $"The base of {Lower(Agent(record))} was not moved: the commit it would move to, {OrchestrationReports.Base(to)}, could not be kept alive in "
                     + $"the main checkout as '{WorktreeKeepalive.MovingRef(record.Worktree!)}': {ReportText.Sentence(unkept)} Nothing was changed.",
                     [recordLine]);
@@ -1852,7 +1852,7 @@ public sealed class AgentService(
             if (mainHead is null)
             {
                 return HeadMoved.Refusing(CommandOutcome.Failed(
-                    HarnessExit.CommandFailed,
+                    GitFailure.Exit,
                     $"{Agent(record)}'s HEAD is {at}, and its base is {based}, and how its HEAD came off its base - moved by hand, or a commit made "
                         + "inside it - cannot be told: the main checkout's HEAD names no commit. Nothing was changed."));
             }
@@ -2863,7 +2863,7 @@ public sealed class AgentService(
 
             // Until the closing is recorded, the agent is live: anything that stops it here says what is in, and a run again
             // measures it afresh.
-            var stopped = discard ? HarnessExit.CommandFailed : HarnessExit.Incomplete;
+            const int stopped = HarnessExit.Incomplete;
             EvidenceKept kept;
 
             try
@@ -3479,7 +3479,7 @@ public sealed class AgentService(
         {
             if (unfinished is null)
             {
-                return (new(unforgotten.Count > 0 ? RemovalEnd(HarnessExit.CommandFailed, begun) : HarnessExit.Incomplete, ReportText.Apart(left)), left);
+                return (new(unforgotten.Count > 0 ? RemovalEnd(GitFailure.Exit, begun) : HarnessExit.Incomplete, ReportText.Apart(left)), left);
             }
 
             return (new(RemovalEnd(unfinished.ExitCode, begun), After($"{WorktreeService.DeleteCommand} did not finish: {unfinished.Message.TrimEnd('.')}")) { Cause = begun ? OutcomeCause.None : unfinished.Cause }, left);
@@ -5900,9 +5900,9 @@ public sealed class AgentService(
     /// making of every agent's tree (<see cref="IWorktreeService.CreateAtAsync"/>), at the main checkout's HEAD, and brought
     /// on to the commit asked where that is another - else, where its repository stands there, brought to that commit with
     /// whatever the agent wrote there before discarded (<see cref="BringToAsync"/>); anything else there is refused, nothing
-    /// read, written or removed. Before the making or the bringing touches the tree its record names the step attempt it is
-    /// brought for (<see cref="AgentRecord.ReadiedFor"/>), so one stopped part way is never read as the tree an earlier
-    /// attempt left; it then names the tree and the commit it stands on - a record an older tool wrote, naming no tree, is
+    /// read, written or removed. Before the making or the bringing touches the tree its record names no step attempt as
+    /// the one it stands for (<see cref="AgentRecord.ReadiedFor"/>), so one stopped part way is never read as a tree any
+    /// attempt left or was brought; once it stands there it names the attempt it was brought for, the tree and the commit it stands on - a record an older tool wrote, naming no tree, is
     /// given the tree's three facts - and the answer carries <see cref="AgentReady"/> facts. Once the making or the
     /// bringing has begun it is never interrupted.
     /// </summary>
@@ -5973,24 +5973,25 @@ public sealed class AgentService(
                 string stands;
                 bool made;
 
-                // Who the tree is brought for is the record's before anything of the tree is touched: a making or a bringing
-                // stopped part way leaves no record that names the attempt before it as the one the tree stands for. Every refusal
+                // The record names nobody the tree stands for before anything of the tree is touched: a making or a bringing
+                // stopped part way leaves none that names an attempt, neither the one before it nor the one it is for, whose next
+                // try brings it again. Every refusal
                 // has passed by then, what stands at its path among them: the sweep comes right before it (Swept).
-                void BroughtFor()
+                void BroughtForNone()
                 {
                     if (sweeps)
                     {
                         Swept(layout, command);
                     }
 
-                    _store.UpdateAgent(layout, record.Name, current => current with { ReadiedFor = readiedFor });
+                    _store.UpdateAgent(layout, record.Name, current => current with { ReadiedFor = null });
                     begun = true;
                 }
 
                 switch (standing.Kind)
                 {
                     case Standing.Gone:
-                        BroughtFor();
+                        BroughtForNone();
 
                         // Never interrupted from here: git killed part way through making a tree leaves one half made.
                         var created = await _worktrees.CreateAtAsync(main, address, CancellationToken.None).ConfigureAwait(false);
@@ -5998,7 +5999,7 @@ public sealed class AgentService(
                         if (!created.Succeeded || created.BaseCommit is not { } at)
                         {
                             return created.Outcome.Succeeded
-                                ? CommandOutcome.Failed(HarnessExit.CommandFailed, $"The tree of {Lower(Agent(record))} was made at '{path}', and the commit it was made at cannot be read.")
+                                ? GitFailure.Answer($"The tree of {Lower(Agent(record))} was made at '{path}', and the commit it was made at cannot be read.")
                                 : created.Outcome;
                         }
 
@@ -6012,7 +6013,7 @@ public sealed class AgentService(
 
                             if (unbrought is not null)
                             {
-                                return CommandOutcome.Failed(HarnessExit.CommandFailed, $"The tree of {Lower(Agent(record))} was made at '{path}', at the main checkout's HEAD, and not brought to {target}: {ReportText.Sentence(unbrought)}");
+                                return GitFailure.Answer($"The tree of {Lower(Agent(record))} was made at '{path}', at the main checkout's HEAD, and not brought to {target}: {ReportText.Sentence(unbrought)}");
                             }
 
                             stands = on!;
@@ -6021,13 +6022,13 @@ public sealed class AgentService(
                         break;
 
                     case Standing.Registered:
-                        BroughtFor();
+                        BroughtForNone();
 
                         var (brought, failure) = await BringToAsync(main, address, path, commit).ConfigureAwait(false);
 
                         if (failure is not null)
                         {
-                            return CommandOutcome.Failed(HarnessExit.CommandFailed, $"The tree of {Lower(Agent(record))}, '{path}', was not brought to {target}: {ReportText.Sentence(failure)}");
+                            return GitFailure.Answer($"The tree of {Lower(Agent(record))}, '{path}', was not brought to {target}: {ReportText.Sentence(failure)}");
                         }
 
                         (stands, made) = (brought!, false);
@@ -6048,6 +6049,7 @@ public sealed class AgentService(
                     Tree = AgentRecord.TreeRepository,
                     WorktreesRoot = current.WorktreesRoot ?? configured,
                     Base = stands,
+                    ReadiedFor = readiedFor,
                 });
 
                 return CommandOutcome.Ok(

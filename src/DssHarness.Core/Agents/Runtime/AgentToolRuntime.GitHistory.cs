@@ -607,7 +607,7 @@ public sealed partial class AgentToolRuntime
             }
         }
 
-        throw new HarnessException(HarnessExit.CommandFailed, $"git names '{root}' the root of the work tree '{working}' is in, which is none of the directories it is in");
+        throw GitFailure.Of($"git names '{root}' the root of the work tree '{working}' is in, which is none of the directories it is in");
     }
 
     /// <summary>

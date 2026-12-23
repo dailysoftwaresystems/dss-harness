@@ -380,7 +380,7 @@ public sealed class AgentServiceTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         OrchestrationKit.Write(kit.Main, "a.txt", "one\nmain edit\n");
-        var asked = new HarnessException(HarnessExit.CommandFailed, "git could not answer.");
+        var asked = DssHarness.Core.Git.GitFailure.Of("git could not answer.");
         var ended = await EndedBeforeItWritesAsync(kit, met);
         var elsewhere = Directory.CreateDirectory(temp.Combine("elsewhere")).FullName;
         var at = kit.Layout.AgentDirectory("ag");
@@ -475,7 +475,7 @@ public sealed class AgentServiceTests
                     place.Armed = true;
                 }
             },
-            LocationFailure = directory => met == "git" && directory == kit.Worktree("ag") ? new HarnessException(HarnessExit.CommandFailed, "git could not answer.") : null,
+            LocationFailure = directory => met == "git" && directory == kit.Worktree("ag") ? DssHarness.Core.Git.GitFailure.Of("git could not answer.") : null,
         };
 
         if (met == "link")
@@ -492,7 +492,7 @@ public sealed class AgentServiceTests
         var (code, why) = met switch
         {
             "link" => (HarnessExit.Refused, Assert.Throws<HarnessException>(() => kit.Layout.AgentPlaceAt(kit.Harness.FileSystem, "ag")).Message),
-            "git" => (HarnessExit.CommandFailed, string.Empty),
+            "git" => (HarnessExit.FileFailed, string.Empty),
             _ => (ended.Code, ended.Why()),
         };
         var said = met == "git" ? $"Whether '{kit.Worktree("ag")}', the worktree of agent 'ag' of 'o1', is a worktree of this repository cannot be told: git could not answer. Nothing was read, written or removed."
@@ -3318,7 +3318,7 @@ public sealed class AgentServiceTests
     /// mutating the home, closes the row; an arm neither registry holds is refused.
     /// </summary>
     [Fact]
-    public async Task AManualLanesArm_IsJudgedAgainstTheRegistryItsWorktreeHolds()
+    public async Task AHandMadeAgentsArm_IsJudgedAgainstTheRegistryItsWorktreeHolds()
     {
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);

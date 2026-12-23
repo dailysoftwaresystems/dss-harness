@@ -96,6 +96,54 @@ public sealed class FlowGraphSyncs(
     }
 
     /// <summary>
+    /// The request of <paramref name="agent"/>'s view as the engine that ran <paramref name="run"/> makes it (<see cref="RequestOf"/>), for a command
+    /// that is not that engine: the shape of the workflow the run froze as it began (<see cref="OrchestrationStore.ReadDefinition"/>), never of the
+    /// workflow's file as it stands now, and the worktree the agent's record names, where it stands as that agent's
+    /// (<see cref="AgentWorktrees.StandingAsync"/>) - of a live agent alone, as the engine keeps no other's view.
+    /// </summary>
+    /// <param name="context">The repository's context, the main checkout's.</param>
+    /// <param name="store">Reads the run's workflow and the agent's record.</param>
+    /// <param name="fileSystem">Looks at the worktree's place.</param>
+    /// <param name="inspector">Asks git what stands there.</param>
+    /// <param name="run">The run, as the command read it.</param>
+    /// <param name="agent">The agent whose view it is.</param>
+    /// <param name="why">What asked for it, as the graph's sync log says it.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">
+    /// The run's workflow or the agent's record is not there or does not read, the run no longer stands, the agent is not live, or its worktree is not
+    /// placed, is gone, or is not that agent's (<see cref="HarnessExit.Refused"/>, naming which); or one could not be read, or told, at all, by its cause.
+    /// </exception>
+    internal static async Task<CodebaseGraphSync> RequestOfTheRunAsync(HarnessContext context, OrchestrationStore store, IFileSystem fileSystem, Worktrees.WorktreeInspector inspector, OrchestratorLayout run, string agent, string why, CancellationToken cancellationToken)
+    {
+        ArgumentNullException.ThrowIfNull(context);
+        ArgumentNullException.ThrowIfNull(store);
+        ArgumentNullException.ThrowIfNull(run);
+
+        var (definition, gone) = store.OfTheRun(run, () => store.ReadDefinition(run));
+
+        if (definition is null)
+        {
+            throw new HarnessException(HarnessExit.Refused, gone ?? $"'{run.DefinitionFile}', the workflow the run runs, is not there");
+        }
+
+        if (store.ReadAgent(run, agent) is not { State: AgentStates.Live } record)
+        {
+            throw new HarnessException(HarnessExit.Refused, $"run '{run.Name}' has no live agent '{agent}'");
+        }
+
+        var worktree = record.WorktreePath(context.Layout)
+            ?? throw new HarnessException(HarnessExit.Refused, $"the record of agent '{agent}' of run '{run.Name}' names no worktree");
+        var standing = await AgentWorktrees.StandingAsync(fileSystem, inspector, context.Layout.MainCheckoutRoot, record, worktree, cancellationToken).ConfigureAwait(false);
+
+        if (standing.Kind != AgentWorktrees.Standing.Registered)
+        {
+            throw new HarnessException(standing.Code, $"the worktree of agent '{agent}' of run '{run.Name}', '{worktree}', {(standing.Kind == AgentWorktrees.Standing.Gone ? "is gone" : $"cannot be read as that agent's: {standing.Why}")}");
+        }
+
+        return RequestOf(context, new FlowRunPlace(context.Layout.MainCheckoutRoot, run.Name, StartCommit: null, definition), why, new CodebaseGraphWorktree(agent, worktree));
+    }
+
+    /// <summary>
     /// The worktree whose view <paramref name="agent"/>'s steps are served and synced, as <paramref name="step"/> asks it:
     /// its own, where its record names one - the tree of an agent that only reads as well, for the step that readies it and
     /// reads it (<see cref="ViewsOwnTree"/>), so every agent with a tree of its own is served the view of the tree it reads;

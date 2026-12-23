@@ -1,6 +1,7 @@
 using DssHarness.Core.Build;
 using DssHarness.Core.Configuration;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Legs;
 using DssHarness.Core.Output;
@@ -117,7 +118,7 @@ public sealed class ArmListingReader(
     /// none, and needs none (<see cref="HarnessExit.ConfigInvalid"/>); or the registry could not be read, a file failure
     /// the harness met (<see cref="HarnessExit.FileFailed"/>); or
     /// <c>--arms</c> names an arm it does not declare (<see cref="HarnessExit.UsageError"/>); or git could not be asked
-    /// what it ignores in the tree (<see cref="HarnessExit.CommandFailed"/>), which no sync of it could be made without.
+    /// what it ignores in the tree (<see cref="GitFailure.Exit"/>), which no sync of it could be made without.
     /// </exception>
     internal async Task<SweepArms> ReadAsync(HarnessContext context, IReadOnlyList<string>? armNames, string command, CancellationToken cancellationToken, bool sweeps = true)
     {

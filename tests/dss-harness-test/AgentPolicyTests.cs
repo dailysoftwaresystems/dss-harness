@@ -135,6 +135,66 @@ public sealed partial class AgentPolicyTests
     }
 
     /// <summary>
+    /// Where a place the user keeps credentials in leads is told as each call of a tool begins, once for all the call asks: a link
+    /// turned between two calls is refused where it leads by then, and no longer where it led. One that leads round is refused by its
+    /// own name and stops nothing else, and so is one that came to hold the agent's own root. Red where it was told as the agent started.
+    /// </summary>
+    [Fact]
+    public void APlaceTheUserKeepsCredentialsIn_IsRefusedWhereItLeads_AsEachCallBegins()
+    {
+        using var ground = Ground(new HostPlatform().Current);
+        using var home = new TempDirectory();
+        var (link, first, kept) = (home.Combine("keys"), Directory.CreateDirectory(home.Combine("first")).FullName, Directory.CreateDirectory(Path.Combine(ground.Main, "kept")).FullName);
+        var looks = 0;
+
+        TestLinks.DirectoryLink(link, first);
+
+        var policy = ground.Policy(credentialPlaces: [new HiddenPlace(link, Directory: true)], files: inner => new Counted(inner, link, () => looks++));
+
+        string Read(string path)
+        {
+            using var call = AgentPolicyCall.Begin();
+
+            looks = 0;
+            Assert.Equal(policy.Read(path), policy.Read(path));
+            Assert.InRange(looks, 1, 3);
+
+            return policy.Read(path).Refusal()?.Rule ?? "read";
+        }
+
+        void Turned(string to)
+        {
+            TestLinks.RemoveDirectoryLink(link);
+            TestLinks.DirectoryLink(link, to);
+        }
+
+        Assert.Equal(("read", "the user's credentials"), (Read(Path.Combine(kept, "id")), Read(Path.Combine(first, "id"))));
+
+        Turned(kept);
+        Assert.Equal(("the user's credentials", "read"), (Read(Path.Combine(kept, "id")), Read(Path.Combine(first, "id"))));
+
+        Turned(ground.Main);
+        Assert.Equal(("read", "the user's credentials"), (Read(Path.Combine(kept, "id")), Read(link)));
+
+        Turned(link);
+        Assert.Equal(("read", AgentPolicy.UndecidedRule), (Read(Path.Combine(kept, "id")), Read(link)));
+    }
+
+    /// <summary>Counts each look at one name, and each link followed from it.</summary>
+    private sealed class Counted(IFileSystem inner, string name, Action looked) : PassThroughFileSystem(inner)
+    {
+        public override PathKind KindOf(string path)
+        {
+            if (path == name)
+            {
+                looked();
+            }
+
+            return base.KindOf(path);
+        }
+    }
+
+    /// <summary>
     /// A rule beneath a root, and git's own files beneath a tree, refuse a path by both names macOS gives what is on its data
     /// volume: one asked by the other name than the root's - through the volume's own name, or without it where the root
     /// is named through it - is beneath the root as one asked by the root's own name is, so a read the rule refuses is

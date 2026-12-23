@@ -1840,6 +1840,32 @@ public sealed class ShardedTestsTests
     }
 
     /// <summary>
+    /// A shard the system had no room to start is its own unmeasured end, as one its machine did not take is: the others run
+    /// to their ends, and a red among them is the leg's, whichever comes first, why the other did not run said beside it.
+    /// Where none is red the leg is unmeasured, never passed. Red where the start's failure ends the leg, its red lost.
+    /// </summary>
+    [Theory]
+    [InlineData("s2of2", 1, LegVerdict.Failed, "test.s1of2 exited 1; s2of2: 'suite' could not be started: no process is left.")]
+    [InlineData("s1of2", 1, LegVerdict.Failed, "test.s2of2 exited 1; s1of2: 'suite' could not be started: no process is left.")]
+    [InlineData("s2of2", 0, LegVerdict.Unmeasured, "s2of2: 'suite' could not be started: no process is left.")]
+    public async Task AShardTheSystemHadNoRoomToStart_IsItsOwnUnmeasuredEnd_NeverHidingAnothersRed(string unstarted, int exit, LegVerdict verdict, string detail)
+    {
+        using var kit = new Kit(Units(("A", 1), ("B", 1)));
+
+        kit.Admit = kit.Admitted;
+        kit.Exits = _ => exit;
+        kit.Throws = shard => shard == unstarted ? NoRoom.For("suite") : null;
+
+        var result = await kit.RunAsync(new ShardSplit(2));
+
+        Assert.Equal((verdict, detail), (result.Entry.Verdict, result.Entry.Detail));
+        Assert.Equal(
+            new[] { "s1of2", "s2of2" }.Select(shard => shard == unstarted ? "unmeasured" : exit == 0 ? "passed" : "failed"),
+            result.Entry.Shards!.Ran.Select(shard => shard.Verdict));
+        Assert.Equal(0, kit.Slots);
+    }
+
+    /// <summary>
     /// A shard that cannot go on - its program would not start - ends the others and is what the leg fails with, every slot
     /// given back: a failure of the tool is never the cancellation it caused elsewhere.
     /// </summary>

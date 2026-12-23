@@ -52,14 +52,19 @@ public static class HarnessExit
     /// <summary>
     /// The harness could not do its work on this machine: a failure of a file it met itself that no catch answered - a full
     /// disk, a denied path, a pipe that closed, the system's abort of a call - said in its own words
-    /// (<see cref="KnownCauses.UnplacedCode"/>), or its own memory that ran out (<see cref="KnownCauses.OutOfMemory(Exception)"/>), read
+    /// (<see cref="KnownCauses.UnplacedCode"/>); a question it asked git for itself that git did not answer, or answered so
+    /// that it does not read (<see cref="Git.GitFailure"/>); or its own memory that ran out (<see cref="KnownCauses.OutOfMemory(Exception)"/>), read
     /// alone or beside another end by <see cref="KnownCauses.MeaningAmong"/>. Distinct from <see cref="CommandFailed"/>, for
     /// nothing asked about failed - a program the harness ran that ran out of memory itself among them, which is that - and from
     /// <see cref="InternalError"/>, for the machine refused a file or memory, which is no defect of this tool's.
     /// </summary>
     public const int FileFailed = 16;
 
-    /// <summary>The wrapped command ran and reported failure.</summary>
+    /// <summary>
+    /// The wrapped command ran and reported failure: the build, the tests or the program a person asked for - git and gh
+    /// among them only where theirs is the work asked for, a commit, a push, a pull request, a fetch of a workflow. git
+    /// failing as the harness asks it something is <see cref="FileFailed"/> (<see cref="Git.GitFailure.Exit"/>).
+    /// </summary>
     public const int CommandFailed = 20;
 
     /// <summary>
@@ -118,16 +123,16 @@ public static class HarnessExit
 
     /// <summary>
     /// Whether <paramref name="exitCode"/> says work failed as it was done: a program the harness ran reported failure
-    /// (<see cref="CommandFailed"/>), or the harness could not do its own on this machine, a file it met failing or its memory running out (<see cref="FileFailed"/>) - never a
+    /// (<see cref="CommandFailed"/>), or the harness could not do its own on this machine, a file it met failing, git not answering it or its memory running out (<see cref="FileFailed"/>) - never a
     /// refusal, a stop or a defect. The one rule of every reader that takes a failure to answer as an answer of its own -
-    /// a deletion that could not check what a worktree holds, a look git or the disk could not give - so a file failure,
-    /// said in its own code, is taken there exactly as git's failing is, and keeps that code in the answer.
+    /// a deletion that could not check what a worktree holds, a look git or the disk could not give - so either
+    /// is taken there alike, and keeps its code in the answer.
     /// </summary>
     /// <param name="exitCode">The code what was caught carries, as <see cref="HarnessException.ExitCode"/> reports it.</param>
     public static bool Failed(int exitCode) => exitCode is CommandFailed or FileFailed;
 
     /// <summary>What the one shared code in 1-9, unmeasured (<see cref="Execution.LegExit.InputsMoved"/>), means to every command.</summary>
-    private const string UnmeasuredExplained = "Unmeasured: the machine could not give a command what it needed - a file of the tree or of a copy could not be read, written or removed, here or at a host, or a program's output could not be read - or the files a leg read moved while it ran (a leg's inputs-moved or unmeasured); it says nothing of the work: let the tree settle, or free or raise what the reason names - or restore the tree a watch was to be put on - then run again ('help verdicts').";
+    private const string UnmeasuredExplained = "Unmeasured: the machine could not give a command what it needed - a file of the tree or of a copy could not be read, written or removed, here or at a host, a program's output could not be read, or, in a leg or a step of a run, git did not answer or the system had no room to start a program - or the files a leg read moved while it ran (a leg's inputs-moved or unmeasured); it says nothing of the work: let the tree settle, or free or raise what the reason names - or restore the tree a watch was to be put on - then run again ('help verdicts').";
 
     /// <summary>Describes one shared exit code, or <see langword="null"/> if it is command specific.</summary>
     public static ExitCodeDescription? Describe(int exitCode)
@@ -144,8 +149,8 @@ public static class HarnessExit
             [nameof(Refused)] = "A precondition refused the request (dirty tree, name taken, lock held).",
             [nameof(ToolMissing)] = "A required external tool is not installed, or could not be started.",
             [nameof(HostUnavailable)] = "A host could not be reached, DssHarness could not be brought to run there, a command run there never reported how it finished, or a request or an answer passed between it and this machine is in a shape the other end cannot read (the two ends are different builds); no verdict of the work is read from it. A DssHarness there that failed as a defect is 70, but where the leg it ran has its line: that leg keeps its verdict, the defect said on its line.",
-            [nameof(FileFailed)] = "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, or its own memory ran out; nothing asked about failed: free or allow what it names, then run again.",
-            [nameof(CommandFailed)] = "The wrapped command ran and reported failure.",
+            [nameof(FileFailed)] = "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; nothing asked about failed: free, allow or repair what it names, then run again.",
+            [nameof(CommandFailed)] = "The wrapped command ran and reported failure - git or gh only where a commit, a push, a pull request or a workflow's fetch was the work asked for.",
             [nameof(Incomplete)] = "Ran with nothing failing, but a leg reached no verdict or left a set-up it brought up running, or a deletion, a fold, a hand-over, a move of an agent's base or an update of a program stopped part way (not finished within its bound, or its download not reached), or a remote workflow's fetch was not finished within its bound, or the workflow cache could not be named or a record of its own does not read as it writes it (a file of it the disk would not give or write is 16); it is not a pass, and running it again, once what it names is dealt with, finishes it. An agent's verb or a deletion stopped part way by a place the harness cannot look into is 13 instead, naming the place beside what it wrote.",
             [nameof(InternalError)] = "The harness itself failed unexpectedly; this is a defect in the tool.",
             [nameof(Cancelled)] = "The run was interrupted before it finished; what it had already done is still reported.",

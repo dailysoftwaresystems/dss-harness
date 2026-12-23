@@ -1522,14 +1522,15 @@ public static partial class FlowRunReport
         }
 
         // Each issue the run carried to a later round, as its list of them says what became of it: fixed there by the work
-        // item that settled it, or left owed.
+        // item that settled it, taken up before it by a triage of the same issue, or left owed.
         if (source.NextRound is { Issues.Count: > 0 } next)
         {
+            var triages = source.Flow.Steps.Where(step => step.Issue is not null).Select(step => step.Instance).ToHashSet(StringComparer.Ordinal);
             convergence["nextRound"] = new JsonArray([.. next.Issues.Select(issue => (JsonNode?)new JsonObject
             {
                 ["id"] = $"nextRound:{issue.Id}",
                 ["issue"] = issue.Id,
-                ["said"] = issue.Said(ids),
+                ["said"] = issue.Said(ids, byATriage: issue.SettledBy is { } settler && triages.Contains(settler)),
                 ["settledBy"] = issue.SettledBy is { } settled ? ids.Said(settled) : null,
             })]);
         }

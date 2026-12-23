@@ -1,5 +1,6 @@
 using System.Globalization;
 using System.Text.RegularExpressions;
+using DssHarness.Core.Testing;
 using DssHarness.Core.Text;
 
 namespace DssHarness.Core.Results;
@@ -974,7 +975,7 @@ internal sealed class CTestParser : IBuiltInParser
 
     private static readonly Regex Listed = LinearRegex.Compile(@"^\s+\d+ - (?<name>.+) \((?<status>[^()]+)\)$");
 
-    private static readonly Regex Summary = LinearRegex.Compile(@"^(?:(?<passed>\d+% tests passed(?:, \d+ tests? failed)? out of \d+)|(?<time>Total Test time \(real\) = .+)|The following tests FAILED:|Output from these tests are in: .+|Use ""--rerun-failed --output-on-failure"" to re-run the failed cases verbosely\.|(?<project>Test project .+))$");
+    private static readonly Regex Summary = LinearRegex.Compile($@"^(?:(?<passed>{Ctest.SummaryPattern})|(?<time>Total Test time \(real\) = .+)|The following tests FAILED:|Output from these tests are in: .+|Use ""--rerun-failed --output-on-failure"" to re-run the failed cases verbosely\.|(?<project>Test project .+))$");
 
     /// <summary>What CTest says where a directory holds no test.</summary>
     private const string NoTests = "No tests were found!!!";
@@ -1399,7 +1400,8 @@ internal sealed class CTestParser : IBuiltInParser
 /// </summary>
 internal sealed class DartTestParser : IBuiltInParser
 {
-    private static readonly Regex Progress = LinearRegex.Compile(@"^\d+:\d+ \+(?<passed>\d+)(?: ~(?<skipped>\d+))?(?: -(?<failed>\d+))?: (?<rest>.*)$");
+    /// <summary>A progress line; its clock, which its <c>failures-only</c> form leaves out.</summary>
+    private static readonly Regex Progress = LinearRegex.Compile(@"^(?<clock>\d+:\d+ )?\+(?<passed>\d+)(?: ~(?<skipped>\d+))?(?: -(?<failed>\d+))?: (?<rest>.*)$");
 
     /// <summary>What a progress line says in place of a test once no test runs any longer, with how many of them passed only as they were run again.</summary>
     private static readonly Regex Over = LinearRegex.Compile(@"^(?:All (?:other )?tests passed!|Some tests failed\.|All tests skipped\.|No tests ran\.)(?: \(\d+ flaky\))?$");
@@ -1415,6 +1417,15 @@ internal sealed class DartTestParser : IBuiltInParser
 
     /// <summary>A test's failure, which is one of several runs of it where dart runs it again as it fails.</summary>
     private static readonly Regex Failure = LinearRegex.Compile(@"^(?<name>.+) \[E\](?: \(attempt (?<run>\d+) of (?<of>\d+)\))?$");
+
+    /// <summary>What opens a failure in its <c>github</c> form: a group named by the test, closed by <see cref="GroupEnd"/>, holding what the test printed, its error and its stack.</summary>
+    private static readonly Regex Group = LinearRegex.Compile(@"^::group::❌ (?<name>.+) \(failed(?: after (?:\d+ attempts|test completion))?\)$");
+
+    /// <summary>What closes a group of its <c>github</c> form.</summary>
+    private const string GroupEnd = "::endgroup::";
+
+    /// <summary>What its <c>github</c> form ends a run with, which alone says its counts.</summary>
+    private static readonly Regex Ended = LinearRegex.Compile($"^{DartTest.GithubSummaryPattern}$");
 
     /// <summary>What the name of a test ends with that was still running as its <c>dart test</c> ended: it is in no count.</summary>
     private const string Incomplete = " - did not complete";
@@ -1445,6 +1456,12 @@ internal sealed class DartTestParser : IBuiltInParser
         private int _from;
         private int _to;
 
+        /// <summary>Whether the failure being read is a group of the <c>github</c> form, whose lines end where it is closed.</summary>
+        private bool _grouped;
+
+        /// <summary>Whether a progress line said its clock: a line without one is then a test's own.</summary>
+        private bool _clocked;
+
         /// <summary>What the <c>dart test</c>s before this one came to, and what this one's last count line says; and whether it said that its tests are over.</summary>
         private (long Passed, long Failed, long Skipped) _before;
         private (long Passed, long Failed, long Skipped) _last;
@@ -1463,6 +1480,26 @@ internal sealed class DartTestParser : IBuiltInParser
 
                 Tell(sink, over < 0 ? line.Text : line.Text[from..to].TrimEnd(' '), line);
                 from = to + 1;
+            }
+
+            if (_grouped)
+            {
+                _to = line.Last;
+
+                if (text == GroupEnd)
+                {
+                    Close(sink);
+                }
+                else if (StackForms.DartFrameOf(text) is { } frame)
+                {
+                    _frames.Add(frame);
+                }
+                else if (text.Trim().Length > 0 && _frames.Count == 0)
+                {
+                    _message.Add(text);
+                }
+
+                return LineTaken.Took;
             }
 
             if (_name is not null)
@@ -1485,7 +1522,18 @@ internal sealed class DartTestParser : IBuiltInParser
                 Close(sink);
             }
 
-            if (Progress.Match(text) is { Success: true } progress)
+            if (Group.Match(text) is { Success: true } group)
+            {
+                (_name, _from, _to, _grouped, _listing) = (group.Groups["name"].Value, line.Number, line.Last, true, false);
+                return LineTaken.Took;
+            }
+
+            if (Ended.IsMatch(text))
+            {
+                return LineTaken.Took;
+            }
+
+            if (ProgressOf(text) is { } progress)
             {
                 var rest = progress.Groups["rest"].Value;
 
@@ -1515,6 +1563,18 @@ internal sealed class DartTestParser : IBuiltInParser
             return LineTaken.Left;
         }
 
+        /// <summary>The progress line <paramref name="text"/> is, where it is one of this <c>dart test</c>'s form: with its clock, or, where none said one, without.</summary>
+        private Match? ProgressOf(string text)
+        {
+            if (Progress.Match(text) is not { Success: true } progress || (_clocked && !progress.Groups["clock"].Success))
+            {
+                return null;
+            }
+
+            _clocked |= progress.Groups["clock"].Success;
+            return progress;
+        }
+
         /// <summary>Whether the failure <paramref name="failed"/> says is of a run of its test that dart runs again.</summary>
         private static bool IsRunAgain(Match failed)
             => failed.Groups["run"].Success && ConsoleText.CountOf(failed.Groups["run"]) < ConsoleText.CountOf(failed.Groups["of"]);
@@ -1528,7 +1588,24 @@ internal sealed class DartTestParser : IBuiltInParser
         {
             var tally = sink.Tally;
             var none = text == NoTests;
-            var progress = Progress.Match(text);
+
+            if (Ended.Match(text) is { Success: true } ended)
+            {
+                long Of(string name) => ended.Groups[name] is { Success: true } group ? ConsoleText.CountOf(group) : 0;
+
+                if (_over)
+                {
+                    _before = (_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+                }
+
+                // It says apart those that passed only as they were run again, which passed.
+                (_last, _over) = ((Of("passed") + Of("flaky"), Of("failed"), Of("skipped")), true);
+                tally.SoFar(_before.Passed + _last.Passed, _before.Failed + _last.Failed, _before.Skipped + _last.Skipped);
+                tally.AllEnded();
+                return;
+            }
+
+            var progress = ProgressOf(text) ?? Match.Empty;
 
             if (!progress.Success && !none)
             {
@@ -1614,6 +1691,7 @@ internal sealed class DartTestParser : IBuiltInParser
                 _said.Add(name);
             }
 
+            _grouped = false;
             _name = null;
             _message.Clear();
             _frames.Clear();

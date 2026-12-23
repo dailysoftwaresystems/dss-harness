@@ -3876,8 +3876,39 @@ public sealed class SideTaskServiceTests
 
         var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "end-left"), Token);
 
-        Assert.Equal((HarnessExit.Success, $"side-task 'end-left' answered on claude-sonnet-5-6. Then, met beside it: {Left}."), (outcome.ExitCode, outcome.Message));
+        // Its words first: what else its way out met, which its code alone would not say, is then what a red shows.
+        Assert.Equal($"side-task 'end-left' answered on claude-sonnet-5-6. Then, met beside it: {Left}.", outcome.Message);
+        Assert.Equal(HarnessExit.Success, outcome.ExitCode);
         Assert.Equal(["the launch's last word"], outcome.Data);
+    }
+
+    /// <summary>
+    /// A side-task that worked ends as it worked where another program - a scanner, an indexer - holds its owner file for a
+    /// moment as it leaves: the owner is read, and removed, once that program lets go. Red where either is tried once: the
+    /// answer then ends 16 over a file nobody kept.
+    /// </summary>
+    /// <param name="act">What the hold refuses.</param>
+    [Theory]
+    [InlineData("read")]
+    [InlineData("removal")]
+    public async Task AnOwnerFileHeldForAMomentAsASideTaskLeaves_IsNoFailureOfIt(string act)
+    {
+        var files = new PhysicalFileSystem(FilePermissionsFactory.Create());
+        var read = new HeldOwner(files);
+        var removed = new HeldRemovals(files, path => path.EndsWith(SideTaskLayout.OwnerSuffix, StringComparison.Ordinal));
+        var (_, temp, service, _, rendered) = await RepoAsync(owners: act == "read" ? read : removed);
+        using var tree = temp;
+        rendered.EndsWith = (_, _) =>
+        {
+            read.Refusals = 2;
+            return null;
+        };
+
+        var outcome = await service.RunAsync(new SideTaskCall(temp.Path, Prompt: "x", Model: "claude-sonnet-5-6", Name: "held"), Token);
+
+        Assert.Equal((HarnessExit.Success, "side-task 'held' answered on claude-sonnet-5-6"), (outcome.ExitCode, outcome.Message));
+        Assert.Equal(act == "read" ? (0, 0) : (2, 1), (read.Refusals, removed.Met.Count));
+        Assert.False(File.Exists(LayoutOf(temp, "held").OwnerFile));
     }
 
     /// <summary>
@@ -7337,5 +7368,26 @@ public sealed class SideTaskServiceTests
         Assert.Equal(
             [$"{SideTaskService.RunCommand}: WARN - {first}"],
             harness.StandardError.ToString().Split('\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries));
+    }
+
+    /// <summary>The real file system, whose reads of a side-task's owner file another program's hold refuses a number of times.</summary>
+    private sealed class HeldOwner(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        private int _refusals;
+
+        /// <summary>How many are refused yet.</summary>
+        public int Refusals { get => Volatile.Read(ref _refusals); set => Volatile.Write(ref _refusals, value); }
+
+        /// <inheritdoc/>
+        public override Stream OpenRead(string path)
+        {
+            if (Refusals > 0 && path.EndsWith(SideTaskLayout.OwnerSuffix, StringComparison.Ordinal))
+            {
+                Refusals--;
+                throw HeldReads.Refusal();
+            }
+
+            return base.OpenRead(path);
+        }
     }
 }

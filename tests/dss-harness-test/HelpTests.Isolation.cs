@@ -321,13 +321,24 @@ public sealed partial class HelpTests
                 + "it stands - and they and its .claude are kept from the agents' work under "
                 + "either mode and from a file tool too, wherever a mount reaches that profile - the one that machine names, asked "
                 + "through WSL's interop, else every one under Users this user may list; each is hidden by every mount that opens it, a letter subst put over it among them, and one that cannot "
-                + "be, for its mount holds what the work writes or is inside it, stays read alone: the work is isolated "
-                + "without that and says which it can read, as it starts and in its records (readable). Where a mount does "
+                + "be, for its mount holds what the work writes or is inside it, is hidden at its own spelling alone: the work is "
+                + "isolated so and says which it can read, by another spelling of a name on its way, as it starts and in its records (readable). A directory on the way to "
+                + "one that holds more names than bubblewrap's command line takes, some 3000, is read as it stands: a place in it is "
+                + "hidden at its own spelling, and it is said that another spelling of a name on its way reads it. One of hundreds of "
+                + "names is laid name by name, which makes each start slower: the line says how many it holds and for which place, and "
+                + "a start is quick with no hidden place in it, or fewer names. The Windows user's "
+                + "AppData\\Local\\Temp, and C:\\Windows\\Temp, is empty to the agents' work where a hidden place is in it, unless a "
+                + "directory of PATH or a root the work reads is there too, and that is said. Where a mount does "
                 + "not say what it mounts (virtiofs), it says that it may; and with no other mount no place is known, so none "
                 + "is named and a file tool is kept from none. Not covered: a place one of that user's own variables, or "
-                + "GnuPG's in the registry, moves; a place not there when the work started, once it is made in a directory "
-                + "the work reads, this user's own too - one a link of this user's leads to is hidden on a Windows drive all the same, "
-                + "and elsewhere said as the work starts; the credential slots of other checkouts; and what Windows' Credential Manager keeps.",
+                + "GnuPG's in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, while the "
+                + "work runs, to a command that runs as it does. The next has it hidden where it is by then, that Windows user's among them, and "
+                + "links that lead round are said and stop nothing; on a Windows drive at its own "
+                + "spelling alone where no mount was made anew without it, which is said, and under required no further command starts with "
+                + "one of this user's own read so. A drive mounted while the work runs is met by the next command as well. One that leads by then to "
+                + "what holds the work's tree has no rule, for that would hide the tree: it is said, and under required no further command starts. "
+                + "An agent's file tools refuse each where it leads as the call begins. The names a drive's mount is made anew with stay those of the "
+                + "work's start, and open nothing: what came since is not there inside. Not covered either: the credential slots of other checkouts; and what Windows' Credential Manager keeps.",
             prose,
             StringComparison.Ordinal);
         Assert.All(DssHarness.Core.Agents.Isolation.UserCredentials.Declared, place => Assert.Contains(place.Spelled, prose, StringComparison.Ordinal));

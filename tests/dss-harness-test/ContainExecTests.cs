@@ -3078,6 +3078,27 @@ public sealed class ContainExecTests
     }
 
     /// <summary>
+    /// A step that dies for want of memory before it says anything is a start the system had no room for, told by the code
+    /// Windows ends such a process with and by what the runtime writes on every system; any other death is not. A start
+    /// Windows refused for want of quota (1816) found no room either.
+    /// </summary>
+    [Theory]
+    [InlineData(unchecked((int)0xC0000017), "", true, false)]
+    [InlineData(unchecked((int)0xC000012D), "", true, false)]
+    [InlineData(unchecked((int)0xC0000044), "", true, false)]
+    [InlineData(1, "Failed to create CoreCLR, HRESULT: 0x8007000E", true, true)]
+    [InlineData(134, "Out of memory.", true, true)]
+    [InlineData(unchecked((int)0xC0000005), "", false, false)]
+    [InlineData(70, "contain-exec was given no program after '--'.", false, false)]
+    public void AStepThatDiesForWantOfMemory_IsAStartWithNoRoom(int exit, string said, bool onWindows, bool elsewhere)
+    {
+        var cause = ContainExec.NoMemory(exit, said);
+
+        Assert.Equal(OperatingSystem.IsWindows() ? onWindows : elsewhere, new ProgramStartException("cc", "'cc' could not be started", cause).NoRoom);
+        Assert.Equal(OperatingSystem.IsWindows(), new ProgramStartException("cc", "'cc' could not be started", new Win32Exception(1816)).NoRoom);
+    }
+
+    /// <summary>
     /// A step that ends without reaching its channel said nothing of the start: the run is a program that never ran,
     /// said with the step's own code and the first line of its error stream - never read as the program's end, and never
     /// said to have started.

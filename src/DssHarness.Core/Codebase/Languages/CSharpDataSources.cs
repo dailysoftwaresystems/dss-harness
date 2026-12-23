@@ -327,6 +327,9 @@ internal sealed record CSharpDataSource(CSharpDataRule Rule, string? Name, IRead
 /// </summary>
 internal sealed class CSharpDataSources
 {
+    /// <summary>Held while an answer is told or kept: the files of a bind that ask are read and bound side by side, and each answer is told once.</summary>
+    private readonly Lock _telling = new();
+
     private readonly Dictionary<Compilation, Classes> _compilations = [];
 
     /// <summary>What the chains of bases the finder reads answer, kept for every file the binder reads.</summary>
@@ -364,6 +367,14 @@ internal sealed class CSharpDataSources
 
     /// <summary>The members <paramref name="source"/> names, as its framework finds them, with which of them it only may find; none where it names none.</summary>
     internal CSharpDataFound Find(CSharpDataSource source)
+    {
+        lock (_telling)
+        {
+            return Told(source);
+        }
+    }
+
+    private CSharpDataFound Told(CSharpDataSource source)
     {
         if (source.Name is not { } name)
         {
@@ -421,6 +432,14 @@ internal sealed class CSharpDataSources
     /// test are found by their own compilation's binding, which is bound again whenever the one that declares the test moves.
     /// </summary>
     internal IReadOnlyList<(IMethodSymbol Test, IReadOnlyList<ISymbol> Found)> Across(Compilation compilation, INamedTypeSymbol type)
+    {
+        lock (_telling)
+        {
+            return ToldAcross(compilation, type);
+        }
+    }
+
+    private IReadOnlyList<(IMethodSymbol Test, IReadOnlyList<ISymbol> Found)> ToldAcross(Compilation compilation, INamedTypeSymbol type)
     {
         if (type.TypeKind != TypeKind.Class || !_compilations.TryGetValue(compilation, out var classes)
             || type.BaseType?.OriginalDefinition is not { } on || classes.All.Contains(on) || CSharpBinder.Outside(on) || !classes.Spans.ContainsKey(type.OriginalDefinition))

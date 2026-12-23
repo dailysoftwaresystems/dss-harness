@@ -22,6 +22,7 @@ using DssHarness.Core.Testing.Affected;
 using DssHarness.Core.Testing.Shards;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.DependencyInjection.Extensions;
+using NSubstitute;
 
 namespace DssHarness.Tests;
 
@@ -153,6 +154,167 @@ public sealed partial class LegStepRunnerTests : IDisposable
         }
 
         return layout;
+    }
+
+    /// <summary>
+    /// A leg step whose own question got no answer - git's, asked for the repository, or for what its legs work on, and the
+    /// start of git the system had no room for - ends unmeasured (3), to be run again, in the machine's words: never 20,
+    /// which a workflow reads as red tests and hands an agent to mend. That nothing began is a
+    /// reasoning step's to say, never this one's. A git that failed for the copy its legs were to run on, refused by the copy's owner, is read alike.
+    /// Red where any of them ends the step in its own code.
+    /// </summary>
+    [Theory]
+    [InlineData("repository", true)]
+    [InlineData("room", true)]
+    [InlineData("legs", false)]
+    [InlineData("copy", false)]
+    public async Task ALegStepWhoseOwnQuestionHadNoAnswer_EndsUnmeasured_NeverRed(string asked, bool first)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var silent = DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: fatal: Unable to create 'index.lock': File exists.");
+        Exception raised = asked switch
+        {
+            "room" => NoRoom.For("git"),
+            "copy" => new HarnessException(HarnessExit.Refused, "The copy cannot be made until git answers there.", silent),
+            _ => silent,
+        };
+        var loader = Substitute.For<IHarnessContextLoader>();
+        loader.LoadAsync(Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(call => first ? Task.FromException<HarnessContext>(raised) : harness.ContextLoader.LoadAsync(call.Arg<string>(), call.Arg<CancellationToken>()));
+        var ran = 0;
+        var legs = Substitute.For<IBuildLegs>();
+        legs.RunAsync(Arg.Any<BuildLegsRequest>(), Arg.Any<RunId>(), Arg.Any<CancellationToken>()).Returns(_ =>
+        {
+            ran++;
+            return Task.FromException<LegRunResult>(raised);
+        });
+        var runner = new BuildStepRunner(loader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs);
+
+        var ending = await Assert.ThrowsAsync<HarnessException>(() => runner.RunAsync(Run(new WorkflowStep { Name = "checks", Type = "build" }, repository.Path, new Said()), Token));
+        var result = FlowStepResult.Raised(ending);
+
+        Assert.Equal((false, LegExit.InputsMoved, true, false), (result.Passed, result.Exit, result.NotAnswered, result.NothingBegan));
+        Assert.Equal($"{raised.Message} It says nothing of the work.", result.Error);
+        Assert.Equal(first ? 0 : 1, ran);
+
+        var (step, waits) = await RunOfOneStep.EndsAsync("name: flow\nsteps:\n  - name: checks\n    type: build\n", runner, repository.Path, "r1");
+        Assert.Equal((FlowInstanceState.Failed, LegExit.InputsMoved, $"after 4 attempts: {result.Error}"), (step.State, step.Exit, step.Error));
+        Assert.Equal([10, 30, 60], waits);
+    }
+
+    /// <summary>
+    /// What a leg told stands whatever the machine does not answer after it: a step whose leg was red ends red (20), its
+    /// ledger kept, though git finds no room to start as the tree its legs left is read, though the proof's own run finds
+    /// none, and though git does not answer as the copy the legs ran on is taken away - never unmeasured, which would run
+    /// the red away, nor said as none of it having run. Red where the step's end is read from what came after its legs.
+    /// </summary>
+    [Theory]
+    [InlineData("stand")]
+    [InlineData("proof")]
+    [InlineData("copy")]
+    public async Task WhatTheMachineDoesNotAnswer_OnceALegToldItsRed_NeverTakesTheRedAway(string after)
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var (layout, _) = await AgentAsync(harness, repository);
+        var legs = new FakeLegs
+        {
+            Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Failed, Red = new DssHarness.Core.Testing.LegRed([new DssHarness.Core.Testing.LegRedTest("Shop.RateTests.Holds")]) }], HarnessExit.CommandFailed, "red"),
+            Answering = asked => after == "proof" && asked is TestLegsRequest { Again: not null } ? throw NoRoom.For("git") : null,
+        };
+        var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
+        git.ResolveCommitAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(_ => legs.Asked.Count > 0 && after == "stand" ? Task.FromException<string?>(NoRoom.For("git")) : Task.FromResult<string?>(null));
+        var worktrees = Substitute.For<DssHarness.Core.Worktrees.IWorktreeService>();
+        worktrees.CreateCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(call => harness.WorktreeService.CreateCopyAsync(call.ArgAt<string>(0), call.ArgAt<string>(1), call.ArgAt<string>(2), call.ArgAt<CancellationToken>(3)));
+        worktrees.RemoveCopyAsync(Arg.Any<string>(), Arg.Any<string>())
+            .Returns(Task.FromException<DssHarness.Core.Worktrees.WorktreeOutcome>(DssHarness.Core.Git.GitFailure.Of("git could not list its worktrees")));
+        LegStepRunner runner = after == "copy"
+            ? new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), worktrees, harness.GraphSyncs)
+            : new TestStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, harness.ItemAffected, legs, harness.RedProof, git: git);
+        var run = after == "copy"
+            ? Run(new WorkflowStep { Name = "arms", Type = "check-mutations", Base = await harness.GitClient.ResolveCommitAsync(repository.Path, "HEAD", Token) }, repository.Path, instance: "arms")
+            : Run(new WorkflowStep { Name = "verify", Type = "test", In = "make" }, repository.Path, worksIn: "a1", instance: "verify");
+
+        var result = await runner.RunAsync(run, Token);
+
+        Assert.Equal((false, HarnessExit.CommandFailed), (result.Passed, result.Exit));
+        Assert.Equal([new FlowLeg("native", LegVerdict.Failed)], result.Legs);
+        Assert.True(File.Exists(Path.Combine(layout.InstanceDirectory(harness.FileSystem, run.Instance, run.WorksIn), OrchestratorLayout.StepLedgerFileName)));
+
+        if (after == "copy")
+        {
+            Assert.Equal("git could not list its worktrees", result.Output!["copy"]!["left"]!.GetValue<string>());
+        }
+        else
+        {
+            Assert.Equal(FlowProofVerdicts.Untold, Assert.Single(Assert.Single(result.Proof!.Legs).Tests).Verdict);
+        }
+
+        if (after == "proof")
+        {
+            Assert.EndsWith("; nothing of it ran: 'git' could not be started: no process is left", result.Proof!.Runs[0].Why, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A build whose project declares no outputs, with no leg red, whose filling in git does not answer ends the step
+    /// unmeasured, saying why, its legs and its ledger kept: it runs again, and no person is asked for what the run was about
+    /// to write. Red where the step ends by its legs' verdict and what git did not answer is said nowhere.
+    /// </summary>
+    [Fact]
+    public async Task BuildOutputsGitDoesNotLetTheRunFillIn_EndTheStepUnmeasured_ItsLegsKept()
+    {
+        var config = Config(localCopy: false);
+        config.Projects.Add(new ProjectConfig { Name = "app", Type = "cmake", Path = "." });
+        var (harness, repository) = await RepositoryAsync(config);
+        var legs = new FakeLegs
+        {
+            Answer = Result([new LegEntry { Leg = "native", Verdict = LegVerdict.Unwitnessed, Lacks = DssHarness.Core.Execution.BuildLacks.Undeclared }], LegExit.Unwitnessed, "unwitnessed"),
+        };
+        var reader = Substitute.For<IBuildOutputsReader>();
+        reader.ReadAsync(Arg.Any<BuildOutputsAsk>(), Arg.Any<CancellationToken>()).Returns(new BuildOutputsProposal([], "the-model"));
+        var git = Substitute.For<DssHarness.Core.Git.IGitClient>();
+        git.ResolveCommitAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<string?>(DssHarness.Core.Git.GitFailure.Of("git could not say where HEAD is")));
+        var fill = new BuildOutputsFill(reader, harness.ConfigStore, git, harness.GitPublisher, harness.FileSystem, new TestIsolation());
+        var runner = new BuildStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), harness.GraphSyncs, fill);
+
+        var result = await runner.RunAsync(Run(new WorkflowStep { Name = "checks", Type = "build" }, repository.Path), Token);
+
+        Assert.Equal((false, LegExit.InputsMoved, "git could not say where HEAD is. It says nothing of the work."), (result.Passed, result.Exit, result.Error));
+        Assert.Equal([("native", LegVerdict.Unwitnessed)], result.Legs.Select(leg => (leg.Leg, leg.Verdict)));
+        Assert.True(File.Exists(Path.Combine((await LayoutAsync(harness, repository)).InstanceDirectory("checks", agent: null), OrchestratorLayout.StepLedgerFileName)));
+
+        // In a run: tried again as every step git did not answer for, and never ended by its leg's verdict (12) for a person.
+        var (step, waits) = await RunOfOneStep.EndsAsync("name: flow\nsteps:\n  - name: checks\n    type: build\n", runner, repository.Path, "r1");
+        Assert.Equal((FlowInstanceState.Failed, LegExit.InputsMoved, "after 4 attempts: git could not say where HEAD is. It says nothing of the work."), (step.State, step.Exit, step.Error));
+        Assert.Equal([10, 30, 60], waits);
+        Assert.Equal([("native", LegVerdict.Unwitnessed)], step.Legs.Select(leg => (leg.Leg, leg.Verdict)));
+    }
+
+    /// <summary>
+    /// A copy for a sweep's legs that git did not make, which its owner answers rather than raises, ends the step unmeasured
+    /// too: the answer carries that it was git's not answering. Red where the mark is lost on the way.
+    /// </summary>
+    [Fact]
+    public async Task ACopyGitDidNotMake_AnsweredByItsOwner_EndsTheStepUnmeasured()
+    {
+        var (harness, repository) = await RepositoryAsync(Config(localCopy: false));
+        var worktrees = Substitute.For<DssHarness.Core.Worktrees.IWorktreeService>();
+        worktrees.CreateCopyAsync(Arg.Any<string>(), Arg.Any<string>(), Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(DssHarness.Core.Worktrees.WorktreeOutcome.Failed(DssHarness.Core.Git.GitFailure.Answer("git could not make the copy: index.lock is there")));
+        var legs = new FakeLegs();
+        var runner = new SweepStepRunner(harness.ContextLoader, harness.Platform, harness.OrchestrationStore, harness.FileSystem, harness.Output, harness.ChildSessions, legs, new TestIsolation(), worktrees, harness.GraphSyncs);
+        var step = new WorkflowStep { Name = "arms", Type = "check-mutations", Base = await harness.GitClient.ResolveCommitAsync(repository.Path, "HEAD", Token) };
+
+        var result = await runner.RunAsync(Run(step, repository.Path, instance: "arms"), Token);
+
+        Assert.Equal((false, LegExit.InputsMoved, true), (result.Passed, result.Exit, result.NotAnswered));
+        Assert.Contains("git could not make the copy: index.lock is there", result.Error, StringComparison.Ordinal);
+        Assert.Empty(legs.Asked);
+
+        var (ended, waits) = await RunOfOneStep.EndsAsync($"name: flow\nsteps:\n  - name: arms\n    type: check-mutations\n    base: {step.Base}\n", runner, repository.Path, "r1");
+        Assert.Equal((FlowInstanceState.Failed, LegExit.InputsMoved, $"after 4 attempts: {result.Error}"), (ended.State, ended.Exit, ended.Error));
+        Assert.Equal([10, 30, 60], waits);
     }
 
     /// <summary>

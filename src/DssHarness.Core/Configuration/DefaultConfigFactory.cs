@@ -167,7 +167,7 @@ public static class DefaultConfigFactory
                 // ctest reads this itself, so a -j someone adds to args still wins.
                 CoresEnv = ["CTEST_PARALLEL_LEVEL"],
                 SuccessPattern = "tests passed",
-                CountPattern = @"tests failed out of (?<total>\d+)",
+                CountPattern = Ctest.CountPattern,
             },
             // On VSTest, the TRX logger: every TRX the run wrote - a solution's projects each write their own, named by
             // machine and moment - read as one digest, from the run's own results directory, so no earlier run's is
@@ -212,7 +212,9 @@ public static class DefaultConfigFactory
             "dart" => new TestInvocation
             {
                 Runner = "dart",
-                Args = ["test", "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl"],
+                // Its reporter named, whose words the witness and the count read: given none, dart test chooses one by where it
+                // runs, which on a CI machine or under a coding agent ends in others (DartTest).
+                Args = ["test", DartTest.ReporterArg, "--file-reporter", "json:{resultsDir}/dart-test-results.jsonl"],
 
                 // The JSON stream beside the reporter the console keeps, in the run's own results directory: the digest
                 // of a red dart run comes from it, and the console's own summary - the witness and the count - is
@@ -220,8 +222,8 @@ public static class DefaultConfigFactory
                 Results = ["{resultsDir}/dart-test-results.jsonl"],
                 FilterArg = "--name",
                 CoresArgs = ["--concurrency={cores}"],
-                SuccessPattern = "All tests passed!",
-                CountPattern = @"\+(?<total>\d+)(?: ~\d+)?: All tests passed!",
+                SuccessPattern = DartTest.Passed,
+                CountPattern = $@"\+(?<total>\d+)(?: ~\d+)?: {DartTest.Passed}",
             },
             _ => null,
         },

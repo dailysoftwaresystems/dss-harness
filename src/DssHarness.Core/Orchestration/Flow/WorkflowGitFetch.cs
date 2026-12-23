@@ -224,8 +224,8 @@ internal sealed class WorkflowGitFetch(IGitClient git, IFileSystem fileSystem, I
     }
 
     /// <summary>A git command of the clone's own, which reaches no remote: its output, or a failure of git's.</summary>
-    internal async Task<GitCommandResult> LocalAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken)
-        => await git.RunAsync(directory, arguments, cancellationToken: cancellationToken).ConfigureAwait(false);
+    internal async Task<GitCommandResult> LocalAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken, bool makes = false)
+        => await (makes ? git.MakeRepositoryAsync(directory, arguments, cancellationToken) : git.RunAsync(directory, arguments, cancellationToken: cancellationToken)).ConfigureAwait(false);
 
     /// <summary>Reads blobs of the clone by their ids, a batch at a time, in order.</summary>
     internal Task<IReadOnlyList<byte[]?>> BlobsAsync(string directory, IReadOnlyList<string> blobs, CancellationToken cancellationToken)
@@ -465,7 +465,7 @@ internal sealed class WorkflowClone : IDisposable
             ["config", "remote.origin.partialclonefilter", "tree:0"],
         })
         {
-            var made = await _fetch.LocalAsync(Root, arguments, cancellationToken).ConfigureAwait(false);
+            var made = await _fetch.LocalAsync(Root, arguments, cancellationToken, makes: arguments[0] == "init").ConfigureAwait(false);
 
             if (!made.Succeeded)
             {

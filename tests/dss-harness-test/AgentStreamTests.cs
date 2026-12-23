@@ -380,6 +380,7 @@ public sealed class AgentStreamTests
                 "personAsked.questions", "personAsked.questions[0].options", "result.json.usage.perModel", "result.json.assumptions",
                 "result.json.questions", "result.json.questions[0].options", "result.json.served", "result.json.files",
                 "result.json.written", "result.json.keysRefused", "result.json.sessionFilesRemoved", "result.json.uncontained",
+                "result.json.isolation.readable",
             ],
             refused);
     }

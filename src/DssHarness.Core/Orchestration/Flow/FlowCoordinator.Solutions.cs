@@ -152,7 +152,7 @@ public sealed partial class FlowCoordinator
                 CarryingOut(instance, question: null);
                 return;
             case "recoveryBound":
-                FixOf(instance, asked);
+                FixOf(FixLeave.Unasked(instance, FixLeave.For.APersonsAnswer), asked);
                 return;
             case "failure" when instance.IsRecoveryVisit:
                 // Its next visit is made on the question's answer as it stands then (TheFixOwedAfter), which this visit's own
@@ -179,7 +179,7 @@ public sealed partial class FlowCoordinator
 
         // The answer decides the failure, so no record says it owed from here: this session and the next would decide it again.
         ClearOwed(instance);
-        FixOf(instance, asked);
+        FixOf(FixLeave.Unasked(instance, FixLeave.For.APersonsAnswer), asked);
         CarryingOut(instance, question: null);
     }
 

@@ -125,7 +125,7 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
         if (request.KeepsTree && git is not null)
         {
             // What an attempt before kept of its tree is never read as this one's.
-            fileSystem.DeleteFile(LegTreeStand.FileIn(request.Records));
+            FileHolds.RemoveRecord(fileSystem, LegTreeStand.FileIn(request.Records));
             stood = await LegTreeStand.OfAsync(git, request.Tree, cancellationToken).ConfigureAwait(false);
         }
 
@@ -143,12 +143,13 @@ public sealed class FlowStepLegs(IFileSystem fileSystem, IHarnessOutput output, 
 
         result = await DeclaredAsync(result, request.Declarations, cancellationToken).ConfigureAwait(false);
 
+        // What the legs reached is kept before anything more is asked: no end met after takes it away.
+        Keep(result, request);
+
         if (request.KeepsTree && git is not null && !result.Cancelled)
         {
             await LegTreeStand.KeepAsync(fileSystem, git, request.Tree, request.Records, stood, await LegTreeStand.OfAsync(git, request.Tree, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         }
-
-        Keep(result, request);
 
         return new FlowStepLegsRan(result, null, held.Record.ToOutput());
     }

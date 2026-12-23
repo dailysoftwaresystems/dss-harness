@@ -292,7 +292,9 @@ public static class KnownCauses
     /// - so something other than its legs ended it - or <see langword="null"/> where that code ends no run here: by the one
     /// rule the host's own run was ended by (<see cref="RefusalOfTheRun"/>). A run that kept its legs' lines ends in
     /// <see cref="HarnessExit.FileFailed"/> so only for a failure met at what every run decides by, so one that did carries
-    /// that mark here as it did there (<see cref="HarnessException.EndsEveryRun"/>). A stop (130) and a defect (70) of the
+    /// that mark here as it did there (<see cref="HarnessException.EndsEveryRun"/>) - never for git not answering that host
+    /// (<see cref="HarnessException.GitFailed"/>), the same code with no such mark: there it is the line of the leg that met
+    /// it, unmeasured, and the run names its verdict. A stop (130) and a defect (70) of the
     /// host's are no refusal there nor here, and keep the readings they have: a defect's words are said on the leg's line.
     /// The end is said in its one sentence (<see cref="HostsEnd.Said"/>) and carried whole
     /// (<see cref="HarnessException.OfAHost"/>).
@@ -376,6 +378,8 @@ public static class KnownCauses
             Changed = failed.Changed,
             ArrivedOtherwise = failed.ArrivedOtherwise,
             Unmeasured = failed.Unmeasured,
+            GitFailed = failed.GitFailed,
+            NotAnswered = failed.NotAnswered,
             EndsEveryRun = failed.EndsEveryRun,
             CachesOwn = failed.CachesOwn,
             KeptBy = failed.KeptBy,
@@ -1815,7 +1819,7 @@ public static class KnownCauses
     /// an answer of its own: the answer's code, in <paramref name="message"/>, and the place the answer carries
     /// (<see cref="CommandOutcome.Untold"/>), where it carries one, carried on (<see cref="HarnessException.Untold"/>) and
     /// kept as its cause - so whoever reads the refusal by its meaning (<see cref="Meaning"/>) finds the place, and the
-    /// code and the place never disagree.
+    /// code and the place never disagree - and whether git did not answer it (<see cref="CommandOutcome.GitFailed"/>).
     /// </summary>
     /// <param name="stopped">What the step that stopped the work answered.</param>
     /// <param name="message">The work's own words for it.</param>
@@ -1823,7 +1827,7 @@ public static class KnownCauses
     {
         ArgumentNullException.ThrowIfNull(stopped);
 
-        return new(stopped.ExitCode, message, stopped.Untold) { Untold = stopped.Untold };
+        return new(stopped.ExitCode, message, stopped.Untold) { Untold = stopped.Untold, GitFailed = stopped.GitFailed };
     }
 
     /// <summary>

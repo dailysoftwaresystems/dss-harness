@@ -14,4 +14,8 @@ namespace DssHarness.Core.FileSystem;
 /// <param name="path">The path walked.</param>
 /// <param name="step">The link met again.</param>
 public sealed class LinkCycleException(string path, string step)
-    : IOException($"The links along '{path}' lead back to '{step}', which is still being followed: they form a cycle.");
+    : IOException($"The links along '{path}' lead back to '{step}', which is still being followed: they form a cycle.")
+{
+    /// <summary>The link met again, by its path as the walk reached it.</summary>
+    public string Step { get; } = step;
+}

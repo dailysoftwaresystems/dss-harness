@@ -590,13 +590,15 @@ public sealed class CodeGraphResolverContractTests
 
     /// <summary>
     /// Memory that runs out in any ask of a resolver ends the sync with it, no file of the language said to be bound to nothing:
-    /// the graph before stands, byte for byte, and the next sync that has the room takes the change.
+    /// the graph before stands, byte for byte, and the next sync that has the room takes the change. The command ends as the
+    /// harness's own failure to work here, with the sync named beside it - where it runs out in one file bound beside others too.
     /// </summary>
     /// <param name="ask">The ask it runs out in.</param>
     [Theory]
     [InlineData(nameof(ICodeGraphResolver.JudgeAsync))]
     [InlineData(nameof(ICodeGraphResolver.GeneratingAsync))]
     [InlineData(nameof(ICodeGraphResolver.BindAsync))]
+    [InlineData(nameof(DssHarness.Core.Walks.SideBySide))]
     public async Task MemoryThatRunsOutInAResolver_EndsTheSync_AndTheGraphBeforeStands(string ask)
     {
         using var tree = await CodebaseGraphTree.CreateAsync();
@@ -614,6 +616,8 @@ public sealed class CodeGraphResolverContractTests
 
         Assert.NotNull(ended);
         Assert.True(DssHarness.Core.Results.KnownCauses.OutOfMemory(ended));
+        Assert.Equal(DssHarness.Core.Results.HarnessExit.FileFailed, DssHarness.Core.Results.KnownCauses.MeaningAmong(ended).ExitCode);
+        tree.Output.Received(1).Warn("graph", CodebaseGraphService.MemoryRanOut(tree.Run));
         Assert.Equal(before, File.ReadAllBytes(tree.Run.GraphManifestFile));
 
         telling.Short = null;
@@ -1803,6 +1807,7 @@ public sealed class CodeGraphResolverContractTests
 
         public Task<IReadOnlyDictionary<string, CodeGraphBoundFile>> BindAsync(CodeGraphResolveRequest request, CancellationToken cancellationToken = default)
             => Short == nameof(BindAsync) ? throw new AggregateException(new InvalidOperationException("one part"), new OutOfMemoryException())
+                : Short == nameof(DssHarness.Core.Walks.SideBySide) ? throw new InvalidOperationException($"{DssHarness.Core.Walks.SideBySide.Each<int, int>([.. Enumerable.Range(0, 32)], file => file == 9 ? throw new OutOfMemoryException() : file, cancellationToken, 4).Length} files bound")
                 : Fails is { } why ? throw new InvalidOperationException(why) : inner.BindAsync(request, cancellationToken);
 
         public Task<CodeGraphGenerated> GeneratingAsync(CodeGraphGenerating request, CancellationToken cancellationToken = default)

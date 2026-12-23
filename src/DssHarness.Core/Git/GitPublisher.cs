@@ -210,8 +210,19 @@ public sealed partial class GitPublisher(IGitClient git, GhProcess gh) : IGitPub
             throw new HarnessException(HarnessExit.CommandFailed, $"git did not commit: {result.FailureSentence}");
         }
 
-        return await git.ResolveCommitAsync(tree, "HEAD", cancellationToken).ConfigureAwait(false)
-            ?? throw new HarnessException(HarnessExit.CommandFailed, "git said it committed, and HEAD names no commit");
+        try
+        {
+            return await git.ResolveCommitAsync(tree, "HEAD", cancellationToken).ConfigureAwait(false)
+                ?? throw new HarnessException(HarnessExit.CommandFailed, "git said it committed, and HEAD names no commit");
+        }
+        catch (Exception unread) when ((KnownCauses.Answerable(unread) || unread is ProgramStartException) && Unanswered.Ending(unread) is not null)
+        {
+            // The commit is made whatever is known of it: never read as git not having made it, whose paths are unstaged.
+            throw new HarnessException(
+                HarnessExit.Incomplete,
+                $"git made the commit, which stands, and its id could not be read: {ReportText.Sentence(HarnessException.CauseOf(unread))}",
+                unread);
+        }
     }
 
     /// <inheritdoc/>

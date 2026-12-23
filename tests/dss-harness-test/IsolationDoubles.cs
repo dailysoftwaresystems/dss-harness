@@ -165,6 +165,9 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
     public bool HoldsAnAbsentFile { get; init; } = true;
 
     /// <inheritdoc/>
+    public bool HoldsBelowNothing { get; init; } = true;
+
+    /// <inheritdoc/>
     public string? AnchorCost { get; init; }
 
     /// <inheritdoc/>
@@ -173,8 +176,11 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
     /// <inheritdoc/>
     public bool OwnTemp { get; init; }
 
+    /// <summary>The hidden places it lays no rule at, as a mechanism that lost one on the way; none where left out.</summary>
+    public Func<string, bool>? Loses { get; init; }
+
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         lock (Profiles)
         {
@@ -182,7 +188,7 @@ internal sealed class PassThroughMechanism(string name = "test", string version 
             Commands.Add([program, .. arguments]);
         }
 
-        return (program, arguments);
+        return new IsolatedCommand(program, arguments, Loses is { } lost ? [.. profile.Hidden.Select(place => place.Path).Where(place => !lost(place))] : [.. profile.Hidden.Select(place => place.Path)]);
     }
 }
 

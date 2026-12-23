@@ -856,8 +856,7 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
     {
         try
         {
-            _fileSystem.DeleteFile(file);
-            RecordedSystems.Remove(_fileSystem, file);
+            RecordedSystems.RemoveWithRecord(_fileSystem, file);
             return null;
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -888,8 +887,7 @@ public sealed class ChildSessions(IFileSystem fileSystem, IProcessIdentity ident
         {
             if (_file is { } file)
             {
-                sessions._fileSystem.DeleteFile(file);
-                RecordedSystems.Remove(sessions._fileSystem, file);
+                RecordedSystems.RemoveWithRecord(sessions._fileSystem, file);
                 _file = null;
             }
         }

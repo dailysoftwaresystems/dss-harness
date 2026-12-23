@@ -590,7 +590,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (Kind(orchestrator.DeletionMarkFile, DeletionMarkKind) != PathKind.None)
         {
-            _fileSystem.DeleteFile(orchestrator.DeletionMarkFile);
+            Remove(orchestrator.DeletionMarkFile);
         }
     }
 
@@ -1536,6 +1536,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         return new Flow.FlowStepsLog(_fileSystem, orchestrator.StepsFile, Told, Clock);
     }
 
+    /// <summary>Removes one file of the store's, once no other program's open of it forbids that (<see cref="FileHolds.RemoveRecord"/>).</summary>
+    private void Remove(string path) => FileHolds.RemoveRecord(_fileSystem, path, Told, Clock);
+
     /// <summary>Says a wait for another program to let go of a record of the run.</summary>
     private void Told(Waiting.WaitTold told) => _output.Info(Hosts.ToolPackage.Id, told.Line());
 
@@ -2149,6 +2152,37 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             () => Told(JsonStateFile.Read<RunOwner>(_fileSystem, ownerFile), ownerFile));
     }
 
+    /// <summary>
+    /// <see cref="ReadOwner(string, string)"/> for a change made from what it reads - a claim, a record kept only by its
+    /// owner, the owner's removal - which its caller makes under a lock of its own, none of the store's sections: read once no
+    /// other program holds the file, as a read inside a section is (<see cref="Door{TRead}"/>).
+    /// </summary>
+    /// <param name="ownerFile">The owner file.</param>
+    /// <param name="what">What the file is, as a refusal names it.</param>
+    /// <exception cref="HarnessException">The owner cannot be read as one (<see cref="HarnessExit.Refused"/>).</exception>
+    public RunOwner? ReadOwnerToChange(string ownerFile, string what)
+        => FileHolds.OrAtOnce(() => InAChange(() => ReadOwner(ownerFile, what)), () => ReadOwner(ownerFile, what));
+
+    /// <summary><paramref name="work"/> with every read of it one a change is made from: inside the section around it, else as inside one with no stop but the work's.</summary>
+    private T InAChange<T>(Func<T> work)
+    {
+        if (_within.Value is not null)
+        {
+            return work();
+        }
+
+        _within.Value = new SectionHeld(CancellationToken.None);
+
+        try
+        {
+            return work();
+        }
+        finally
+        {
+            _within.Value = null;
+        }
+    }
+
     /// <summary><paramref name="owner"/>, as <paramref name="ownerFile"/> holds it, told its system where the file beside it says one.</summary>
     private RunOwner? Told(RunOwner? owner, string ownerFile)
         => owner is not null && RecordedSystems.Read(_fileSystem, ownerFile).Of(owner) is { } system ? owner with { System = system } : owner;
@@ -2191,12 +2225,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(ownerFile);
 
-        if (_fileSystem.KindOf(ownerFile) == PathKind.File)
-        {
-            _fileSystem.DeleteFile(ownerFile);
-        }
-
-        RecordedSystems.Remove(_fileSystem, ownerFile);
+        RecordedSystems.RemoveWithRecord(_fileSystem, ownerFile, Told, Clock);
     }
 
     /// <summary>
@@ -2667,7 +2696,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         try
         {
-            _fileSystem.DeleteFile(orchestrator.StopFile);
+            Remove(orchestrator.StopFile);
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
@@ -2769,7 +2798,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
             if (answers.Count == 0 && amendments.Count == 0)
             {
-                _fileSystem.DeleteFile(orchestrator.InboxFile);
+                Remove(orchestrator.InboxFile);
             }
             else
             {
@@ -3456,8 +3485,12 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     /// Whether the lookups on disk of the graph the manifest names are the ones the sync keeps, where the manifest's files did
     /// not change and it was not linked again: their record is left there where the manifest is written as it was made.
     /// </param>
+    /// <param name="held">
+    /// Told the manifest written, and the one on disk it was written over where it was looked at, inside the same section: where the views that stood
+    /// on the one before are moved onto it, so no other process reads a view that stands on a base the disk no longer holds.
+    /// </param>
     /// <returns>The manifest written: <paramref name="made"/> kept, or made again over the one on disk.</returns>
-    public Codebase.CodeGraphManifest WriteGraphManifest(OrchestratorLayout orchestrator, Codebase.CodeGraphManifest made, Codebase.CodeGraphManifest? followed, IReadOnlyCollection<string>? changed, Func<string, FileStanding?> standingOf, DateTime? since, out string? unread, out string? unfollowed, bool lookupsKept = false)
+    public Codebase.CodeGraphManifest WriteGraphManifest(OrchestratorLayout orchestrator, Codebase.CodeGraphManifest made, Codebase.CodeGraphManifest? followed, IReadOnlyCollection<string>? changed, Func<string, FileStanding?> standingOf, DateTime? since, out string? unread, out string? unfollowed, bool lookupsKept = false, Action<Codebase.CodeGraphManifest, Codebase.CodeGraphManifest?>? held = null)
     {
         ArgumentNullException.ThrowIfNull(orchestrator);
         ArgumentNullException.ThrowIfNull(made);
@@ -3501,7 +3534,9 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
                     journal => (over?.Manifest ?? made) with { Journal = journal },
                     manifest => Write(orchestrator.GraphManifestFile, GraphManifestKind, manifest, manifest.Problem(), told: false));
 
-                return (whole ?? follows!.Value.Manifest, written, unfollowedLine);
+                var manifest = whole ?? follows!.Value.Manifest;
+                held?.Invoke(manifest, onDisk);
+                return (manifest, written, unfollowedLine);
             },
             CancellationToken.None);
 
@@ -3644,7 +3679,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (_fileSystem.StandsAtNameOrUnlooked(files.Journal))
         {
-            _fileSystem.DeleteFile(files.Journal);
+            Remove(files.Journal);
         }
 
         _journalsLeft[files.Journal] = new(record.Writing, named, null);
@@ -3664,14 +3699,14 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
 
         if (_fileSystem.StandsAtNameOrUnlooked(files.Record))
         {
-            _fileSystem.DeleteFile(files.Record);
+            Remove(files.Record);
         }
 
         try
         {
             if (_fileSystem.StandsAtNameOrUnlooked(files.Journal))
             {
-                _fileSystem.DeleteFile(files.Journal);
+                Remove(files.Journal);
             }
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -3685,7 +3720,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         if (_fileSystem.StandsAtNameOrUnlooked(path))
         {
-            _fileSystem.DeleteFile(path);
+            Remove(path);
         }
     }
 
@@ -3903,7 +3938,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
         {
             try
             {
-                _fileSystem.DeleteFile(aside);
+                Remove(aside);
             }
             catch (Exception ex) when (KnownCauses.FileFailure(ex))
             {
@@ -4079,7 +4114,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     {
         try
         {
-            _fileSystem.DeleteFile(mark);
+            Remove(mark);
         }
         catch (Exception ex) when (ex is FileNotFoundException or DirectoryNotFoundException)
         {
@@ -4206,7 +4241,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
                 return true;
             }
 
-            _fileSystem.DeleteFile(file);
+            Remove(file);
         }
 
         return false;
@@ -4255,7 +4290,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
                 {
                     if (_store._fileSystem.StandsAtNameOrUnlooked(File))
                     {
-                        _store._fileSystem.DeleteFile(File);
+                        _store.Remove(File);
                     }
 
                     return 0;
@@ -4646,6 +4681,25 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
     }
 
     /// <summary>
+    /// The base's manifest and the view of <paramref name="agent"/>'s worktree as one reading, inside the journal's section, where no process
+    /// writes either: a manifest is written there with the views that stood on the one before moved onto it (<see cref="WriteGraphManifest"/>).
+    /// </summary>
+    /// <param name="orchestrator">The run's orchestrator.</param>
+    /// <param name="agent">The agent.</param>
+    /// <param name="cancellationToken">Ends the wait for another process's section.</param>
+    /// <returns>Each, null where there is none or it does not read, and why the first of them there does not.</returns>
+    internal (Codebase.CodeGraphManifest? Manifest, Codebase.CodeGraphView? View, HarnessException? Unread) ReadGraphViewOnItsBase(OrchestratorLayout orchestrator, string agent, CancellationToken cancellationToken)
+        => WhileHeld(
+            orchestrator.GraphJournalFile,
+            () =>
+            {
+                var manifest = ReadGraphManifestOrNull(orchestrator, out var unread);
+                var view = ReadGraphViewOrNull(orchestrator, agent, out var refused);
+                return (manifest, view, unread ?? refused);
+            },
+            cancellationToken);
+
+    /// <summary>
     /// Writes the view of the run's codebase graph of an agent's worktree whole, on one line, after every extract it names,
     /// inside the journal's section: over the base it stands on where that is the base's manifest on disk - told by the
     /// writings this process last left or read of it (<see cref="GraphManifestStands"/>), else a read - and otherwise rebased
@@ -4810,7 +4864,7 @@ public sealed class OrchestrationStore(IFileSystem fileSystem, IHarnessOutput ou
             {
                 if (_fileSystem.StandsAtNameOrUnlooked(orchestrator.GraphViewFile(agent)))
                 {
-                    _fileSystem.DeleteFile(orchestrator.GraphViewFile(agent));
+                    Remove(orchestrator.GraphViewFile(agent));
                 }
 
                 if (ViewsIndexUnkeptHeld(orchestrator, () => KeepGraphViewNamingHeld(orchestrator, agent, null)) is { } unkept)

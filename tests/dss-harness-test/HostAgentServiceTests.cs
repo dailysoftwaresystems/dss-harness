@@ -1635,7 +1635,9 @@ public sealed class HostAgentServiceTests
             error.Stall();
             input.Fail(new IOException("the input broke."));
             await cancelled.Task.WaitAsync(TestBound.Hang, cancellationToken);
-            stopped.Cancel();
+
+            // On another thread: what hears the stop may write on the thread that raises it, and the writer holds it there.
+            _ = stopped.CancelAsync();
 
             Assert.Equal(HarnessExit.Cancelled, await lastResort.Ended.WaitAsync(TestBound.Hang, cancellationToken));
             Assert.True(lastResort.Asked);
@@ -1684,8 +1686,9 @@ public sealed class HostAgentServiceTests
         {
             await started.Task.WaitAsync(TestBound.Hang, cancellationToken);
 
-            // The agent is stopped, as the hang-up of its session stops it, its run still going.
-            stopped.Cancel();
+            // The agent is stopped, as the hang-up of its session stops it, its run still going - on another thread: what hears
+            // the stop may write on the thread that raises it, and the writer holds it there.
+            _ = stopped.CancelAsync();
 
             // The agent's last lines are handed to the machine that asked, both as one write, and it holds them.
             await error.Held.WaitAsync(TestBound.Hang, cancellationToken);
@@ -1847,13 +1850,13 @@ public sealed class HostAgentServiceTests
 
         public override Task WriteAsync(string? value)
         {
-            _read.Wait();
+            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
             return base.WriteAsync(value);
         }
 
         public override Task FlushAsync(CancellationToken cancellationToken)
         {
-            _read.Wait();
+            Assert.True(_read.Wait(TestBound.Hang), "what was written was never read");
             return base.FlushAsync(cancellationToken);
         }
     }
@@ -1938,7 +1941,7 @@ public sealed class HostAgentServiceTests
             }
 
             _held.TrySetResult();
-            _take.Wait();
+            Assert.True(_take.Wait(TestBound.Hang), "what was written was never taken");
             Note("taken");
             _taken.TrySetResult();
 

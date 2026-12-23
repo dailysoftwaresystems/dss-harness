@@ -49,7 +49,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <exception cref="HarnessException">
     /// The configuration file could not be read - a file failure the harness met, in the code its one owner gives it
     /// (<see cref="KnownCauses.OfADirectory"/>, <see cref="HarnessExit.FileFailed"/>) - or is none git reads
-    /// (<see cref="HarnessExit.CommandFailed"/>): either the repository's own (<see cref="HarnessException.OneDirectorys"/>).
+    /// (<see cref="GitFailure.Exit"/>): either the repository's own (<see cref="HarnessException.OneDirectorys"/>).
     /// </exception>
     public static AgentRepositoryMark? Read(IFileSystem fileSystem, string tree, Func<string, bool> workWrites)
     {
@@ -111,7 +111,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="tree">The marked repository's root.</param>
     /// <param name="workWrites">Whether any live launch's work may write a place, whole (<see cref="GitDirectoryPins.WorkWrites"/>): the main checkout's own mark is read by it.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    /// <exception cref="HarnessException">git could not be asked (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">git could not be asked (<see cref="GitFailure.Exit"/>).</exception>
     public async Task<string?> NotLentAsync(IGitClient gitClient, IFileSystem fileSystem, string tree, Func<string, bool> workWrites, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
@@ -172,7 +172,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">
     /// git could not say, or answered a common directory no reader can tell, which is never trimmed into another
-    /// (<see cref="CommonDirectoryAsync"/>, <see cref="HarnessExit.CommandFailed"/>).
+    /// (<see cref="CommonDirectoryAsync"/>, <see cref="GitFailure.Exit"/>).
     /// </exception>
     public static Task<string> ObjectsOfAsync(IGitClient gitClient, IFileSystem fileSystem, string mainCheckout, CancellationToken cancellationToken)
     {
@@ -197,7 +197,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">
     /// git could not say, or answered a place no reader can tell - no whole path, or a form Windows reads as another place -
-    /// which is never trimmed into another (<see cref="HarnessExit.CommandFailed"/>).
+    /// which is never trimmed into another (<see cref="GitFailure.Exit"/>).
     /// </exception>
     public static async Task<string> CommonDirectoryAsync(IGitClient gitClient, string tree, string asked, CancellationToken cancellationToken)
     {
@@ -209,8 +209,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
         return answer.Succeeded && answer.OutputLines is [var common]
             ? GitClient.Placed(common, $"for the common directory of '{tree}'", GitPlaceRemedy.Moving("that git directory"))
-            : throw new HarnessException(
-                HarnessExit.CommandFailed,
+            : throw GitFailure.Of(
                 $"Where the repository of '{ReportText.Printable(tree)}' {asked} could not be read: {answer.FailureSentence}");
     }
 
@@ -226,7 +225,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
     /// <param name="tree">The repository's root.</param>
     /// <param name="objects">The object directory.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    /// <exception cref="HarnessException">git could not say (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">git could not say (<see cref="GitFailure.Exit"/>).</exception>
     public static async Task<bool> BorrowsAsync(IGitClient gitClient, string tree, string objects, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(gitClient);
@@ -237,8 +236,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
 
         if (!counted.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"Which objects the repository at '{ReportText.Printable(tree)}' borrows could not be read: {counted.FailureSentence}");
         }
 
@@ -256,7 +254,7 @@ public sealed record AgentRepositoryMark(string MainCheckout, string Agent)
         => entries.LastOrDefault(entry => entry.Value is not null && string.Equals(entry.Name, name, StringComparison.Ordinal))?.Value ?? string.Empty;
 
     /// <summary>The refusal of a configuration file of the repository at <paramref name="tree"/> that is none git reads, saying <paramref name="why"/>.</summary>
-    private static HarnessException Unread(string tree, string why) => new(HarnessExit.CommandFailed, UnreadWords(tree, ReportText.Sentence(why))) { OneDirectorys = true };
+    private static HarnessException Unread(string tree, string why) => GitFailure.Of(UnreadWords(tree, ReportText.Sentence(why)), oneDirectorys: true);
 
     /// <summary>What a configuration file of the repository at <paramref name="tree"/> that could not be read says, <paramref name="why"/> a sentence.</summary>
     private static string UnreadWords(string tree, string why) => $"The configuration of the repository at '{ReportText.Printable(tree)}' could not be read: {why}";

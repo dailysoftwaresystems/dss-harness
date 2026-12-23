@@ -1832,7 +1832,10 @@ public sealed partial class LegRunServiceTests
             });
 
         Assert.Equal(HarnessExit.Success, outcome.ExitCode);
-        Assert.Equal(new ProcessIsolation(mechanism, IsolationProfile.Nothing), inside);
+
+        // The step's own, neither built again nor another's: beside them it holds what its leg says of a command's line.
+        Assert.Same(mechanism, inside?.Mechanism);
+        Assert.Same(IsolationProfile.Nothing, inside?.Profile);
         Assert.Equal([temp.Path], held.Asked);
         Assert.Equal([[]], held.Writes);
         Assert.Null(PhaseIsolation.Current);

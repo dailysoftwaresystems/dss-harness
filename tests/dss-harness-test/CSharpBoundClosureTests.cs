@@ -513,6 +513,74 @@ public sealed class CSharpBoundClosureTests
     }
 
     /// <summary>
+    /// Whether a member answers an interface is the same asked alone, first or last: of a base's member a type built on it maps, an
+    /// override of an answer below the type that maps it and none beside it, a type of source two others are built on, a
+    /// structure, an interface's own default, a static member, a nested type - of code outside the repository and of every
+    /// interface alike. And one asked of a sealed type makes nothing of any other: its cost is the same whatever is declared beside.
+    /// </summary>
+    [Fact]
+    public void WhetherAMemberAnswersAnInterface_IsToldOfItsTypesTreeAlone_TheSameWhicheverIsAskedFirst()
+    {
+        const string Types = """
+            public class Based { public void Dispose() { } public virtual void Close() { } public virtual void Other() { } }
+            public interface IClose { void Close(); }
+            public class Maps : Based, System.IDisposable, IClose { }
+            public class Under : Maps { public override void Close() { } public override void Other() { } }
+            public class Beside : Based { public override void Close() { } }
+            public abstract class Runs : System.IDisposable { public abstract void Dispose(); }
+            public sealed class RunsOn : Runs { public override void Dispose() { } public void Close() { } }
+            public struct Held : System.IDisposable { public void Dispose() { } public void Close() { } }
+            public interface IOwn : System.IDisposable { void System.IDisposable.Dispose() { } void Mine(); }
+            public sealed class Alone : IClose { public void Close() { } public void Dispose() { } }
+            public readonly struct Said : System.IParsable<Said> { public static Said Parse(string text, System.IFormatProvider? by) => default; public static bool TryParse(string? text, System.IFormatProvider? by, out Said said) { said = default; return true; } public static void Not() { } }
+            public static class Around { public sealed class In : System.IDisposable { public void Dispose() { } public void Not() { } } }
+            """;
+        var framework = Microsoft.CodeAnalysis.MetadataReference.CreateFromFile(typeof(object).Assembly.Location);
+        var compilation = Compiled(Types);
+        Assert.Empty(compilation.GetDiagnostics(TestContext.Current.CancellationToken).Where(one => one.Severity == Microsoft.CodeAnalysis.DiagnosticSeverity.Error));
+        var members = compilation.GetSymbolsWithName(_ => true, Microsoft.CodeAnalysis.SymbolFilter.Type, TestContext.Current.CancellationToken).OfType<Microsoft.CodeAnalysis.INamedTypeSymbol>()
+            .SelectMany(type => type.GetMembers()).Where(member => member is Microsoft.CodeAnalysis.IMethodSymbol { MethodKind: not Microsoft.CodeAnalysis.MethodKind.Constructor }).ToList();
+
+        Assert.Equal(
+            ["Around.In.Dispose()", "Based.Dispose()", "Held.Dispose()", "IOwn.System.IDisposable.Dispose()", "Runs.Dispose()", "RunsOn.Dispose()", "Said.Parse(string, System.IFormatProvider?)", "Said.TryParse(string?, System.IFormatProvider?, out Said)"],
+            Asked(members, outside: true));
+        Assert.Equal(
+            ["Alone.Close()", "Around.In.Dispose()", "Based.Close()", "Based.Dispose()", "Held.Dispose()", "IOwn.System.IDisposable.Dispose()", "Runs.Dispose()", "RunsOn.Dispose()", "Said.Parse(string, System.IFormatProvider?)", "Said.TryParse(string?, System.IFormatProvider?, out Said)", "Under.Close()"],
+            Asked(members, outside: false));
+
+        foreach (var outside in new[] { true, false })
+        {
+            var asked = Asked(members, outside);
+            Assert.Equal(asked, Asked([.. members.AsEnumerable().Reverse()], outside));
+            Assert.Equal(asked, members.Where(member => new CSharpBases([compilation.Assembly]).AnswersAnInterface(member, outside)).Select(Said).Order(StringComparer.Ordinal));
+        }
+
+        Assert.Equal(Cost(1), Cost(40));
+
+        IReadOnlyList<string> Asked(IReadOnlyList<Microsoft.CodeAnalysis.ISymbol> order, bool outside)
+        {
+            var bases = new CSharpBases([compilation.Assembly]);
+            return [.. order.Where(member => bases.AnswersAnInterface(member, outside)).Select(Said).Order(StringComparer.Ordinal)];
+        }
+
+        static string Said(Microsoft.CodeAnalysis.ISymbol member) => member.ToDisplayString();
+
+        long Cost(int beside)
+        {
+            var made = Compiled(Types + string.Concat(Enumerable.Range(0, beside).Select(at => $"public class More{at} : Based, System.IDisposable {{ public void Run{at}() {{ }} }}\n")));
+            var member = made.GetTypeByMetadataName("Alone")!.GetMembers("Dispose").Single();
+            return DssHarness.Core.Work.Counted(() => Assert.False(new CSharpBases([made.Assembly]).AnswersAnInterface(member, outside: true)));
+        }
+
+        Microsoft.CodeAnalysis.CSharp.CSharpCompilation Compiled(string text)
+            => Microsoft.CodeAnalysis.CSharp.CSharpCompilation.Create(
+                "types",
+                [Microsoft.CodeAnalysis.CSharp.CSharpSyntaxTree.ParseText("#nullable enable\n" + text, cancellationToken: TestContext.Current.CancellationToken)],
+                [framework],
+                new Microsoft.CodeAnalysis.CSharp.CSharpCompilationOptions(Microsoft.CodeAnalysis.OutputKind.DynamicallyLinkedLibrary));
+    }
+
+    /// <summary>
     /// A call of another project's member is bound to its declaration in that project's file, through the referencing build's
     /// compilation of it - where that file is not bound again, to the node its record holds of the assembly the member is of.
     /// </summary>

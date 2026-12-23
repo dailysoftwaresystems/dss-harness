@@ -40,6 +40,14 @@ public interface IGitClient
     Task<string?> GetRepositoryRootAsync(string directory, CancellationToken cancellationToken = default);
 
     /// <summary>
+    /// <see cref="GetRepositoryRootAsync"/>, and how far below that root <paramref name="directory"/> is, as <see cref="GitLocation.Prefix"/> tells it, by one git for both.
+    /// </summary>
+    /// <param name="directory">The directory git is asked in.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    /// <exception cref="HarnessException">As <see cref="GetRepositoryRootAsync"/>.</exception>
+    Task<(string Root, string Prefix)?> GetRepositoryRootAndPrefixAsync(string directory, CancellationToken cancellationToken = default);
+
+    /// <summary>
     /// The top of the work tree git tells of at <paramref name="directory"/>, read as <see cref="GetRepositoryRootAsync"/>
     /// reads it, or <see langword="null"/> where it is inside no repository or git tells of no work tree there - a bare
     /// repository, or a git directory itself, which git answers by refusing to run outside a work tree or, before 2.25, by
@@ -67,12 +75,12 @@ public interface IGitClient
     /// <summary>
     /// <see cref="GetMainWorktreeAsync(string, CancellationToken)"/> for whoever asked git for the top of the work tree at
     /// <paramref name="directory"/> already: where git lists that very place as the main worktree, it is the main checkout,
-    /// and git is asked nothing more of it.
+    /// and git is asked nothing more of it. With it comes the list of the repository's worktrees it was told from, so whoever needs both asks git once; null as there.
     /// </summary>
     /// <param name="directory">The directory git is asked in.</param>
     /// <param name="top">The top of the work tree at <paramref name="directory"/>, as <see cref="GetRepositoryRootAsync"/> answered it.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    Task<GitWorktree?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default);
+    Task<(GitWorktree Main, GitWorktreeList Listed)?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default);
 
     /// <summary>Whether the work tree has uncommitted changes, including untracked files.</summary>
     /// <exception cref="HarnessException">git could not read the status.</exception>
@@ -554,7 +562,7 @@ public interface IGitClient
     /// left out by the one that reads them.
     /// </summary>
     /// <param name="directory">The repository.</param>
-    /// <param name="from">The commit the count starts after.</param>
+    /// <param name="from">The commit the count starts after; null for every commit <paramref name="to"/> stands on.</param>
     /// <param name="to">The commit it counts to.</param>
     /// <param name="paths">The paths counted, from the tree's root with forward separators.</param>
     /// <param name="comparison">
@@ -565,7 +573,7 @@ public interface IGitClient
     /// <exception cref="HarnessException">git could not walk the history.</exception>
     Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
-        string from,
+        string? from,
         string to,
         IReadOnlyList<string> paths,
         StringComparison comparison,
@@ -996,7 +1004,7 @@ public interface IGitClient
     /// <param name="into">A directory of the caller's own, made where it is not there.</param>
     /// <param name="cancellationToken">Cancels the git process.</param>
     /// <exception cref="HarnessException">
-    /// git could not pack it (<see cref="HarnessExit.CommandFailed"/>); or its file could not be written - git writes the
+    /// git could not pack it (<see cref="GitFailure.Exit"/>); or its file could not be written - git writes the
     /// pack to its output, and this client writes it to the file as it comes - a file failure the harness met, said naming
     /// the file in its code (<see cref="HarnessExit.FileFailed"/>), never git's.
     /// </exception>
@@ -1091,6 +1099,15 @@ public interface IGitClient
     /// <param name="cancellationToken">Cancels the git processes.</param>
     /// <exception cref="HarnessException">git failed on a file that is there, or answered what this build cannot read.</exception>
     Task<IReadOnlyList<string?>> HashWorkingFilesAsync(string directory, IReadOnlyList<string> paths, CancellationToken cancellationToken = default);
+
+    /// <summary>
+    /// Makes a repository in <paramref name="directory"/> itself, by a <c>git init</c> started there. The one way the tool makes one: a git that makes its repository looks for
+    /// none, so it is not refused for the main checkout around it, where git cannot be told to stop at the worktrees root (<see cref="GitCeilings"/>).
+    /// </summary>
+    /// <param name="directory">The directory, which is there.</param>
+    /// <param name="arguments">git's arguments, <c>init</c> among them.</param>
+    /// <param name="cancellationToken">Stops git.</param>
+    Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default);
 
     /// <summary>Runs an arbitrary git subcommand, returning its exit code and output.</summary>
     Task<GitCommandResult> RunAsync(

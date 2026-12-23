@@ -281,8 +281,42 @@ public sealed partial class FlowCoordinator
         public IEnumerable<(string What, string Kept, string Read)> StandingBeside()
         {
             var stands = run.IssuesStanding;
-            return [.. run._kept.Triages.Select(triage => ($"what stands for the issue of {triage.Spelling}", stands.By(triage)?.Spelling ?? "none", run.StandsAs(triage)?.Spelling ?? "none"))];
+            var titles = new StandingIssues();
+
+            foreach (var triage in run._kept.Triages)
+            {
+                run.KeepAsOne(titles, triage);
+            }
+
+            return
+            [
+                .. run._kept.Triages.Select(triage => ($"what stands for the issue of {triage.Spelling}", stands.By(triage)?.Spelling ?? "none", run.StandsAs(triage)?.Spelling ?? "none")),
+                .. run._kept.Triages.Where(triage => triage.Issue is not null).Select(triage => ($"the titles of the issue of {triage.Spelling}", stands.TitlesOf(triage.Issue!.Key()), titles.TitlesOf(triage.Issue.Key()))),
+            ];
         }
+
+        /// <summary>
+        /// The steps whose stopping issues are all settled, one of them fixed, that were not sent back, though the run looked at what
+        /// turned: none, for whatever settles an issue has its step looked at (<see cref="RunTheReportersAgain"/>). None is said of
+        /// what turned since.
+        /// </summary>
+        public IReadOnlyList<string> LeftStopped()
+        {
+            var turning = run.NamedAround(run._stopsTurned).Select(triage => triage.RaisedBy).Concat(run._stoppedTurned).OfType<FlowInstance>().ToHashSet<FlowInstance>(ReferenceEqualityComparer.Instance);
+
+            return
+            [
+                .. run._kept.Triages.Select(triage => triage.RaisedBy).OfType<FlowInstance>().Distinct<FlowInstance>(ReferenceEqualityComparer.Instance)
+                    .Where(reporter => !turning.Contains(reporter) && !run._kept.Stopping(reporter).Any(run.MayStillFix) && run.FixedSince(reporter) is not null)
+                    .Select(reporter => reporter.Spelling),
+            ];
+        }
+
+        /// <summary>Each issue the run took as it tells it (<c>{run.preExisting}</c>), in one order.</summary>
+        public IReadOnlyList<string> IssuesTold => [.. run._tally.Select(run.Said).OfType<string>().Order(StringComparer.Ordinal)];
+
+        /// <summary>The id the run tells the issue <paramref name="triage"/> took by; null while it took none.</summary>
+        public string? ToldBy(FlowInstance triage) => run._tally.PlaceOf(triage) is { } at ? run._tally[at].Id : null;
 
         /// <summary>Whether an issue the run took is undecided or being fixed (<see cref="IssuesUndecided"/>), every triage judged anew.</summary>
         public bool IssuesUndecidedAnew => run._kept.Triages.Any(run.MayStillFix);

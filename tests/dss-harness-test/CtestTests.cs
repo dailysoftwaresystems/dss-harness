@@ -23,6 +23,8 @@ public sealed class CtestTests
     [InlineData("ctest.sh", "No tests were found!!!", false)]
     [InlineData("ctest", "the test printed 'No tests were found!!!' and failed", false)]
     [InlineData("ctest", "No tests were found!!!\n50% tests passed, 1 tests failed out of 2", false)]
+    [InlineData("ctest", "No tests were found!!!\n100% tests passed, 0 tests failed out of 2", false)]
+    [InlineData("ctest", "No tests were found!!!\n100% tests passed out of 2", false)]
     [InlineData("ctest", "", false)]
     [InlineData("dart", "No tests were found!!!", false)]
     public void FoundNone_ReadsCtestsOwnLine(string runner, string output, bool foundNone)

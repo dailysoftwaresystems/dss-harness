@@ -318,7 +318,7 @@ public sealed class PytestShardsTests : IDisposable, IListsItsFixture<PytestShar
         tests = code switch
         {
             "held" => tests with { Files = new Held(tests.Files, _temp.Combine(conftest!)) },
-            "unlisted" => tests with { Listed = _ => throw new HarnessException(HarnessExit.CommandFailed, "git could not list them.") },
+            "unlisted" => tests with { Listed = _ => throw DssHarness.Core.Git.GitFailure.Of("git could not list them.") },
             "nested" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName(Path.GetDirectoryName(conftest)!.Replace('\\', '/') + "/", IsUtf8: true)]) },
             "linked" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName(Path.GetDirectoryName(conftest)!.Replace('\\', '/'), IsUtf8: true)]) },
             "latin-file" => tests with { Listed = _ => Task.FromResult<IReadOnlyList<Core.Git.GitName>>([new Core.Git.GitName("tests/\uFFFD.py", IsUtf8: false) { Quoted = "tests/\\351.py" }]) },

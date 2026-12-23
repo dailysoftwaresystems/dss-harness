@@ -1,5 +1,6 @@
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
+using DssHarness.Core.Git;
 using DssHarness.Core.Output;
 using DssHarness.Core.Results;
 
@@ -171,7 +172,7 @@ internal static class SyncRefusals
     /// What git answers asked in the tree at <paramref name="root"/> as it is read for its copies - what it ignores, whether a
     /// rule still covers a path, its HEAD and history, its status, where its repository keeps what it packs, a pack of its
     /// history, whether it holds the commit a copy's HEAD names - through the one owner of git asked there: git's failure,
-    /// as the git client raises it (<see cref="HarnessExit.CommandFailed"/>), refuses the copy, its words kept whole
+    /// as the git client raises it (<see cref="GitFailure.Exit"/>), refuses the copy, its words kept whole
     /// (<see cref="GitAnsweredAsync"/>) - no command the copy was for failed; every other failure passes as it was raised.
     /// Every ask of git in the tree for its copies goes through it, so none keeps a try of its own.
     /// </summary>
@@ -187,7 +188,7 @@ internal static class SyncRefusals
     /// (<see cref="LocalSyncTransport"/>'s): making it a repository, reading its history, whether it is a repository of its
     /// own, taking the history it was sent - the pack indexed, its HEAD moved, the commit and all it names held after - and
     /// its index - through the one owner of git run there: git's failure, as the git client raises it
-    /// (<see cref="HarnessExit.CommandFailed"/>), is what stands in the copy's way, refused naming the copy with git's words
+    /// (<see cref="GitFailure.Exit"/>), is what stands in the copy's way, refused naming the copy with git's words
     /// (<see cref="GitAnsweredAsync"/>) - no command the copy was for failed, and the same run meets it again; every other failure
     /// passes as it was raised. Every git run on a copy goes through it, here or at a host's agent alike, so none keeps a
     /// try of its own.
@@ -200,7 +201,7 @@ internal static class SyncRefusals
         => GitAnsweredAsync(run, $"The copy at '{root}' cannot be made until git answers there.");
 
     /// <summary>
-    /// What <paramref name="git"/> answers, git's failure (<see cref="HarnessExit.CommandFailed"/>) refusing the copy it was
+    /// What <paramref name="git"/> answers, git's failure (<see cref="HarnessException.GitFailed"/>) refusing the copy it was
     /// for, its words kept whole and <paramref name="until"/> after them (<see cref="Unmade"/>); every other failure passes as
     /// it was raised. The one reading of git's failure as a copy is made, in the tree (<see cref="AskedOfTheTreeAsync"/>) and
     /// on the copy (<see cref="RunOnTheCopyAsync"/>) alike.
@@ -215,7 +216,7 @@ internal static class SyncRefusals
         {
             return await git().ConfigureAwait(false);
         }
-        catch (HarnessException ex) when (ex.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.GitFailed)
         {
             throw Unmade($"{ReportText.Sentence(ex.Message)} {until}", ex);
         }

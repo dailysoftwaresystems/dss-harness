@@ -59,7 +59,7 @@ public sealed partial class GitClient
         // An older git ends well though it could not write a file it was told to.
         return _fileSystem.IsFileOrRaise(WrittenAt(written, path))
             ? WrittenAt(written, path)
-            : throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git wrote no '{path}'.");
+            : throw GitFailure.Of($"Could not {what}: git wrote no '{path}'.");
     }
 
     /// <summary>

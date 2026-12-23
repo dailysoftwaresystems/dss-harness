@@ -200,7 +200,7 @@ public sealed class MxcProcessContainerTests
             Environment = [new("npm_config_cache", @"C:\c\npm"), new("CARGO_HOME", @"C:\c\cargo")],
         };
 
-        var (program, arguments) = mechanism.Command(profile, @"C:\Program Files\Git\cmd\git.exe", ["add", "a.txt"]);
+        var (program, arguments, _) = mechanism.Command(profile, @"C:\Program Files\Git\cmd\git.exe", ["add", "a.txt"]);
 
         Assert.Equal((@"C:\tools\dotnet.exe", "mxc", "1.0.1"), (program, mechanism.Name, mechanism.Version));
         Assert.Equal(
@@ -652,6 +652,16 @@ public sealed class MxcProcessContainerTests
 
         Assert.Equal((0, "visible"), (visible.ExitCode, visible.StandardOutput));
         Assert.Equal(["secret", "known", "Host *", "secret", "secret"], await Task.WhenAll(hidden.Select(file => File.ReadAllTextAsync(file, Token))));
+    }
+
+    /// <summary>Every kind of hidden place is read, listed and written by no command inside, started as a leg starts one (<see cref="RealIsolation.KeepsEveryHiddenPlaceAsync"/>).</summary>
+    [Fact]
+    public async Task OnWindows_ACommandInside_ReadsListsAndWritesNoHiddenPlaceOfAnyKind_ForReal()
+    {
+        var version = Supported();
+        using var temp = new TempDirectory();
+
+        await RealIsolation.KeepsEveryHiddenPlaceAsync(temp, new FixedIsolationPlatform(IsolationAvailability.Of(new MxcProcessContainer(version, (CliRunner.CliProgram, [])))));
     }
 
     /// <summary>

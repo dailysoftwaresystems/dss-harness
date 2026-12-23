@@ -62,6 +62,9 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// <summary>Reads the run's records - the agent a step works in, and the folds and commits its ledger attributes to an item.</summary>
     protected OrchestrationStore Store => store;
 
+    /// <summary>Says what the step cannot say in its own output.</summary>
+    private IHarnessOutput Says => output;
+
     /// <summary>Reads and writes the files of the tree a step works in.</summary>
     protected IFileSystem Files => fileSystem;
 
@@ -80,10 +83,55 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     public abstract string Type { get; }
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// What the step asks for itself around its legs - what its item changed, a copy for them - and git gave no answer to, or
+    /// the system had no room to start, ends it unmeasured, to be run again (<see cref="Unanswered.Ending"/>): never as a
+    /// red leg, whose code git's failure may share and whose mending would be asked of an agent. Only until its legs have told
+    /// what they reached: from then on the step ends by that, and what the machine does not answer after is said beside it.
+    /// </remarks>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
+        var told = new LegsTold();
+
+        try
+        {
+            return await RunAskedAsync(run, told, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception raised) when (!told.Any && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        {
+            throw ending;
+        }
+    }
+
+    /// <summary>Whether a leg of the step has told what it reached.</summary>
+    private sealed class LegsTold
+    {
+        /// <summary>One has: nothing the step meets after is read as none of it having run.</summary>
+        public bool Any { get; set; }
+    }
+
+    /// <summary>
+    /// What <paramref name="asked"/> answers once the step's legs have told what they reached, or why the machine did not
+    /// answer it (<see cref="Unanswered"/>): their results stand whatever is not known after them. Anything else is raised.
+    /// </summary>
+    private static async Task<(T? Answer, string? Untold)> AfterTheLegsAsync<T>(Func<Task<T?>> asked)
+        where T : class
+    {
+        try
+        {
+            return (await asked().ConfigureAwait(false), null);
+        }
+        catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is not null)
+        {
+            return (null, HarnessException.CauseOf(raised));
+        }
+    }
+
+    /// <summary>The step, from its place to its legs' end (<see cref="RunAsync"/>).</summary>
+    private async Task<FlowStepResult> RunAskedAsync(FlowStepRun run, LegsTold told, CancellationToken cancellationToken)
+    {
         var (place, context) = await PlaceOfAsync(run, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var tree = place.Repository;
@@ -108,9 +156,9 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         // What config.json is to hold is written, and a person's answer to it taken, before any leg runs again.
         if (outputs is not null && run.Step.In is null
             && (await outputs.BeganAsync(run, place, context, layout, cancellationToken).ConfigureAwait(false)
-                ?? await outputs.Compilers.AnsweredAsync(run, place, context, layout, cancellationToken).ConfigureAwait(false)) is { } told)
+                ?? await outputs.Compilers.AnsweredAsync(run, place, context, layout, cancellationToken).ConfigureAwait(false)) is { } answered)
         {
-            return told;
+            return answered;
         }
 
         // What a type asks before any leg runs - a work item's test step, what its item's changes affect - is asked once,
@@ -137,19 +185,19 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         }
         catch (HarnessException refused) when (KnownCauses.Answerable(refused))
         {
-            return FlowStepResult.Refused(refused);
+            return FlowStepResult.Refused(Unanswered.Ending(refused) ?? refused);
         }
 
         if (copy is null)
         {
-            return await RunLegsInAsync(run, place, graphed: true, context, layout, tree, cancellationToken).ConfigureAwait(false);
+            return await RunLegsInAsync(run, place, graphed: true, told, context, layout, tree, cancellationToken).ConfigureAwait(false);
         }
 
         FlowStepResult result;
 
         try
         {
-            result = await RunLegsInAsync(run, place, graphed: false, context, layout, copy.Path, cancellationToken).ConfigureAwait(false);
+            result = await RunLegsInAsync(run, place, graphed: false, told, context, layout, copy.Path, cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ending)
         {
@@ -177,11 +225,11 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
             throw;
         }
 
-        var left = await copy.TakeAwayAsync(cancellationToken).ConfigureAwait(false);
+        var (left, unleft) = await AfterTheLegsAsync(() => copy.TakeAwayAsync(cancellationToken)).ConfigureAwait(false);
 
         if (result.Output is JsonObject said)
         {
-            said["copy"] = new JsonObject { ["path"] = copy.Path, ["left"] = left };
+            said["copy"] = new JsonObject { ["path"] = copy.Path, ["left"] = left ?? unleft };
         }
 
         return result;
@@ -197,11 +245,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
     /// Whether the legs run in the tree the step works in, whose graph the run may keep - each red leg's digest joined to
     /// its declarations; false for legs on a copy of a commit, which no graph of the run is of.
     /// </param>
+    /// <param name="told">Told once a leg has said what it reached.</param>
     /// <param name="context">The repository and its configuration, as the main checkout reads them.</param>
     /// <param name="layout">The run's layout.</param>
     /// <param name="tree">The tree the legs work in.</param>
     /// <param name="cancellationToken">Stops the legs.</param>
-    private async Task<FlowStepResult> RunLegsInAsync(FlowStepRun run, FlowRunPlace place, bool graphed, HarnessContext context, OrchestratorLayout layout, string tree, CancellationToken cancellationToken)
+    private async Task<FlowStepResult> RunLegsInAsync(FlowStepRun run, FlowRunPlace place, bool graphed, LegsTold told, HarnessContext context, OrchestratorLayout layout, string tree, CancellationToken cancellationToken)
     {
         // The legs run as every step of the engine runs them: the isolation their work is held inside decided before
         // anything of the step starts - where it is required and this machine has none, no leg runs - under the step's
@@ -220,7 +269,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         var ran = await _legs.RunAsync(
             request,
             watch,
-            (legIsolation, kept) => RunLegsAsync(run, context, tree, kept, legIsolation, cancellationToken),
+            async (legIsolation, kept) =>
+            {
+                var reached = await RunLegsAsync(run, context, tree, kept, legIsolation, cancellationToken).ConfigureAwait(false);
+                told.Any = reached.Report.Lines.Count > 0;
+                return reached;
+            },
             cancellationToken).ConfigureAwait(false);
 
         if (ran.Result is not { } result)
@@ -243,7 +297,7 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         if (FlowStepLegs.EndedOutsideItsLegs(result, watch.PlacedLegs))
         {
             var ended = result.EndedBy is { } raised
-                ? FlowStepResult.Refused(raised, output: output)
+                ? FlowStepResult.Refused(lines.Count == 0 ? Unanswered.Ending(raised) ?? raised : raised, output: output)
                 : FlowStepResult.Ended(passed: false, result.ExitCode, result.Message, output);
 
             return Ran(run, ended with { Cause = result.Cause, Attempt = account, RedDigests = digests }, lines);
@@ -270,7 +324,12 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         {
             try
             {
-                proof = await ProveAsync(run, place, context, layout, tree, lines, cancellationToken).ConfigureAwait(false);
+                (proof, var unproved) = await AfterTheLegsAsync(() => ProveAsync(run, place, context, layout, tree, lines, cancellationToken)).ConfigureAwait(false);
+
+                if (unproved is not null)
+                {
+                    Says.Warn(Type, $"'{run.Spelling}': who broke its red tests could not be told: {unproved}");
+                }
             }
             catch (OperationCanceledException stopped) when (cancellationToken.IsCancellationRequested)
             {
@@ -294,10 +353,25 @@ public abstract class LegStepRunner(IHarnessContextLoader contextLoader, IHostPl
         // A leg whose project declares nothing its build makes, where nothing red is to be put right first: the run fills it
         // in, or asks. Only in the main checkout, whose configuration it is: an agent's tree has the one it was made with.
         if (outputs is not null && graphed && run.Step.In is null && result.RunDirectory is { } records
-            && lines.Any(line => line.Lacks == BuildLacks.Undeclared) && FlowLegVerdicts.OfClass(legs, FlowLegClass.Red).Count == 0
-            && await outputs.FillAsync(run, place, context, layout, lines, records, cancellationToken).ConfigureAwait(false) is { } filled)
+            && lines.Any(line => line.Lacks == BuildLacks.Undeclared) && FlowLegVerdicts.OfClass(legs, FlowLegClass.Red).Count == 0)
         {
-            return Ran(run, filled with { Output = output, RedDigests = digests, Legs = legs, Attempt = account }, lines);
+            FlowStepResult? filled;
+
+            try
+            {
+                filled = await outputs.FillAsync(run, place, context, layout, lines, records, cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+            {
+                // No leg is red, and what the run was about to put right itself is asked of nobody: the step runs again, and
+                // what it met - a commit made whose id could not be read among it - is said and settled then.
+                filled = FlowStepResult.Refused(ending);
+            }
+
+            if (filled is not null)
+            {
+                return Ran(run, filled with { Output = output, RedDigests = digests, Legs = legs, Attempt = account }, lines);
+            }
         }
 
         return Ran(

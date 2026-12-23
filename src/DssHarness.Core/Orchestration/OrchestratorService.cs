@@ -879,7 +879,7 @@ public sealed class OrchestratorService(
 
             // The mark after the record, the last of all: a stop between leaves a folder holding nothing but the mark, which
             // stands empty to every reader of its name (OrchestrationStore.LeftEmpty).
-            _fileSystem.DeleteFile(orchestrator.DeletionMarkFile);
+            FileHolds.RemoveRecord(_fileSystem, orchestrator.DeletionMarkFile);
             _fileSystem.DeleteDirectory(orchestrator.Directory);
             return null;
         }
@@ -960,10 +960,10 @@ public sealed class OrchestratorService(
 
         foreach (var file in _fileSystem.EnumerateFiles(directory, recursive: false).Where(file => !Same(file, record) && (mark is null || !Same(file, mark))))
         {
-            _fileSystem.DeleteFile(file);
+            FileHolds.RemoveRecord(_fileSystem, file);
         }
 
-        _fileSystem.DeleteFile(record);
+        FileHolds.RemoveRecord(_fileSystem, record);
     }
 
     /// <summary>

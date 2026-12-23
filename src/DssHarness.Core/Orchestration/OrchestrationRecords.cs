@@ -244,7 +244,7 @@ public sealed record AgentRecord
 
     /// <summary>
     /// For an agent that only reads, the step attempt its tree was last brought to the main checkout's HEAD - or to the
-    /// commit its step names - for (<see cref="AgentReadyRequest.For"/>), written before the bringing touches the tree: an
+    /// commit its step names - for (<see cref="AgentReadyRequest.For"/>), written once the tree stands there, and naming none while it is brought: an
     /// attempt that goes on after an answer reads it to tell whether another step's start brought the tree elsewhere while
     /// it waited, and brings it there again where one did - or where this says none, as a record an older tool wrote does,
     /// for then nothing tells. Null for an agent whose work is folded, whose tree is never brought anywhere.

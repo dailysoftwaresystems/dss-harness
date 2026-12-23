@@ -1,6 +1,7 @@
 using System.Text.Json;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Orchestration.Flow;
@@ -48,7 +49,7 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 
             return new LegTreeStand(head, files, new Dictionary<string, LegTreeLeft>());
         }
-        catch (HarnessException untold) when (KnownCauses.Answerable(untold))
+        catch (Exception untold) when (KnownCauses.Answerable(untold) || untold is ProgramStartException)
         {
             return null;
         }
@@ -89,7 +90,7 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
         {
             head = await git.ListEntriesAtAsync(tree, before.Head, changed, cancellationToken).ConfigureAwait(false);
         }
-        catch (HarnessException untold) when (KnownCauses.Answerable(untold))
+        catch (Exception untold) when (KnownCauses.Answerable(untold) || untold is ProgramStartException)
         {
             Write(NoOneTree("git could not say what it changed of the tree"));
             return;
@@ -165,7 +166,7 @@ public sealed record LegTreeStand(string Head, IReadOnlyDictionary<string, strin
 
                 heads[head.Key] = new Since(asked.ToDictionary(path => path, path => (Then: Id(then, path), Now: HeldBy(now, path, held)), StringComparer.Ordinal));
             }
-            catch (HarnessException untold) when (KnownCauses.Answerable(untold))
+            catch (Exception untold) when (KnownCauses.Answerable(untold) || untold is ProgramStartException)
             {
                 // A commit this repository no longer holds: what those legs ran on cannot be compared.
                 heads[head.Key] = null;

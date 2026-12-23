@@ -107,7 +107,7 @@ public sealed class GitClientTests
 
         var raised = await Assert.ThrowsAsync<HarnessException>(() => git.GetMainWorktreeAsync(temp.Path, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, raised.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, raised.ExitCode);
         Assert.Contains("listed no worktrees", raised.Message, StringComparison.Ordinal);
     }
 
@@ -213,7 +213,7 @@ public sealed class GitClientTests
 
         var refused = Assert.Throws<HarnessException>(() => GitClient.PlaceAnswered(new GitCommandResult(0, "a\n", string.Empty), "for x", nul: true));
 
-        Assert.Equal((HarnessExit.CommandFailed, "git answered nothing for x, so no place of it can be told."), (refused.ExitCode, refused.Message));
+        Assert.Equal((HarnessExit.FileFailed, "git answered nothing for x, so no place of it can be told."), (refused.ExitCode, refused.Message));
         Assert.Equal(
             $"set core.excludesFile to one in {PlatformPaths.WholePlace(OperatingSystem.IsWindows(), directory: true)}",
             GitPlaceRemedy.Setting(GitClient.ExcludesFileSetting).For("rules"));
@@ -812,7 +812,7 @@ public sealed class GitClientTests
 
             var untold = await harness.GitClient.GetMainWorktreeAsync(from, token);
             var before = counted!.Started.Count;
-            var told = await harness.GitClient.GetMainWorktreeAsync(from, top, token);
+            var told = (await harness.GitClient.GetMainWorktreeAsync(from, top, token))?.Main;
 
             Assert.True(untold == told, $"{from}: {untold} without its top, {told} with it");
             Assert.True(asked == counted.Started.Count - before, $"{from}: asked {counted.Started.Count - before} questions, not {asked}");
@@ -967,7 +967,7 @@ public sealed class GitClientTests
         var exception = await Assert.ThrowsAsync<HarnessException>(() =>
             new HarnessFactory().GitClient.GetStatusAsync(temp.Path, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, exception.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, exception.ExitCode);
     }
 
     /// <summary>
@@ -1280,7 +1280,7 @@ public sealed class GitClientTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.HeldAtAsync(temp.Path, "HEAD", ["lost.txt"], cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Contains("git lists 'lost.txt' at HEAD but could not read it", refused.Message, StringComparison.Ordinal);
     }
 
@@ -1299,7 +1299,7 @@ public sealed class GitClientTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.HeldAtAsync(temp.Path, Unknown, ["README.md"], cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.StartsWith($"git cannot read commit {Unknown}, so which files it holds cannot be told: ", refused.Message, StringComparison.Ordinal);
     }
 
@@ -1451,7 +1451,8 @@ public sealed class GitClientTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(
             () => git.MergeBaseAsync(clone.Path, "origin/ahead", ["HEAD"], cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        // git answered: what lacks is history to fetch, the same however often it is asked.
+        Assert.Equal((HarnessExit.CommandFailed, false), (refusal.ExitCode, refusal.GitFailed));
         Assert.Contains("shallow", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("git fetch --unshallow", refusal.Message, StringComparison.Ordinal);
 
@@ -1921,7 +1922,7 @@ public sealed class GitClientTests
 
         foreach (var refusal in new[] { among, alone })
         {
-            Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+            Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
             Assert.Contains("'docs/lost.md'", refusal.Message, StringComparison.Ordinal);
             Assert.Contains("git fsck", refusal.Message, StringComparison.Ordinal);
         }
@@ -2168,7 +2169,7 @@ public sealed class GitClientTests
             new HarnessFactory().GitClient.ExplainIgnoredAsync(temp.Path, [".secret"], TestContext.Current.CancellationToken));
 
         // Refused for git's own failure, naming it - never for an answer read in a form it was not.
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.StartsWith("Could not ask git which rules decide 1 path(s)", refusal.Message, StringComparison.Ordinal);
     }
 
@@ -2226,7 +2227,7 @@ public sealed class GitClientTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(() =>
             new HarnessFactory().GitClient.ExplainIgnoredAsync(temp.Path, [".secret", ".key"], TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.StartsWith("Could not ask git which rules decide 2 path(s)", refusal.Message, StringComparison.Ordinal);
     }
 
@@ -2254,7 +2255,7 @@ public sealed class GitClientTests
 
         Assert.Equal(["a.log"], together);
         Assert.Empty(alone);
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.StartsWith("Could not ask git which of 1 path(s) it ignores", refusal.Message, StringComparison.Ordinal);
     }
 
@@ -2321,7 +2322,7 @@ public sealed class GitClientTests
     {
         var refusal = Assert.Throws<HarnessException>(() => GitClient.ReadDecisions(".gitignore\0one\0*.log\0./a.log\0", ["a.log"]));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal("git answered which rule decides 'a.log' in a form this build cannot read: 'one' is not a line number.", refusal.Message);
     }
 
@@ -3795,7 +3796,7 @@ public sealed class GitClientTests
         {
             var refused = await Assert.ThrowsAsync<HarnessException>(() => git.ListStagedIdsAsync(temp.Path, ["crlf.txt"], cancellationToken));
 
-            Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+            Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
             Assert.Equal(
                 $"Could not read what the tree holds as git would store it: telling git how it would store 'crlf.txt' takes its "
                     + $"--attr-source, which needs git 2.41 or later, and the git installed is {installed}.",
@@ -3833,7 +3834,7 @@ public sealed class GitClientTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.ListStagedIdsAsync(temp.Path, ["crlf.txt"], cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             "Could not read what the tree holds as git would store it: the repository's info/attributes decides how 'crlf.txt' is "
                 + "stored, and outranks any attributes declared to git, so how git would read it cannot be told.",
@@ -4227,7 +4228,7 @@ public sealed class GitClientProtocolTests
         var exception = await Assert.ThrowsAsync<HarnessException>(() =>
             git.IsRepositoryAsync("/repo", TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, exception.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, exception.ExitCode);
         Assert.Contains("dubious ownership", exception.Message, StringComparison.Ordinal);
     }
 
@@ -4373,7 +4374,7 @@ public sealed class GitClientProtocolTests
 
         var (unknown, _) = Scripted(Exited(1), Exited(128, stderr: "fatal: unable to read the shallow file"));
         var untold = await Assert.ThrowsAsync<HarnessException>(() => unknown.MergeBaseAsync("/repo", "main", ["HEAD"], cancellationToken));
-        Assert.Equal(HarnessExit.CommandFailed, untold.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, untold.ExitCode);
         Assert.Contains("could not say whether this clone holds their whole history", untold.Message, StringComparison.Ordinal);
         Assert.Contains("unable to read the shallow file", untold.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("is shallow", untold.Message, StringComparison.Ordinal);
@@ -4516,7 +4517,7 @@ public sealed class GitClientProtocolTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => git.HeldAtAsync("/repo", "abc", ["a.txt"], TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal("git answered 1 line(s) for the 2 it was asked about abc, so which files it holds cannot be told.", refused.Message);
     }
 
@@ -4529,7 +4530,7 @@ public sealed class GitClientProtocolTests
         var failed = await Assert.ThrowsAsync<HarnessException>(() =>
             git.HeldAtAsync("/repo", "0123456789abcdef0123456789abcdef01234567", ["a.txt"], TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.ExitCode);
         Assert.Equal("Could not read which files 0123456789abcdef0123456789abcdef01234567 holds: fatal: the remote end hung up unexpectedly.", failed.Message);
     }
 

@@ -133,7 +133,7 @@ public sealed class RootLitterServiceTests
         var failure = await Assert.ThrowsAsync<HarnessException>(
             () => service.CheckAsync(temp.Path, cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, failure.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failure.ExitCode);
         Assert.Contains("is unknown", failure.Message, StringComparison.Ordinal);
     }
 

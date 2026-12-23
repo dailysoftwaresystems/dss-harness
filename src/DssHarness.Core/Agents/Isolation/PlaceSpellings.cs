@@ -61,6 +61,13 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
 
         if (opened.Place is not { } at)
         {
+            // Links that lead round open nothing, for this process as for any other: the place is where its name is, and where
+            // the link that leads back is, until one of them is put right.
+            if (Linked(place.Path) is { Round: true, Told.Place: { } link })
+            {
+                return HiddenSpelt.Of([.. new[] { place, place with { Path = link } }.Distinct()]);
+            }
+
             return Untold([place], place, $"where the hidden place '{place.Path}' is cannot be told: {opened.Why}");
         }
 
@@ -112,9 +119,9 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
         {
             var linked = Linked(at);
 
-            if (linked.Place is not { } leads)
+            if (linked.Told.Place is not { } leads)
             {
-                return Untold(spelt, place, $"where the hidden place '{place.Path}' is cannot be told: {linked.Why}");
+                return Untold(spelt, place, $"where the hidden place '{place.Path}' is cannot be told: {linked.Told.Why}");
             }
 
             spelt.Add(place with { Path = leads });
@@ -133,17 +140,22 @@ public sealed class PlaceSpellings(IFileSystem fileSystem, IWindowsPlaces window
     /// <summary>
     /// Where the links on <paramref name="path"/>'s way lead, by what each says (<see cref="IFileSystem.ResolveLinks(string)"/>);
     /// why, where that cannot be read, or leads past a place the walk cannot see past (<see cref="UntoldPathException"/>),
-    /// naming it: either way where the place is is untold, which whoever would hide it refuses.
+    /// naming it: either way where the place is is untold, which whoever would hide it refuses. Where they lead round, the link
+    /// they lead back to (<see cref="LinkCycleException.Step"/>).
     /// </summary>
-    private WindowsTold Linked(string path)
+    private (WindowsTold Told, bool Round) Linked(string path)
     {
         try
         {
-            return WindowsTold.Of(fileSystem.ResolveLinks(path));
+            return (WindowsTold.Of(fileSystem.ResolveLinks(path)), false);
+        }
+        catch (LinkCycleException ex)
+        {
+            return (WindowsTold.Of(ex.Step), true);
         }
         catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
         {
-            return WindowsTold.Not($"where the links on the way to '{path}' lead could not be read: {ex.Message.TrimEnd().TrimEnd('.')}");
+            return (WindowsTold.Not($"where the links on the way to '{path}' lead could not be read: {ex.Message.TrimEnd().TrimEnd('.')}"), false);
         }
     }
 

@@ -119,7 +119,7 @@ internal sealed record WorktreeFindings(
 
 /// <summary>
 /// Finds what deleting a worktree would lose, by asking git. Every question that fails throws
-/// <see cref="HarnessException"/> - with <see cref="HarnessExit.CommandFailed"/> where git failed, and with
+/// <see cref="HarnessException"/> - with <see cref="GitFailure.Exit"/> where git failed, and with
 /// <see cref="HarnessExit.FileFailed"/> where a file of git's records or the tree could not be read
 /// (<see cref="KnownCauses.UnplacedInOtherWords"/>) - because a question that could not be answered is not a worktree with
 /// nothing to lose. Who asks takes either alike (<see cref="HarnessExit.Failed"/>), keeping its code.
@@ -309,7 +309,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="hostCopies">The copies hosts keep in it, as the walk of its removal found them, left out as <see cref="FindAsync"/> leaves them.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <returns>Its changes, and its lock or its commits, spelt as <see cref="FindAsync"/> spells them; nothing else is asked again.</returns>
-    /// <exception cref="HarnessException">git could not answer (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">git could not answer (<see cref="GitFailure.Exit"/>).</exception>
     public async Task<WorktreeFindings> LookAgainAsync(string path, WorktreeIdentity identity, IReadOnlyList<string> hostCopies, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(identity);
@@ -346,7 +346,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
     /// git's list could not be read, or it names the worktree at <paramref name="path"/> in a way no reader can tell
-    /// (<see cref="GitWorktreeList.EachPlaced"/>; <see cref="HarnessExit.CommandFailed"/>); or whether one no reader can tell is
+    /// (<see cref="GitWorktreeList.EachPlaced"/>; <see cref="GitFailure.Exit"/>); or whether one no reader can tell is
     /// this one could not be told from git's records (<see cref="RecordDirectoryAsync"/>).
     /// </exception>
     public async Task<GitWorktree?> ListedAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken)
@@ -376,7 +376,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="path">Where the worktree is, or was.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
-    /// git could not answer (<see cref="HarnessExit.CommandFailed"/>), or git's records - the directory of them, or one that
+    /// git could not answer (<see cref="GitFailure.Exit"/>), or git's records - the directory of them, or one that
     /// could be the record of the path - could not be read (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     /// <exception cref="UntoldPathException">
@@ -421,7 +421,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="mainCheckoutRoot">The main checkout, whose git directory holds the records.</param>
     /// <param name="directory">A directory holding a .git entry of its own that git lists no worktree at.</param>
     /// <param name="cancellationToken">Stops the question.</param>
-    /// <exception cref="HarnessException">git could not answer (<see cref="HarnessExit.CommandFailed"/>), or git's records could not be read (<see cref="HarnessExit.FileFailed"/>).</exception>
+    /// <exception cref="HarnessException">git could not answer (<see cref="GitFailure.Exit"/>), or git's records could not be read (<see cref="HarnessExit.FileFailed"/>).</exception>
     /// <exception cref="UntoldPathException">Where the record, or the place it names, leads cannot be told past a place the walk could not see past.</exception>
     public async Task<string?> MovedFromAsync(string mainCheckoutRoot, string directory, CancellationToken cancellationToken)
         => await NamedRecordAsync(directory, cancellationToken).ConfigureAwait(false) is { } named
@@ -438,7 +438,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="named">The record its .git file names (<see cref="NamedRecordAsync"/>).</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
-    /// git could not answer (<see cref="HarnessExit.CommandFailed"/>), git's records could not be read, or a place named could
+    /// git could not answer (<see cref="GitFailure.Exit"/>), git's records could not be read, or a place named could
     /// not be looked at (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     /// <exception cref="UntoldPathException">Where the record, or the place it names, leads cannot be told past a place the walk could not see past.</exception>
@@ -758,7 +758,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     /// <param name="administrativeDirectory">The record's own directory (<see cref="RecordDirectoryAsync"/>), which each of these is read from.</param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
-    /// git could not answer, or the record's HEAD names a commit git does not find (<see cref="HarnessExit.CommandFailed"/>); or
+    /// git could not answer, or the record's HEAD names a commit git does not find (<see cref="GitFailure.Exit"/>); or
     /// a file of the record could not be read (<see cref="HarnessExit.FileFailed"/>).
     /// </exception>
     public async Task<WorktreeFindings> FindForRecordAsync(
@@ -802,8 +802,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         {
             return RecordText(administrativeDirectory, file)?.Trim() is not { } named || named.StartsWith("ref:", StringComparison.Ordinal)
                 ? null
-                : throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                : throw GitFailure.Of(
                     $"git finds no commit by what '{file}' says its worktree stands on, '{ReportText.Printable(named)}', so what clearing that record would delete cannot be checked.");
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
@@ -844,8 +843,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     {
         var main = await SessionTrees.LocationAsync(mainCheckoutRoot, _fileSystem, () => _gitClient.GetLocationAsync(mainCheckoutRoot, cancellationToken)).ConfigureAwait(false);
 
-        return main?.GitDirectory ?? throw new HarnessException(
-            HarnessExit.CommandFailed,
+        return main?.GitDirectory ?? throw GitFailure.Of(
             $"git no longer finds a repository at '{mainCheckoutRoot}'.");
     }
 
@@ -1050,8 +1048,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                 var named = await NamedGitDirectoryAsync(directory, cancellationToken).ConfigureAwait(false);
                 var location = frame.Modules is { } modules && named is not null && IsAmong(modules, named)
                     ? await _gitClient.GetLocationAsync(directory, cancellationToken).ConfigureAwait(false)
-                        ?? throw new HarnessException(
-                            HarnessExit.CommandFailed,
+                        ?? throw GitFailure.Of(
                             $"git does not see the submodule checked out at '{directory}' as a repository.")
                     : null;
                 var trusted = location is not null && frame.Modules is { } held && PathContainment.IsStrictlyInside(held, location.GitDirectory, _platform.PathComparison)
@@ -1246,8 +1243,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
                     // A repository git cannot read, such as one whose HEAD a crash emptied, still holds
                     // its branches on disk. Taken for part of a submodule's name, it would be walked
                     // through, and deleted without a word.
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
+                    throw GitFailure.Of(
                         $"git does not read '{full}' as a repository, though it looks like a submodule's, so the work it may hold cannot be checked.");
                 }
                 else
@@ -1411,7 +1407,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
     private static string Placed(string spelt, string mainCheckoutRoot)
         => PlatformPaths.TryMadeWhole(spelt, OperatingSystem.IsWindows(), directory: true, out var whole, out var why)
             ? whole
-            : throw new HarnessException(HarnessExit.CommandFailed, new UnplacedWorktree(spelt, why).Said(mainCheckoutRoot));
+            : throw GitFailure.Of(new UnplacedWorktree(spelt, why).Said(mainCheckoutRoot));
 
     /// <summary>The directories holding git's worktree records, one for each linked worktree.</summary>
     private List<string> EnumerateRecords(string mainGitDirectory)
@@ -1470,7 +1466,7 @@ internal sealed class WorktreeInspector(IGitClient gitClient, IFileSystem fileSy
         catch (ArgumentException ex)
         {
             // A record that names no path the system takes is git's record unread, never a file failure of the harness's.
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not read git's worktree record '{gitdirFile}': {ReportText.Sentence(ex.Message)}");
+            throw GitFailure.Of($"Could not read git's worktree record '{gitdirFile}': {ReportText.Sentence(ex.Message)}");
         }
     }
 

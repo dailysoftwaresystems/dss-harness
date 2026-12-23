@@ -55,7 +55,7 @@ internal sealed class CSharpShare : ICompilerShare
     public CompilerBound Bind(CompilerBinding bind)
     {
         ArgumentNullException.ThrowIfNull(bind);
-        return CSharpBinder.Bind(_compiling.CompileThese(bind.Only), bind.Root, bind.Repository, new CSharpAssemblies(bind.Assemblies, _writers), bind.Only.ToHashSet(_paths), null, bind.Declared, bind.Read);
+        return CSharpBinder.Bind(_compiling.CompileThese(bind.Only), bind.Root, bind.Repository, new CSharpAssemblies(bind.Assemblies, _writers), bind.Only.ToHashSet(_paths), null, bind.Declared, bind.Read, cancellationToken: bind.Stop);
     }
 }
 
@@ -70,6 +70,9 @@ internal sealed class CSharpShare : ICompilerShare
 /// <param name="paths">How the tree's file system compares paths.</param>
 internal sealed class CSharpShares(ICompilerLoader loader, IFileSystem fileSystem, StringComparer paths) : ICompilerBinds
 {
+    /// <summary>Held while a file of a bind asks where another compiler's project declares what it names (<see cref="DeclaredAt"/>).</summary>
+    private readonly Lock _asking = new();
+
     private readonly Dictionary<string, CompilerPart> _parts = new(paths);
     private readonly Dictionary<string, (ICompilerShare Share, int Taken)> _open = new(paths);
 
@@ -108,8 +111,10 @@ internal sealed class CSharpShares(ICompilerLoader loader, IFileSystem fileSyste
         if (!_open.TryGetValue(folder, out var held))
         {
             var open = At(folder).Open ?? throw new InvalidOperationException($"the compiler at '{folder}' compiles nothing");
-            held = (open(fileSystem, new CompilerBind(paths, compiling.Compilations.Root, compiling.Compilations.Place, writers.Table, compiling.Compilations.Reads, Version), this), 0);
+            _open[folder] = held = (open(fileSystem, new CompilerBind(paths, compiling.Compilations.Root, compiling.Compilations.Place, writers.Table, compiling.Compilations.Reads, Version), this), 0);
         }
+
+        var told = held.Taken;
 
         for (var own = _added.GetValueOrDefault(folder) ?? []; held.Taken < own.Count; held.Taken++)
         {
@@ -118,7 +123,11 @@ internal sealed class CSharpShares(ICompilerLoader loader, IFileSystem fileSyste
             held.Share.Add(Text(project.Read), Text(project.Generated));
         }
 
-        _open[folder] = held;
+        if (held.Taken != told)
+        {
+            _open[folder] = held;
+        }
+
         return held.Share;
     }
 
@@ -140,8 +149,14 @@ internal sealed class CSharpShares(ICompilerLoader loader, IFileSystem fileSyste
         => _bind!.Value.Compiling.Compiles(folder) ? _bind.Value.Compiling.Image(project, build, cancellationToken) : ShareOf(folder).Image(project, build, cancellationToken);
 
     /// <inheritdoc/>
+    /// <remarks>Asked by the files of a bind, which are bound side by side: one at a time, for a share is opened and a project compiled the first time one of it is asked.</remarks>
     public CompilerDeclared DeclaredAt(string folder, string project, int build, string documented)
-        => _bind!.Value.Compiling.Compiles(folder) ? _bind.Value.Compiling.DeclaredAt(project, build, documented) : ShareOf(folder).DeclaredAt(project, build, documented);
+    {
+        lock (_asking)
+        {
+            return _bind!.Value.Compiling.Compiles(folder) ? _bind.Value.Compiling.DeclaredAt(project, build, documented) : ShareOf(folder).DeclaredAt(project, build, documented);
+        }
+    }
 
     /// <summary>What <paramref name="value"/> holds, as the text another compiler's share reads (<see cref="Read"/>).</summary>
     internal static string Text<T>(T value) => JsonSerializer.Serialize(value, JsonStateFile.LineOptions);

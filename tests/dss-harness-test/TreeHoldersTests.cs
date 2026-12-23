@@ -1727,8 +1727,8 @@ public sealed class TreeHoldersTests
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "which git worktree it is (`StampOf`, the one read both make) - fails it, in the code of a file failure the harness met (16), "
-                + "its `--apply` alike before it writes anything, git's failing in its own (20), where nothing its `--apply`'s hold meets "
+            "which git worktree it is (`StampOf`, the one read both make) - fails it, a file failure the harness met and git's failing alike (16), "
+                + "its `--apply` alike before it writes anything, where nothing its `--apply`'s hold meets "
                 + "comes first (below); a path, a row or an option that is "
                 + "refused 13, save a usage error, 10, which its `--apply` answers before it takes anything;",
             architecture,

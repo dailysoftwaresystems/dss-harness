@@ -1102,11 +1102,11 @@ public sealed class CheckStepRunnerTests : IDisposable
 
         var throwing = Substitute.For<DssHarness.Core.Orchestration.IAgentService>();
         throwing.FoldAsync(Arg.Any<DssHarness.Core.Orchestration.FoldAgentRequest>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<DssHarness.Core.Application.UseCaseResult<DssHarness.Core.Orchestration.AgentVerbFacts>>(new HarnessException(HarnessExit.CommandFailed, "git could not read the worktree.")));
+            .Returns(Task.FromException<DssHarness.Core.Application.UseCaseResult<DssHarness.Core.Orchestration.AgentVerbFacts>>(DssHarness.Core.Git.GitFailure.Of("git could not read the worktree.")));
 
         var thrown = await Closure(kit, throwing).RunAsync(run, Token);
 
-        Assert.Equal((false, HarnessExit.CommandFailed, "the paths agent 'builder' changed could not be weighed: git could not read the worktree."), (thrown.Passed, thrown.Exit, thrown.Error));
+        Assert.Equal((false, HarnessExit.FileFailed, "the paths agent 'builder' changed could not be weighed: git could not read the worktree."), (thrown.Passed, thrown.Exit, thrown.Error));
         Assert.Null(thrown.Output);
 
         // The weighing is the fold's dry run, asked as a run's: no closure.json is asked of it.
@@ -1606,7 +1606,7 @@ public sealed class CheckStepRunnerTests : IDisposable
         unsynced.ReadOnlyAsync(Arg.Any<OrchestratorLayout>(), Arg.Any<string?>(), Arg.Any<CancellationToken>())
             .Returns(call => kit.Harness.CodebaseGraph.ReadOnlyAsync(call.ArgAt<OrchestratorLayout>(0), call.ArgAt<string?>(1), call.ArgAt<CancellationToken>(2)));
         unsynced.SyncAsync(Arg.Any<DssHarness.Core.Codebase.CodebaseGraphSync>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(new HarnessException(HarnessExit.CommandFailed, "git could not list the tree.")));
+            .Returns(Task.FromException<DssHarness.Core.Codebase.CodebaseGraphSynced>(DssHarness.Core.Git.GitFailure.Of("git could not list the tree.")));
         var agents = Weighing("src/Old.cs", "src/rates.sql", "docs/rates.md");
 
         // The view's entry of a file, the base's where the worktree holds the file as the main tree does.
@@ -3226,7 +3226,7 @@ public sealed class CheckStepRunnerTests : IDisposable
     /// closes no row.
     /// </summary>
     [Fact]
-    public void ARunsProof_ReadsNothingAsGiven_AndAManualLanesRecordStillCitesItsCalls_AndNamesAClass()
+    public void ARunsProof_ReadsNothingAsGiven_AndAHandMadeAgentsRecordStillCitesItsCalls_AndNamesAClass()
     {
         var entry = Recorded(Entry(
             "c-rate",

@@ -183,7 +183,7 @@ public static class IsolationCaches
                 // The directory before its record, so a scope never stands with a directory and no record while its
                 // children may still write it.
                 fileSystem.DeleteDirectory(directory);
-                fileSystem.DeleteFile(record);
+                FileHolds.RemoveRecord(fileSystem, record);
             }
 
             foreach (var unnamed in fileSystem.EnumerateDirectories(caches).Where(directory => !recorded.Contains(Path.GetFileName(directory))))

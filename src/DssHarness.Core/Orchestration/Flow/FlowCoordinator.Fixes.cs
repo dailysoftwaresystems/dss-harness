@@ -297,7 +297,7 @@ public sealed partial class FlowCoordinator
             _fixPartsKept?.Read(triage);
             var visits = _kept.FixingFor(triage).ToList();
 
-            if (visits.Count > 0 || _pendingFixes.Holds(triage) || triage.WaitingQuestion is not null)
+            if (visits.Count > 0 || _pendingFixes.Holds(triage) || WaitsOnAnAnswer(triage))
             {
                 // A fix of its own - a join's among them: its visit made, waiting, or its bound asked.
                 return Own(visits.Count > 0 ? visits[^1].Id : triage.Id, triage.Output?["where"], visits.SelectMany(CheckedItemsOf));
@@ -325,7 +325,7 @@ public sealed partial class FlowCoordinator
         // the triage that holds it now, by the id an item that needs it names: while that triage decides, or is owed and
         // not raised yet, the issue is held under it, holding no file; once it sends the issue to fix or joins it to
         // another's, that triage's own hold is the fix's, and it holds for the named id too.
-        return CourseOf(triage) == JoinCourse && StateOf(entry) is null && HolderNow(triage) is { } holder
+        return CourseOf(triage) == JoinCourse && OwesATriageOfItsOwn(triage, out _) && HolderNow(triage) is { } holder
             ? new FixPart(holder, null, entry.Id, TitleOf(triage), FateOf(holder) == IssueFate.BeingTriaged || OwesATriageOfItsOwn(holder, out _))
             : null;
 

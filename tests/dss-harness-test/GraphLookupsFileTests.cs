@@ -1,4 +1,5 @@
 using DssHarness.Core.Codebase;
+using DssHarness.Core.Codebase.Languages;
 using DssHarness.Core.FileSystem;
 
 namespace DssHarness.Tests;
@@ -317,6 +318,99 @@ public sealed class GraphLookupsFileTests
         }
     }
 
+    /// <summary>
+    /// The files whose extracts hold what a question of the whole tree looks for are kept with the graph, each kind of it by the files that
+    /// hold it and by no other, as the tree stands after each change of it. Red where one is left out - a question then answers less - or a file
+    /// that holds none of it any more is still named.
+    /// </summary>
+    [Fact]
+    public void WhatAQuestionOfTheWholeTreeLooksFor_IsKeptByTheFilesThatHoldIt()
+    {
+        using var kit = new Kit();
+        static ExtractNode Node(string id, string kind) => new($"t:{id}", kind, id, id, 1, 1, string.Empty);
+        static CodeGraphFile Of(string path, FileExtract extract) => new(path, "t", extract);
+        CodeGraphFile[] tree =
+        [
+            Of("plain.t", new([Node("Plain", CodeNodeKinds.Type)])),
+            Of("listed.t", new([Node("Listed", CodeNodeKinds.Member) with { Test = true, Listed = new ExtractTest(["frame"]) }])),
+            Of("held.t", new([Node("Held", CodeNodeKinds.Member) with { Test = true, WithHolder = true }])),
+            Of("around.t", new([Node("Around", CodeNodeKinds.Member) with { WithHolder = true }])),
+            Of("unbound.t", new([Node("Unbound", CodeNodeKinds.Type)]) { Dynamic = [new ExtractDynamic(1, "no build", CodeGraphResolverMarks.Unbound)] }),
+            Of("says.props", new([]) { SaysOfCode = true }),
+            Of("own.csproj", new([Node("Own", CodeNodeKinds.Project)]) { Built = new ExtractBuilt("t", [], []) }),
+            Of("entry.t", new([Node("Entry", CodeNodeKinds.Member) with { Entry = true }])
+            {
+                Bound = true,
+                References =
+                [
+                    new ExtractReference("t:Entry", CodeEdgeKinds.Instantiates, "Plain", 1) { Targets = ["t:Plain"] },
+                    new ExtractReference("t:Entry", CodeEdgeKinds.References, "Plain", 1) { Targets = ["t:Plain"], MakesNone = true },
+                    new ExtractReference("t:Entry", CodeEdgeKinds.References, "Unbound", 1) { Targets = ["t:Unbound"] },
+                    new ExtractReference("t:Entry", CodeEdgeKinds.Calls, "Held", 1) { Targets = ["t:Held"] },
+                ],
+                Edges =
+                [
+                    new ExtractEdge("t:Entry", "t:Listed", CodeEdgeKinds.Calls, 1) { Initializes = true },
+                    new ExtractEdge("t:Entry", "t:Held", CodeEdgeKinds.Calls, 1) { Initializes = true },
+                ],
+            }),
+            Of("analyzed.props", new([]) { Analyzers = [new ExtractAnalyzer(CodeAnalyzerKinds.Analyzer, "gen.dll")] }),
+        ];
+        var linked = CodeGraphLinker.Link(tree, TreeRoots.Any);
+        var kept = kit.Write(tree, linked);
+
+        Assert.Empty(kit.Differences(ViewOf(tree, linked), kept));
+        Assert.Equal(
+            ["OwnCode: own.csproj", "Tests: held.t, listed.t", "Unbound: unbound.t", "SaysOfCode: says.props", "Generators: analyzed.props, own.csproj", "Entries: entry.t"],
+            Said(kept));
+
+        // What the walk asks of each edge of a node's, of its file alone: a maker that says no constructor, a type named to be used, an initializer run and nothing else.
+        var unsaid = LinkKeptFile.Open(kept).Unsaid("entry.t");
+        Assert.Equal([("t:Entry", "t:Plain")], unsaid.Makes);
+        Assert.Equal([("t:Entry", "t:Unbound")], unsaid.Names);
+        Assert.Equal([("t:Entry", "t:Listed")], unsaid.Runs);
+        Assert.True(LinkKeptFile.Open(kept).Unsaid("plain.t").IsNone);
+
+        // Each file's extract gives up what it held but one, which alone is named then; a file comes that holds it.
+        CodeGraphFile[] after = [.. tree.Where(file => file.Path != "says.props").Select(file => file.Path == "listed.t" ? file : Of(file.Path, new([Node(file.Path, CodeNodeKinds.Type)]))), Of("new.t", new([]) { SaysOfCode = true })];
+        (_, linked, kept) = kit.Changed(tree, linked, kept, after);
+
+        Assert.Empty(kit.Differences(ViewOf(after, linked), kept));
+        Assert.Equal(["OwnCode: ", "Tests: listed.t", "Unbound: ", "SaysOfCode: new.t", "Generators: ", "Entries: "], Said(kept));
+        Assert.True(LinkKeptFile.Open(kept).Unsaid("entry.t").IsNone);
+
+        static IReadOnlyList<string> Said(GraphLookupsKept kept)
+        {
+            var read = LinkKeptFile.Open(kept);
+            return [.. Enum.GetValues<GraphFileAnswers>().Where(asked => asked != GraphFileAnswers.None).Select(asked => $"{asked}: {string.Join(", ", asked == GraphFileAnswers.Generators ? read.Generating() : read.Answering(asked))}")];
+        }
+    }
+
+    /// <summary>
+    /// What is asked of each edge that names a type - whether it makes one - looks at the files that say what the code it is from reaches, and at no project: over as
+    /// many projects as such code the work is linear in them, each file looked at a counted step. Each names it only as the type of a declaration, so every file
+    /// asked is looked at. Red where each edge is looked for in every project's own code.
+    /// </summary>
+    [Fact]
+    public void WhatIsAskedOfAllThatNamesAType_LooksAtNoOtherProjectsCode_InWorkLinearInBoth()
+        => LinearWork.HoldsAtAnyWidth(
+            size =>
+            {
+                CodeGraphFile[] tree =
+                [
+                    new("type.t", "t", new([new ExtractNode("t:Made", CodeNodeKinds.Type, "Made", "Made", 1, 1, string.Empty)]) { Bound = true }),
+                    .. Enumerable.Range(0, size).Select(at => new CodeGraphFile($"{at}/names.t", "t", new([new ExtractNode($"t:Names{at}", CodeNodeKinds.Type, $"Names{at}", $"Names{at}", 1, 1, string.Empty)])
+                    {
+                        Bound = true,
+                        References = [new ExtractReference($"t:Names{at}", CodeEdgeKinds.References, "Made", 1) { Targets = ["t:Made"], MakesNone = true }],
+                    })),
+                    .. Enumerable.Range(0, size).Select(at => new CodeGraphFile($"{at}/own.csproj", "t", new([new ExtractNode($"t:Own{at}", CodeNodeKinds.Project, $"Own{at}", $"Own{at}", 1, 1, string.Empty)]) { Built = new ExtractBuilt("t", [], []) })),
+                ];
+                var view = new CodebaseGraphQueries(ViewOf(tree, CodeGraphLinker.Link(tree, TreeRoots.Any)));
+                return () => CodebaseAffected.Of(view, [new GraphAffecting("type.t") { Id = "t:Made", Part = GraphAffecting.Making }], []);
+            },
+            "what names a type and the projects beside it");
+
     private static CodeGraphFile[] RandomTree(Random random) => [.. Enumerable.Range(0, 9).Select(_ => CodeGraphLinkerTests.RandomFile(random)).DistinctBy(file => file.Path)];
 
     /// <summary><paramref name="tree"/> with one change made at random, each file's declarations ones a record can hold: each inside one of its own file, and none, through others, inside itself.</summary>
@@ -392,7 +486,7 @@ public sealed class GraphLookupsFileTests
         public GraphLookupsKept Write(IReadOnlyList<CodeGraphFile> tree, CodeGraphLinked linked)
         {
             (_schemes, _linked) = (linked.Schemes, linked);
-            return _written = Assert.IsType<GraphLookupsKept>(new GraphLookupsWriter(GraphLookupsSource.Of(linked, EntriesOf(tree), tree.ToDictionary(file => file.Path, StringComparer.Ordinal)), beneath: null).Write(
+            return _written = Assert.IsType<GraphLookupsKept>(new GraphLookupsWriter(GraphLookupsSource.Of(linked, EntriesOf(tree), tree.ToDictionary(file => file.Path, StringComparer.Ordinal), CSharpGenerators.Tells), beneath: null).Write(
                 _files,
                 _temp.Path,
                 counted => new(Blob, CodeGraphLinker.Revision, null, null, counted.Nodes, 0, [], [], counted.Names, counted.NextNode, counted.NextFile),
@@ -415,7 +509,7 @@ public sealed class GraphLookupsFileTests
             Assert.True(linked.Schemes!.OrderBy(count => count.Key, StringComparer.Ordinal).SequenceEqual(schemes.OrderBy(count => count.Key, StringComparer.Ordinal)), $"{where}: the nodes of each scheme");
             _schemes = schemes;
 
-            return _written = Assert.IsType<GraphLookupsKept>(new GraphLookupsWriter(GraphLookupsSource.Of(patch, over, EntriesOf(after), path => now.GetValueOrDefault(path)?.Extract, moved), over).Write(
+            return _written = Assert.IsType<GraphLookupsKept>(new GraphLookupsWriter(GraphLookupsSource.Of(patch, over, EntriesOf(after), path => now.GetValueOrDefault(path)?.Extract, moved, CSharpGenerators.Tells), over).Write(
                 _files,
                 _temp.Path,
                 counted => new(Blob, CodeGraphLinker.Revision, null, null, counted.Nodes, 0, [], [], counted.Names, counted.NextNode, counted.NextFile),

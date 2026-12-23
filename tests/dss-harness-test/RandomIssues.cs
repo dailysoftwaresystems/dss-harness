@@ -32,6 +32,9 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
         /// <summary>Stopped once a triage has ended, by chance, and taken up by another engine.</summary>
         StoppedAfterTriages,
+
+        /// <summary>Its process ended at a write of its records, drawn from all it makes, which lands or not, and taken up by another engine.</summary>
+        CutAmongItsWrites,
     }
 
     /// <summary>The most sessions a run may take: each answers a question, or takes a stop up, and a run of so few issues asks far fewer.</summary>
@@ -60,6 +63,11 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private FlowCoordinator? _engine;
     private int _reported;
     private bool _inSession;
+    private bool _stopping;
+    private string? _keptOtherwise;
+    private CrashingRecords? _crashing;
+    private int _writes;
+    private CancellationTokenSource? _process;
     private FlowCoordinator.ScheduleView? _view;
     private int _passes;
     private int _idle;
@@ -87,11 +95,15 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
         try
         {
-            return await run.DriveAsync().ConfigureAwait(false);
+            var ended = await run.DriveAsync().ConfigureAwait(false);
+            var otherwise = SaidKeys.EnginesSoFar();
+            Assert.True(otherwise.Count == 0, string.Join("\n", otherwise));
+            return ended;
         }
         catch (Exception failed) when (!Token.IsCancellationRequested)
         {
-            throw new InvalidOperationException($"the issues of seed {Number(seed)}, driven {driven}: {failed.Message}\n\nWhat was done:\n{string.Join('\n', run._done)}\n\nHow it stands:\n{(run._engine is { } engine ? OlderIssueRules.Standing(engine) : "no engine")}\n\nIts steps:\n{string.Join('\n', run._definition.Steps.Where(step => step.DependsOn is { Count: > 0 }).Select(step => $"{step.Name} after {string.Join(", ", step.DependsOn!)}"))}", failed);
+            var otherwise = string.Concat(SaidKeys.EnginesSoFar().Append(run._keptOtherwise).Where(kept => kept is not null && !failed.Message.Contains(kept, StringComparison.Ordinal)).Select(kept => $"\n{kept}"));
+            throw new InvalidOperationException($"the issues of seed {Number(seed)}, driven {driven}: {failed.Message}{otherwise}\n\nWhat was done:\n{string.Join('\n', run._done)}\n\nHow it stands:\n{(run._engine is { } engine ? OlderIssueRules.Standing(engine) : "no engine")}\n\nIts steps:\n{string.Join('\n', run._definition.Steps.Where(step => step.DependsOn is { Count: > 0 }).Select(step => $"{step.Name} after {string.Join(", ", step.DependsOn!)}"))}", failed);
         }
     }
 
@@ -105,7 +117,38 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private bool Steered => _seed % 4 == 3;
 
     /// <summary>Whether, of those, the fix of the other fails and is given up while the triage that repeats or joins it still answers: every eighth seed.</summary>
-    private bool GivesUpEarly => _seed % 8 == 7;
+    private bool GivesUpEarly => _seed % 8 == 7 || DecidedThenListed;
+
+    /// <summary>The first of the seeds whose triages answer more (<see cref="Wide"/>).</summary>
+    internal const int FirstWide = 20_000;
+
+    /// <summary>
+    /// Whether the triages answer as they end, of what stands then, naming an issue by the id the run tells it by as often as by
+    /// its triage, and what their issue is beside any course that takes it, a join too; and a step may report two issues at once.
+    /// Every seed from <see cref="FirstWide"/>: those before it draw as they did.
+    /// </summary>
+    private bool Wide => _seed >= FirstWide;
+
+    /// <summary>The first of the seeds whose workflow may give a fix up itself (<see cref="GivesUpUnasked"/>).</summary>
+    internal const int FirstUnasked = 1_000_000;
+
+    /// <summary>
+    /// Whether the workflow answers the recovery's bound itself, so a fix that did not hold is given up with nobody asked: every
+    /// second seed from <see cref="FirstUnasked"/>, by chance; those before it draw as they did.
+    /// </summary>
+    private bool GivesUpUnasked => _seed >= FirstUnasked && Of("the bound is answered", 2) == 0;
+
+    /// <summary>
+    /// Whether, of those, one a person decides on is met again as what another triage only listed, every fourth seed: one is
+    /// asked of them and given up at once, another is listed, and the first is met again as that other.
+    /// </summary>
+    private bool DecidedThenListed => Wide && _seed % 4 == 1;
+
+    /// <summary>
+    /// Whether, of those, one is asked about while another triage of it waits for the issue it joined, every fourth seed: that
+    /// one ends last of the three, and has nothing fixed.
+    /// </summary>
+    private bool AskedBesideAWait => Wide && _seed % 4 == 2;
 
     /// <summary>A number from 0 below <paramref name="below"/>, drawn from the seed and <paramref name="what"/>.</summary>
     private int Of(string what, int below)
@@ -133,11 +176,11 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
         for (var at = 0; at < reporters; at++)
         {
-            var after = Enumerable.Range(0, at).Where(before => (Steered && before == at - 1) || Of($"r{at} after r{before}", 3) == 0).Select(before => $"r{before}").ToList();
+            var after = Enumerable.Range(0, at).Where(before => ((Steered || DecidedThenListed) && before == at - 1) || (Of($"r{at} after r{before}", 3) == 0 && !(AskedBesideAWait && at < 3))).Select(before => $"r{before}").ToList();
             steps.Add($"  - name: r{at}\n    type: reason\n    prompt: work.md\n    outputs: work.json\n    onPreExisting: triage\n{(after.Count == 0 ? string.Empty : $"    dependsOn: [{string.Join(", ", after)}]\n")}");
         }
 
-        return "name: flow\nmaxReasoningAgents: 6\nrecover:\n  onSuccess: failed-step\n  onFailure: pause\n"
+        return $"name: flow\nmaxReasoningAgents: 6\n{(GivesUpUnasked ? "answers:\n  recoveryBound: skip\n" : string.Empty)}recover:\n  onSuccess: failed-step\n  onFailure: pause\n"
             + $"  maxVisits: {Number(Lean ? 1 : 1 + Of("visits", 2))}\n"
             + "  steps:\n    - name: mend\n      type: orient\n      when: \"source.direction != 'none'\"\nsteps:\n"
             + string.Concat(steps)
@@ -159,15 +202,25 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
             for (var session = 1; session <= Sessions; session++)
             {
-                _inSession = true;
+                (_inSession, _stopping) = (true, false);
                 var ended = await SessionAsync(_engine);
                 _inSession = false;
+
                 Did($"session {Number(session)} ended {ended}");
-                Rules.See(_engine);
+                var cut = _crashing is { Ended: true };
+
+                if (!cut)
+                {
+                    // Of a process cut at a write nothing it went on to do reached the disk: whoever takes the run up knows none of it.
+                    Rules.See(_engine, stopping: ended == FlowRunStatus.Stopped);
+                }
 
                 if (ended == FlowRunStatus.Done)
                 {
                     Rules.AtTheEnd(_engine);
+
+                    // Said last, for what comes of it says more, where anything does.
+                    Assert.True(_keptOtherwise is null, _keptOtherwise);
                     return OlderIssueRules.Outcome(_engine);
                 }
 
@@ -178,13 +231,18 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
                     Rules.AtAPause(_engine);
                 }
 
-                if (_driven == Driven.ResumedAtEachPause || (_driven == Driven.StoppedAfterTriages && ended == FlowRunStatus.Stopped))
+                if (_driven == Driven.ResumedAtEachPause || (_driven == Driven.StoppedAfterTriages && ended == FlowRunStatus.Stopped) || cut)
                 {
+                    // A pause leaves nothing of the issues to settle, so who takes the run up tells them as they were told; a stop may.
+                    var told = ended == FlowRunStatus.Paused && !cut ? _view?.IssuesTold : null;
                     _asked.Clear();
                     records!.Dispose();
                     records = Kept();
                     _engine = Engine(records, new FlowResume(harness!.OrchestrationStore, layout!, harness.FileSystem).Load(_definition, harness.OrchestrationStore.ReadDefinition(layout!)!));
                     Did("another engine took the run up");
+                    _view = new(_engine);
+                    var again = _view.IssuesTold;
+                    _keptOtherwise ??= told is null || told.Select(Fixed).SequenceEqual(again.Select(Fixed)) ? null : $"the run told its issues as [{string.Join("; ", told)}], and another engine that took it up tells them as [{string.Join("; ", again)}]";
                 }
 
                 // A stop may leave nothing to run until a question is answered: whoever takes the run up answers one then too.
@@ -215,6 +273,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     private async Task<FlowRunStatus> SessionAsync(FlowCoordinator engine)
     {
         using var cut = CancellationTokenSource.CreateLinkedTokenSource(Token);
+        _process = cut;
         var session = Task.Run(() => engine.RunAsync(cut.Token), Token);
 
         for (var (passes, since) = (-1, TimeProvider.System.GetTimestamp()); ; )
@@ -224,6 +283,12 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
 
             if (session.IsCompleted)
             {
+                if (_crashing is { Ended: true })
+                {
+                    await session.ContinueWith(_ => { }, TaskScheduler.Default).ConfigureAwait(false);
+                    return FlowRunStatus.Stopped;
+                }
+
                 return (await session.ConfigureAwait(false)).Status;
             }
 
@@ -241,9 +306,20 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
     }
 
     private FlowCoordinator Engine(FlowRunRecords? records, FlowResumeState? resume)
-        => TestAdvice.Coordinator(_definition, this, this, _clock, records: new PassEnds(records, APassEnds), resume: resume, runName: "r1", startAsking: asking => asking(), scheduled: (_, view) => _view = view);
+        => TestAdvice.Coordinator(_definition, this, this, _clock, records: new PassEnds(_driven == Driven.CutAmongItsWrites ? Crashing(records!) : records, APassEnds), resume: resume, runName: "r1", startAsking: asking => asking(), scheduled: (_, view) => _view = view);
+
+    /// <summary>The records of a process that ends at one of its writes, once a run: of a step, or of the questions.</summary>
+    private CrashingRecords Crashing(FlowRunRecords records)
+    {
+        var cut = _crashing is null ? 1 + Of("cut at", 90) : 0;
+        _crashing = new CrashingRecords(records, _ => false, lands: Of("the cut lands", 2) == 0, picksStep: (_, _) => ++_writes == cut, picksQuestions: _ => ++_writes == cut);
+        return _crashing;
+    }
 
     private void Did(string what) => _done.Add(what);
+
+    /// <summary>What the run tells of an issue, without which fix it waits for: one whose own fix waits its turn is given to the recovery again as the next session begins.</summary>
+    private static string Fixed(string told) => System.Text.RegularExpressions.Regex.Replace(told, "being fixed (with|after) [^ ,]+", "being fixed");
 
     /// <summary>What a triage answered, in a few words.</summary>
     private static string Answered(JsonNode output)
@@ -275,12 +351,25 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             return;
         }
 
-        Rules.See(engine);
-
-        // What the engine keeps of which triage holds each issue is what it would read of the run now, whatever turned in the pass.
-        foreach (var (what, kept, read) in _view?.StandingBeside() ?? [])
+        if (_crashing is { Ended: true })
         {
-            Assert.True(string.Equals(kept, read, StringComparison.Ordinal), $"the engine keeps {what} as {kept}, and a reading of the run as it stands finds {read}");
+            _ = _process!.CancelAsync();
+            return;
+        }
+
+        Rules.See(engine, _stopping);
+
+        // What the engine keeps of its issues - which triage holds each, where the names lead, what became of each and how many -
+        // is what it would read of the run now, whatever turned in the pass: said where the two first differ.
+        foreach (var (what, kept, read) in _keptOtherwise is null ? _view?.NamedChainsBeside() ?? [] : [])
+        {
+            _keptOtherwise ??= string.Equals(kept, read, StringComparison.Ordinal) ? null : $"the engine keeps {what} as {kept}, and a reading of the run as it stands finds {read}, first once {(_done.Count == 0 ? "it began" : _done[^1])}";
+        }
+
+        // Nor is a step left whose issues are settled and one of them fixed, whatever settled the last.
+        if (_view?.LeftStopped() is [var left, ..])
+        {
+            _keptOtherwise ??= $"{left}, whose stopping issues are settled, one of them fixed, was not sent back";
         }
 
         if (_driven == Driven.StoppedAfterTriages
@@ -288,6 +377,7 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
         {
             _ = _stoppedFor.Add(ended.Spelling);
             Did($"a stop asked, {ended.Spelling} having ended");
+            _stopping = true;
             engine.RequestStop();
         }
 
@@ -309,17 +399,24 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             return;
         }
 
-        var next = _asked.OrderBy(asked => GivesUpEarly && asked.Run.Spelling == "triage+3").ThenBy(asked => Of($"ends {asked.Run.Spelling} {Number(asked.Run.Attempt)}", 1000)).ThenBy(asked => asked.Run.Spelling, StringComparer.Ordinal).First();
+        var next = _asked.OrderBy(asked => (GivesUpEarly && asked.Run.Spelling == "triage+3") || (AskedBesideAWait && asked.Run.Spelling == "triage")).ThenBy(asked => Of($"ends {asked.Run.Spelling} {Number(asked.Run.Attempt)}", 1000)).ThenBy(asked => asked.Run.Spelling, StringComparer.Ordinal).First();
         _ = _asked.Remove(next);
-        Did($"{next.Run.Spelling} ended {(next.Run.Issue is null ? next.Result.Passed ? "done" : "red" : Answered(next.Result.Output!))}{string.Concat((next.Result.PreExisting ?? []).Select(issue => $", reporting '{issue.Title}'{(issue.Blocks ? ", which stops it" : string.Empty)}"))}");
-        next.Ending.SetResult(next.Result);
+        var result = next.Result.Value;
+        Did($"{next.Run.Spelling} ended {(next.Run.Issue is null ? result.Passed ? "done" : "red" : Answered(result.Output!))}{string.Concat((result.PreExisting ?? []).Select(issue => $", reporting '{issue.Title}'{(issue.Blocks ? ", which stops it" : string.Empty)}"))}");
+        next.Ending.SetResult(result);
     }
 
     /// <inheritdoc/>
     public Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
         // Ends where the kit ends it: what the engine does next is done there, so the run's order is the seed's.
-        var asked = new Asked(run, ResultOf(run), new());
+        var asked = new Asked(run, new(() => ResultOf(run)), new());
+
+        if (!Wide || run.Step.Name != "triage")
+        {
+            _ = asked.Result.Value;
+        }
+
         _asked.Add(asked);
         _ = cancellationToken.Register(() => asked.Ending.TrySetCanceled(cancellationToken));
         return asked.Ending.Task;
@@ -355,9 +452,17 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
                 }
 
                 _reported++;
-                var stops = Steered ? _reported > 2 || Of($"stops {run.Spelling}", 3) == 0 : Of($"stops {run.Spelling}", 3) != 0;
-                var title = Steered ? Titles[_reported == 2 ? 1 : 0] : Titles[Of($"issue of {(before && Of($"another {run.Spelling}", 3) != 0 ? run.Step.Name : run.Spelling)}", Lean ? 2 : Titles.Length)];
-                return FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: [new FlowPreExistingReport(title, "what it is", "src/Parser.cs", "read the file and saw it", stops)]);
+                var stops = DecidedThenListed || AskedBesideAWait || Steered ? _reported > 2 || Of($"stops {run.Spelling}", 3) == 0 : Of($"stops {run.Spelling}", 3) != 0;
+                var title = Steered || DecidedThenListed ? Titles[_reported == 2 ? 1 : 0] : AskedBesideAWait && _reported <= 3 ? Titles[_reported == 1 ? 1 : 0] : Titles[Of($"issue of {(before && Of($"another {run.Spelling}", 3) != 0 ? run.Step.Name : run.Spelling)}", Lean ? 2 : Titles.Length)];
+                List<FlowPreExistingReport> found = [new FlowPreExistingReport(title, "what it is", "src/Parser.cs", "read the file and saw it", stops)];
+
+                if (Wide && _reported < Triages && Of($"two of {run.Spelling}", 4) == 0)
+                {
+                    _reported++;
+                    found.Add(found[0] with { Title = Titles.Where(other => other != title).ElementAt(Of($"other of {run.Spelling}", Titles.Length - 1)), Blocks = Of($"other stops {run.Spelling}", 3) != 0 });
+                }
+
+                return FlowStepResult.Ended(passed: true, HarnessExit.Success, preExisting: found);
         }
     }
 
@@ -380,6 +485,21 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             3 => ["duplicate", "join"],
             _ => ["ask", "ask", "unproven", "list", "fix", "duplicate", "join"],
         };
+        courses = DecidedThenListed ? nth switch
+        {
+            1 => ["ask"],
+            2 => ["list", "list", "next"],
+            3 => ["fix", "fix", "ask", "list", "duplicate"],
+            _ => courses,
+        }
+            : AskedBesideAWait ? nth switch
+            {
+                1 => ["list", "list", "next", "unproven", "ask"],
+                2 => ["join"],
+                3 => ["ask", "ask", "list"],
+                _ => ["list", "unproven", "ask", "duplicate", "fix"],
+            }
+                : courses;
         var course = courses[Of($"course of {who}", courses.Length)];
         var answer = new JsonObject
         {
@@ -397,21 +517,34 @@ internal sealed class RandomIssues : IFlowStepRunner, IFlowRunnerFacts
             ["files"] = new JsonArray("src/Parser.cs"),
             ["build"] = "",
             ["measureFirst"] = new JsonArray(),
-            ["blocks"] = issue.Blocks ? Of($"blocks of {who}", 4) != 0 : Of($"blocks of {who}", 8) == 0,
+            ["blocks"] = (DecidedThenListed || AskedBesideAWait) && nth <= 3 ? false : issue.Blocks ? Of($"blocks of {who}", 4) != 0 : Of($"blocks of {who}", 8) == 0,
             ["critical"] = Of($"critical of {who}", 10) == 0,
         };
         string? names = null;
 
         if (course is "duplicate" or "join")
         {
-            names = Steered && nth == 3 ? before[1] : before[Of($"names of {who}", before.Count)];
-            answer[course == "join" ? "joins" : "duplicates"] = names;
+            names = AskedBesideAWait && nth == 2 ? before[0] : (Steered || DecidedThenListed) && nth == 3 ? before[1] : before[Of($"names of {who}", before.Count)];
+            answer[course == "join" ? "joins" : "duplicates"] = Told(names);
+
+            if (Wide && course == "join" && Of($"both of {who}", 5) == 0)
+            {
+                answer["duplicates"] = Told(names);
+            }
+        }
+        else if (Wide && before.Count > 0 && course != "unproven" && ((DecidedThenListed && nth == 3) || (Of($"is one of {who}", 2) == 0 && !(AskedBesideAWait && nth == 3))))
+        {
+            names = DecidedThenListed && nth == 3 ? before[1] : before[Of($"names of {who}", before.Count)];
+            answer["duplicates"] = Told(names);
         }
 
-        Rules.Answers(who, issue, course, names, urgent: (issue.Blocks && answer["blocks"]!.GetValue<bool>()) || answer["critical"]!.GetValue<bool>());
+        // By the id the run tells it by, or by its triage.
+        string Told(string triage) => Wide && Of($"told by {who}", 2) == 0 ? _view?.ToldBy(_engine.Instances[triage]) ?? triage : triage;
+
+        Rules.Answers(who, issue, course, names, names is null ? null : _engine.Instances[names].Issue!.Title, urgent: (issue.Blocks && answer["blocks"]!.GetValue<bool>()) || answer["critical"]!.GetValue<bool>());
         return FlowStepResult.Ended(passed: true, HarnessExit.Success, output: answer);
     }
 
     /// <summary>A step the engine asked the kit to run, and what it ends as.</summary>
-    private sealed record Asked(FlowStepRun Run, FlowStepResult Result, TaskCompletionSource<FlowStepResult> Ending);
+    private sealed record Asked(FlowStepRun Run, Lazy<FlowStepResult> Result, TaskCompletionSource<FlowStepResult> Ending);
 }

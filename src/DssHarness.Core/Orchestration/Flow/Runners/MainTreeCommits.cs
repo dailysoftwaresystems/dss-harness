@@ -41,13 +41,13 @@ internal sealed class MainTreeCommits(IGitClient git, IGitPublisher publisher)
             await publisher.StageAsync(main, present, deleted, limit, cancellationToken).ConfigureAwait(false);
             return new(await publisher.CommitAsync(main, messageFile, signOff, limit, isolation, cancellationToken).ConfigureAwait(false));
         }
-        catch (HarnessException refused) when (refused.ExitCode == HarnessExit.CommandFailed)
+        catch (HarnessException refused) when (KnownCauses.Answerable(refused) && (refused.ExitCode == HarnessExit.CommandFailed || refused.GitFailed))
         {
             try
             {
                 await publisher.UnstageAsync(main, [.. present, .. deleted], limit, CancellationToken.None).ConfigureAwait(false);
             }
-            catch (HarnessException unstaging) when (unstaging.ExitCode is HarnessExit.CommandFailed or HarnessExit.Incomplete)
+            catch (HarnessException unstaging) when (KnownCauses.Answerable(unstaging) && (unstaging.ExitCode is HarnessExit.CommandFailed or HarnessExit.Incomplete || unstaging.GitFailed))
             {
                 return new(null, refused, unstaging);
             }

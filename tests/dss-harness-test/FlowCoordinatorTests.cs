@@ -3420,6 +3420,59 @@ public sealed partial class FlowCoordinatorTests
     }
 
     /// <summary>
+    /// A step git did not answer for is run again in the same visit, after the table's wait, each attempt keeping why: the
+    /// handler of its red (20) is never raised for it, nor is its failure anyone's. A reasoning step is run again too where
+    /// nothing of it began, and fails at once where its client was asked. Red where the handler runs, where a step is
+    /// visited twice for it, and where a reasoning step's own failure is run again.
+    /// </summary>
+    [Fact]
+    public async Task AStepGitDidNotAnswerFor_IsRunAgain_AndNoHandlerOfItsRedIsRaised()
+    {
+        var definition = Parse("""
+            name: flow
+            steps:
+              - name: verify
+                type: orient
+              - name: mend
+                type: orient
+                on: {step: verify, outcome: failure, codes: [20]}
+              - name: think
+                type: reason
+                prompt: work.md
+                outputs: work.json
+              - name: thought
+                type: reason
+                prompt: work.md
+                outputs: work.json
+                onFailure: continue
+            """);
+        var silent = DssHarness.Core.Git.GitFailure.Of("Could not inspect the repository: fatal: index.lock.");
+        FlowStepResult Unread(bool nothingBegan) => FlowStepResult.Raised(Unanswered.Ending(silent)!) with { NothingBegan = nothingBegan };
+        var asked = new System.Collections.Concurrent.ConcurrentDictionary<string, int>(StringComparer.Ordinal);
+        var runner = new FakeRunner();
+
+        foreach (var name in new[] { "verify", "think", "thought" })
+        {
+            _ = runner.OnAsync(name, run =>
+            {
+                asked[name] = run.Attempt;
+                return Task.FromResult(run.Attempt == 1 ? Unread(nothingBegan: name == "think") : FlowStepResult.Ended(passed: true, HarnessExit.Success));
+            });
+        }
+
+        var coordinator = TestAdvice.Coordinator(definition, runner, new RunnerFacts(), new JumpingClock());
+        _ = await coordinator.Ends(coordinator.RunAsync(TestContext.Current.CancellationToken));
+
+        Assert.Equal(["think 2", "thought 1", "verify 2"], asked.Select(one => $"{one.Key} {one.Value}").Order(StringComparer.Ordinal));
+        Assert.Equal((FlowInstanceState.Done, FlowInstanceState.Done, FlowInstanceState.Failed), (coordinator.Instances["verify"].State, coordinator.Instances["think"].State, coordinator.Instances["thought"].State));
+        Assert.DoesNotContain("mend", runner.Started);
+        Assert.False(coordinator.Instances.ContainsKey("verify+2"));
+
+        var first = coordinator.Instances["verify"].Measure!.Attempts![0];
+        Assert.Equal((LegExit.InputsMoved, 10d), (first.Exit, first.RetryAfter));
+    }
+
+    /// <summary>
     /// A hard stop ends at once a step waiting its retry's turn: the loop has read its last attempt's answer, so no runner of
     /// it owes one and nothing is waited for - the step ends stopped, to run again at the resume, never run again first.
     /// Red where a runner whose answer the loop read is still taken for one whose answer is on its way, which the stop would

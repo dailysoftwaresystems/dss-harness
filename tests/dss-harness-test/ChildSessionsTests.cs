@@ -987,13 +987,13 @@ public sealed class ChildSessionsTests
             {
                 // Every check of the removal passed: the sweep is taken, and then the removal fails.
                 call.ArgAt<Action?>(6)?.Invoke();
-                throw new HarnessException(HarnessExit.CommandFailed, "git would not remove the worktree.");
+                throw DssHarness.Core.Git.GitFailure.Of("git would not remove the worktree.");
             });
 
         var deleted = await DeleteAsync(kit, "rd", services => services.AddSingleton(failing));
 
         var expected = JsonNode.Parse(OrchestrationReports.Stopped(
-            HarnessExit.CommandFailed,
+            HarnessExit.FileFailed,
             "Agent 'rd' of 'o1' is not deleted yet: git would not remove the worktree. Deal with what is named, then run "
                 + $"{OrchestrationReports.DeleteAgentLine("o1", "rd")} again."))!.AsObject();
         expected["applied"] = true;
@@ -1005,7 +1005,7 @@ public sealed class ChildSessionsTests
             $"log {kit.Layout.LogFile("rd")}");
         expected[EndedChildSessions.Member] = new JsonArray(Ended("a9", "s1", leader.Id, Environment.ProcessId));
 
-        Assert.Equal(HarnessExit.CommandFailed, deleted.Completion.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, deleted.Completion.ExitCode);
         Assert.True(JsonNode.DeepEquals(expected, deleted.Document), deleted.Output);
         Assert.Equal(
             [.. expected.Select(member => member.Key)],

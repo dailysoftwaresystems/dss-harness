@@ -16,9 +16,14 @@ public sealed partial class GitClient
     /// <summary>
     /// The fields of a commit as <see cref="LogAsync"/> and <see cref="ReadCommitAsync"/> ask git for them, each after a
     /// unit separator, which no name, address or date holds: its id, its parents, its author's name and address, its date,
-    /// its subject, and its whole message last, so a separator the message holds is the message's.
+    /// its subject, and its whole message last, so a separator the message holds is the message's. The date is asked as the
+    /// seconds and zone a blame gives too (<see cref="CommitDates"/>), and written by the one writer of it
+    /// (<see cref="DateOf"/>): git's own ISO 8601 says a zone of naught as <c>Z</c> in one version and in digits in another.
     /// </summary>
-    private const string CommitFormat = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%aI%x1f%s%x1f%B";
+    private const string CommitFormat = "--format=%H%x1f%P%x1f%an%x1f%ae%x1f%ad%x1f%s%x1f%B";
+
+    /// <summary>How <see cref="CommitFormat"/>'s date is told: its seconds since 1970 and its zone, a space between.</summary>
+    private const string CommitDates = "--date=raw";
 
     /// <summary>What begins each file's part of a diff, the names it is of after it.</summary>
     private const string DiffHeader = "diff --git ";
@@ -95,7 +100,7 @@ public sealed partial class GitClient
 
     /// <summary>The refusal of a file a commit's listing names that git could not read.</summary>
     private static HarnessException Unread(string path, string commit)
-        => new(HarnessExit.CommandFailed, $"git lists '{path}' at {commit} but could not read it. Check the repository with 'git fsck'.");
+        => GitFailure.Of($"git lists '{path}' at {commit} but could not read it. Check the repository with 'git fsck'.");
 
     public Task LogAsync(
         string directory,
@@ -173,7 +178,7 @@ public sealed partial class GitClient
 
             if (parts.Length != 3 || parts[0].Length == 0 || parts[2].Length == 0)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git listed '{line}', which is no object's id and a ref's name");
+                throw GitFailure.Of($"Could not {what}: git listed '{line}', which is no object's id and a ref's name");
             }
 
             refs.Add(new GitRef(parts[2], parts[1].Length > 0 ? parts[1] : parts[0]));
@@ -204,7 +209,7 @@ public sealed partial class GitClient
         // Each listed line is an object's whole id as git names one (GitObjectId.IsWhole), beginning with the digits.
         if (objects.FirstOrDefault(line => !line.StartsWith(prefix, StringComparison.Ordinal) || !GitObjectId.IsWhole(line)) is { } stray)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git listed '{ReportText.Printable(stray)}', which is no object's id that begins with it");
+            throw GitFailure.Of($"Could not {what}: git listed '{ReportText.Printable(stray)}', which is no object's id that begins with it");
         }
 
         if (objects.Count == 0)
@@ -229,8 +234,7 @@ public sealed partial class GitClient
 
         if (answered.Count != objects.Count)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"Could not {what}: git answered {ReportText.Counted(answered.Count, "line")} for the {objects.Count} object(s) it was asked the kind of.");
         }
 
@@ -253,7 +257,7 @@ public sealed partial class GitClient
     /// ended by a NUL, in UTF-8, uncoloured, no signature checked, and nothing written.
     /// </summary>
     private static IReadOnlyList<string> CommitQuestion { get; } =
-        ["--no-optional-locks", "log", "-z", "--no-color", "--no-show-signature", "--encoding=UTF-8", CommitFormat];
+        ["--no-optional-locks", "log", "-z", "--no-color", "--no-show-signature", "--encoding=UTF-8", CommitDates, CommitFormat];
 
     public async Task<string> EmptyTreeAsync(string directory, CancellationToken cancellationToken = default)
     {
@@ -261,7 +265,7 @@ public sealed partial class GitClient
 
         return EmptyTrees.TryGetValue(format, out var tree)
             ? tree
-            : throw new HarnessException(HarnessExit.CommandFailed, $"The repository at '{directory}' names its objects by '{format}', which this tool does not know the empty tree of.");
+            : throw GitFailure.Of($"The repository at '{directory}' names its objects by '{format}', which this tool does not know the empty tree of.");
     }
 
     public async Task<IReadOnlyList<GitChange>> ListChangesAsync(
@@ -362,7 +366,7 @@ public sealed partial class GitClient
 
         if (name is null || !string.Equals(names, quoted ? $"\"a/{name}\" \"b/{name}\"" : $"a/{name} b/{name}", StringComparison.Ordinal))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a header this build cannot read: '{ReportText.Printable(header)}'.");
+            throw GitFailure.Of($"git began a part of a diff with a header this build cannot read: '{ReportText.Printable(header)}'.");
         }
 
         if (!quoted)
@@ -375,7 +379,7 @@ public sealed partial class GitClient
 
         return GitName.Unquoted(bytes, out var end) is { } unquoted && end == bytes.Length
             ? GitName.FromBytes(Encoding.Latin1.GetString(unquoted))
-            : throw new HarnessException(HarnessExit.CommandFailed, $"git began a part of a diff with a name quoted in a form this build cannot read: '{ReportText.Printable(header)}'.");
+            : throw GitFailure.Of($"git began a part of a diff with a name quoted in a form this build cannot read: '{ReportText.Printable(header)}'.");
     }
 
     public Task BlameAsync(
@@ -456,17 +460,27 @@ public sealed partial class GitClient
         });
     }
 
-    /// <summary>A blame's author time and zone as ISO 8601 with its offset; empty where git gave neither.</summary>
+    /// <summary>
+    /// A commit's author time and zone, as a log and a blame both give them, as ISO 8601 with its offset in digits; empty
+    /// where git gave neither, or a time no calendar holds. The zone is written as it stands, not read as an offset of
+    /// .NET's: git takes one past the fourteen hours that holds.
+    /// </summary>
     private static string DateOf(string? seconds, string? zone)
     {
-        if (!long.TryParse(seconds, NumberStyles.None, CultureInfo.InvariantCulture, out var time) || zone is not { Length: 5 } || zone[0] is not ('+' or '-'))
+        if (!long.TryParse(seconds, NumberStyles.AllowLeadingSign, CultureInfo.InvariantCulture, out var time)
+            || zone is not { Length: >= 5 } || zone[0] is not ('+' or '-')
+            || !int.TryParse(zone.AsSpan(1), NumberStyles.None, CultureInfo.InvariantCulture, out var digits))
         {
             return string.Empty;
         }
 
-        var offset = new TimeSpan(int.Parse(zone[1..3], CultureInfo.InvariantCulture), int.Parse(zone[3..5], CultureInfo.InvariantCulture), 0);
+        var offset = (((digits / 100) * 60L) + (digits % 100)) * 60 * (zone[0] == '-' ? -1 : 1);
+        var (first, last) = (DateTimeOffset.MinValue.ToUnixTimeSeconds(), DateTimeOffset.MaxValue.ToUnixTimeSeconds());
 
-        return DateTimeOffset.FromUnixTimeSeconds(time).ToOffset(zone[0] == '-' ? -offset : offset).ToString("yyyy-MM-dd'T'HH:mm:sszzz", CultureInfo.InvariantCulture);
+        // Held to the calendar before the zone is added, so the sum is a long's whatever the time says.
+        return time < first || time > last || time + offset < first || time + offset > last
+            ? string.Empty
+            : DateTimeOffset.FromUnixTimeSeconds(time + offset).ToString("yyyy-MM-dd'T'HH:mm:ss", CultureInfo.InvariantCulture) + $"{zone[..^2]}:{zone[^2..]}";
     }
 
     /// <summary>Each of <paramref name="paths"/> as a pathspec git reads literally, from the repository's root.</summary>
@@ -511,15 +525,17 @@ public sealed partial class GitClient
 
         if (fields.Length != 7)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git answered a commit that does not read: '{ReportText.Printable(record)}'.");
+            throw GitFailure.Of($"Could not {what}: git answered a commit that does not read: '{ReportText.Printable(record)}'.");
         }
+
+        var date = fields[4].Split(' ');
 
         return new GitCommitEntry(
             fields[0],
             fields[1].Split(' ', StringSplitOptions.RemoveEmptyEntries),
             fields[2],
             fields[3],
-            fields[4],
+            DateOf(date.ElementAtOrDefault(0), date.ElementAtOrDefault(1)),
             fields[5],
             fields[6].TrimEnd('\n'));
     }

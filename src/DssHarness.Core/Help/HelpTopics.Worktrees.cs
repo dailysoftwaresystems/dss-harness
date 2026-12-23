@@ -112,7 +112,7 @@ public static partial class HelpTopics
             + "worktrees are below it, or a directory holding a .git of its own that git records no worktree at - what a "
             + "removal left, a person's to look in and delete, or a worker an earlier version of this tool kept beside an "
             + $"agent's worktree, which clean --former-workers removes - --force or not ({HarnessExit.Refused}), nor any directory with no .git of its own while git "
-            + $"cannot list its worktrees ({HarnessExit.CommandFailed}); a worktree's own submodules are never taken for worktrees. "
+            + $"cannot list its worktrees ({GitFailure.Exit}); a worktree's own submodules are never taken for worktrees. "
             + "A worktree git records at another place that holds none now - as after the checkout, or the worktrees in it, were "
             + "moved by hand, its .git file and git's record still naming where they were - is a worktree with its work in it, "
             + "never a directory to delete: list-worktree, delete-worktree, delete-orchestrator and every agent verb name "
@@ -124,6 +124,12 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("Worktrees always belong to the main checkout, so running create-worktree from");
         builder.AppendLine("inside a worktree adds a sibling rather than nesting one.");
+        builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A build, a test, a step or an agent the harness starts in a worktree finds that worktree's repository or none: GIT_CEILING_DIRECTORIES tells git "
+            + "to look no further than the worktrees root, and a GIT_DIR, GIT_INDEX_FILE or another variable of your shell that names a repository is not handed on, while the settings you "
+            + $"give git by GIT_CONFIG_COUNT are. A command typed in a worktree that lost its .git is refused ({HarnessExit.Refused}), wherever git lists the worktree, never run on the main checkout.");
         builder.AppendLine();
         builder.AppendLine("delete-worktree removes a worktree, everything under it, and git's record of it.");
         builder.AppendLine($"Without --force it checks first, and deletes nothing and exits {HarnessExit.Refused} when the");
@@ -177,8 +183,7 @@ public static partial class HelpTopics
         builder.AppendLine();
         builder.AppendLine("Without --force, when the check cannot be finished, because git cannot answer, a");
         builder.AppendLine("record cannot be read or its directory found, or, on Windows, a directory in it");
-        builder.AppendLine($"cannot be looked through for what holds it, nothing is deleted and it exits {HarnessExit.CommandFailed}");
-        builder.AppendLine($"where git failed, {HarnessExit.FileFailed} where a file could not be read or looked in.");
+        builder.AppendLine($"cannot be looked through for what holds it, nothing is deleted and it exits {GitFailure.Exit}.");
         builder.AppendLine("Ignored files outside a declared evidenceRoots directory are deleted unchecked,");
         builder.AppendLine("even ones no build makes again, such as .env, and so are ignored directories");
         builder.AppendLine("with everything in them, the history of a repository nested inside one and the");

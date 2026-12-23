@@ -3929,6 +3929,48 @@ public sealed class CSharpResolverKeysTests
     }
 
     /// <summary>
+    /// A file of a project's folder no build compiles, edited, has the project asked again and nothing bound: its builds are
+    /// given the command lines they were, so no extract of a source of it is read to tell which builds compile it - by the process
+    /// that bound it and by one that begins after. One whose edit comes with
+    /// another command line reads them, as its builds may compile others. Red where every extract of a project asked again is read.
+    /// </summary>
+    /// <param name="restarted">Whether a process that begins after binds the change.</param>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task AFileNoBuildCompilesEdited_HasItsProjectAskedAgain_AndNoExtractOfItsSourcesRead(bool restarted)
+    {
+        using var temp = new TempDirectory();
+        using var tree = new Tree(temp, [Project("Lib", Lib), Project("App", App, references: ["Lib"], additional: ["App/notes.md"])]);
+        tree.Put("App/notes.md", "one\n");
+        await tree.BindAsync();
+        var (asked, held) = (tree.Build.Started.Count, tree.HeldOf("App/App.cs"));
+
+        if (restarted)
+        {
+            tree.Restart();
+        }
+
+        tree.Extracts.Clear();
+        tree.Put("App/notes.md", "two\n");
+        await tree.BindAsync(new HashSet<string>(["App/notes.md"], StringComparer.Ordinal));
+
+        Assert.Equal([temp.Combine("App", "App.csproj")], Asked(tree, asked));
+        Assert.Empty(tree.Wholes);
+        Assert.DoesNotContain(tree.Extracts, path => path.EndsWith(".cs", StringComparison.Ordinal));
+        Assert.Same(held, tree.HeldOf("App/App.cs"));
+        Assert.False(await tree.MovedAsync());
+
+        tree.Build.Amends(temp.Combine("App", "App.csproj"), arguments => [.. arguments, "/define:MORE"]);
+        tree.Extracts.Clear();
+        tree.Put("App/notes.md", "three\n");
+        await tree.BindAsync(new HashSet<string>(["App/notes.md"], StringComparer.Ordinal));
+
+        Assert.Contains("App/App.cs", tree.Extracts);
+        Assert.False(await tree.MovedAsync());
+    }
+
+    /// <summary>
     /// A file edited inside a body is bound again alone, its project compiled with what it references - no source of a
     /// project that references it read; one that shows another thing binds again each file that names it there too, and no
     /// other; and what a project's code names in another is bound to its declaration there whichever moved. The generators of the moved project alone run again, on

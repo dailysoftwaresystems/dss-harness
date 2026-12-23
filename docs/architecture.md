@@ -590,7 +590,9 @@ several read together, as a leg's line reads it; and an end said in other words 
 (`KnownCauses.Meaning`), so none comes to one code alone and another among several. And no source reads a
 failure by its code being `20` alone - which would pass a file failure said in its own code by - but where a list says
 why: each reads what a program that ran answered (gh's or git's words, git's refusal of a commit or of an unstaging,
-git's answer whether it ignores a slot, gh's checks while it waits). And no catch of a failure the tool raised
+gh's checks while it waits). git failing as the harness asks it something for itself is raised by one maker
+(`GitFailure.Of`), in the one constant that decides its code (`GitFailure.Exit`, `16`), and marked
+(`HarnessException.GitFailed`): whoever answers it asks the mark, never the code. And no catch of a failure the tool raised
 (`HarnessException`) raises it again in a code made by hand - in what it throws, a failure made so and handed to an
 owner among it, or through a member of its file that makes one - never the code it came in, but where a list says why: this build's own embedded workflow that does not
 read, a defect of the build (`70`); a side-task's leg refused the main tree's lock, as every write of the side-task is
@@ -1004,7 +1006,29 @@ its asker reads as `unmeasured`, never `70` and a crash. It is raised as a failu
 takes, but its code is never a file failure's `16`: the one owner of the code of a failure no place made
 (`KnownCauses.UnplacedCode`) gives it `3` however it is met - alone, said in other words, or raised beside another end
 (`KnownCauses.MeaningAmong`) - so a flow step it ends is run again as `3` is (`FlowRetry`), and a work's end said in
-other words over it is still `unmeasured`. On macOS, where the isolation keeps no process namespace, such a process of an
+other words over it is still `unmeasured`. So is what the harness asked the machine for itself and was not given
+(`Unanswered`): an answer of git's (`HarnessException.GitFailed`), and the start of a program the system had no room for
+then - no process, memory or open file left (`ProgramStartException.NoRoom`). A command either ends exits `16` or `14`; a
+leg either stops is `unmeasured`, never `failed`, and a step of a run either stops before its legs - its repository read
+(`FlowStepRunners.PlaceOf`), what its item changed, a copy for its legs - ends `3` (`Unanswered.Ending`), saying why, and is
+run again after 10, 30 and 60 s: never `20`, which a workflow reads as red tests and hands an agent to mend. Once a leg has
+told what it reached, that is the step's end, its ledger kept first: what the machine does not answer after - the tree as
+the legs left it, the proof of a red test, the taking away of a copy - is said beside it, and never takes a red away. A
+shard the system had no room to start is that shard's own `unmeasured` end, beside which a red shard is the leg's still
+(`ShardRan.Together`). An answer that is not raised carries the mark too (`CommandOutcome.GitFailed`, made by
+`GitFailure.Answer`), through the refusal made of it (`KnownCauses.RefusalOf`); a commit asked that the repository does
+not hold is refused, `13`, and never tried again. A reasoning step says itself that nothing of it began
+(`FlowStepResult.NothingBegan`), only where no launch of its attempt ever did, and is then run again as a new attempt; one
+that goes on with a person's answer has its conversation paid for, so its runner says that the attempt goes on
+(`FlowStepResult.GoesOn`) and the engine waits as long and runs that same attempt again. A runner waits nowhere: the wait is
+the run's, kept on the attempt's entry before it begins, with how often the machine did not answer it (`unanswered`). That
+no launch began since the answer is on that entry from the answer on (`FlowStepAttempt.GoesOn`), taken back once the runner
+says that one did (`IFlowRunEvents.LaunchBegan`; after a crash its stream says it), so a pause, a stop or a crash anywhere
+between the two leaves the attempt to go on at the resume with the answer and the handoff it held
+(`FlowCoordinator.RunAgain`), never a new one that begins its conversation again. What a commit step asks
+git around its commit is waited for so too, as a machine step's new attempt, and so is the filling in of a project's
+`buildOutputs` where no leg is red - what the runner says of it read before the legs that are not (`FlowCoordinator.Ends`) -
+its legs and ledger kept and what a model answered kept before it is checked. On macOS, where the isolation keeps no process namespace, such a process of an
 isolated child's outlives what started it and goes on writing the places it was given; every file
 operation of the tool's over those places - a fold, a hand-over, evidence kept, a removal, a sync -
 acts relative to directories it holds (`UnfollowedFiles`, `HeldDirectory`), so a link it swaps in
@@ -1344,7 +1368,9 @@ once its container has: what still holds the output then is one of those leftove
 phase started in the background, or at a stop a process the stop could not end, said in
 `ProcessResult.Uncontained` - and the output's holder is then said, as its wait is told, to be such a
 process or one the child left running - whose later output is its own and is said not read
-(`ProcessResult.OutputHeld`), so the run is held neither for as long as it lives nor cut short of
+(`ProcessResult.OutputHeld`) - never the mechanism's own process, which ends a moment after an isolated child and is
+waited for while nothing else is left of the child's group and it has no child of its own (`IIsolationMechanism.EndsAfter`,
+`Containment.HoldsOnly`) - so the run is held neither for as long as it lives nor cut short of
 anything the child wrote; the child's own last
 line is handed on. Every phase of
 a leg a dispatcher runs on its own machine - a build, a test, a runner's step, a mutation arm's
@@ -1561,6 +1587,29 @@ runs (`SessionTrees.BeginCommand`, begun by `CommandSession` alone), a request t
 serves among them; a tree a session within it makes again is dropped from both. A tree located is
 two questions of git where it is a main checkout, its top and the repository's worktrees: the first
 of those listed is asked whether it is a git directory only where it is not that very top.
+
+Every process the tool starts beneath a worktrees root - its own git, a build, a test, a step's command, an agent's client - is told by
+`GIT_CEILING_DIRECTORIES` to look for no repository at that root or above it, beside what the person's own variable says, which stays first
+(`GitCeilings`, given by the one start of a process, `ProcessRunner`; the root held where a layout resolves it, `HarnessLayout.WorktreesDirectoryUnder`): a
+worktree that lost its `.git` is a directory of the main checkout around it, and a git run there would list, stage, commit, reset or check out that
+checkout. The root and not the tree's own parent, so a copy kept inside a worktree finds that worktree's git, and one inside the main checkout, which is
+beneath no worktrees root, that checkout's. A host's harness gives it by its own layout, where the worktree is. A root whose path holds the
+list's separator can be said in no entry: making a worktree says so once, and each start beneath it asks git first where it finds a repository from there; one it
+finds at the root or above is refused (13), and said by git's client as git says there is none - all but a `git init`, which makes the repository it starts in
+(`IGitClient.MakeRepositoryAsync`, the one way the tool makes one). A root that is a link is held by the place it leads to as well, for git names a tree beneath it so. The variables that name git a repository, its index, its
+objects or its work tree (`GIT_DIR` and the others of git's own list, `GitLocalVariables.OfARepositoryAsync`) outrank where it starts, so a process beneath a root is not handed those this
+one was given; what a start gives on purpose stands, and so do the settings a person hands git by its environment (`GIT_CONFIG_COUNT` and the like), which steer it to no
+repository - `core.worktree` given so is read by none.
+The first git of a process is asked before any root is known, the configuration it finds telling it: a command typed beneath the worktrees root that git answers with
+the main checkout is refused (13) by the one rule of it (`WorktreeStart`, asked by the one loading of a context and by `verify-git`, which `init` asks before it writes), naming the directory and what to do;
+`verify-git` says there is no repository there (2). So is one typed in a worktree git itself lists, which it goes on doing for one whose `.git` is gone: under an earlier root, or wherever a
+person put it - told by the two questions that place every start, git asked nothing more - and one where an agent's record says its worktree is, for git lists no agent's own repository. Every place is compared with its
+links followed. A worktree the git of another system of this machine made - Windows' `D:\repo\w` and WSL's `/mnt/d/repo/w` - is read as this one reaches it, and one no reading places is taken for the start's
+where it ends in the main checkout's own name and, after it, the start's names from there down, or the first of them. Where it cannot be told - a configuration or a record that does not read - `verify-git` keeps git's own answer and `init` stops on the cause, nothing written. The root itself and an
+orchestrator's own directory beneath it hold worktrees and are none: a command typed there works on the main checkout, as one typed anywhere else in it.
+
+git's `diff` in no repository takes the question for one of two paths outside any, warns and prints its usage: it is said as every other question is, in one
+line naming the directory and what is wrong with it (`GitClient.Compared`).
 
 git's messages are matched in two places only: telling "not a repository" apart from
 "git could not look", and "not a gitdir" apart from the same when a directory among a
@@ -2299,7 +2348,7 @@ worktree, names everything it found on one line, each with its remedy, and exits
   holds a stash. Tags count as kept, since they usually come from upstream, so commits held
   only by a tag made inside the submodule are deleted with it, without a refusal. A directory
   there that looks like a repository git cannot read, such as one whose `HEAD` a crash emptied,
-  stops the deletion with exit 20.
+  stops the deletion with exit 16.
 - **A lock**, reported with its reason and `git worktree unlock`.
 - **A worktree moved by hand.** git removes, and lists, the directory its record names. When
   that is not this directory, the refusal points to
@@ -2520,9 +2569,9 @@ worktree, names everything it found on one line, each with its remedy, and exits
 
 Without `--force`, when the check cannot be finished, because git cannot answer, a record cannot
 be read or its directory found, or, on Windows, a directory in it cannot be looked through for
-what holds it, nothing is deleted and the command exits 20 where git failed, or 16 where a file of
-git's records or of the tree could not be read or looked in (a file failure the harness met, in its
-own code, `HarnessExit.Failed` reading the two alike), with the reason first. Which worktree a directory is, and whether its record is gone, is decided
+what holds it, nothing is deleted and the command exits 16, whether git failed or a file of
+git's records or of the tree could not be read or looked in (each the harness's own to meet,
+`GitFailure.Exit` and `KnownCauses.UnplacedCode`), with the reason first. Which worktree a directory is, and whether its record is gone, is decided
 from paths git reports. A path the harness spelled is compared with one only after every link
 along it is followed, so a linked `.harness-config` or worktrees directory changes nothing.
 
@@ -3261,8 +3310,8 @@ takes (`TreeHeld`, as `TreeHolders.Read` reads it), and it answers the code and 
 says it (`DryAnswer`), which `--json` reports. Read downwards, the first case that
 applies gives the code: delete-agent run from inside the worktree it removes is refused (13), nothing read; what the
 command weighs that cannot be read - for a live agent's deletion, which git worktree it is (`StampOf`, the one read
-both make) - fails it, in the code of a file failure the harness met (16), its `--apply` alike before it writes
-anything, git's failing in its own (20), where nothing its `--apply`'s hold meets comes first (below); a path, a row or an option that is refused 13, save a usage error, 10, which its
+both make) - fails it, a file failure the harness met and git's failing alike (16), its `--apply` alike before it writes
+anything, where nothing its `--apply`'s hold meets comes first (below); a path, a row or an option that is refused 13, save a usage error, 10, which its
 `--apply` answers before it takes anything; cells of the
 rows that need a consent nobody gave (`--new`, `--accept-lost`, `--accept-over`), or a path both trees changed whose
 merge is clean and that `--merge` does not name - a refresh's and a move of a base's too - 13 - the same summary and lines, the line 'to
@@ -3634,7 +3683,9 @@ agent's tree (`IWorktreeService.CreateAtAsync`, a repository of its own borrowin
 detached at the main checkout's HEAD, its commit kept alive by `WorktreeKeepalive`), never a second way of making
 trees. Its record says `"access": "read"` (`AgentRecord.Access`) beside the tree's `worktree`, `tree` and
 `worktreesRoot` and the commit it stands on as `base`, and, once the engine has brought its tree for a step, the step
-attempt it was last brought for as `readiedFor` (`AgentRecord.ReadiedFor`: the instance and the attempt, which a record
+attempt it was last brought for as `readiedFor` (`AgentRecord.ReadiedFor`: the instance and the attempt, named once the tree stands
+there - for an attempt that goes on, once a launch began on the message that says what it wrote there is gone - and nobody
+until then, so one git did not finish, or whose agent was not told, is brought again, which a record
 of an agent whose work is folded never names); a record that says no access is an agent whose work is folded,
 which is every record an older tool wrote of one and what the tool still writes for one, so those records read as they
 always did. The engine makes one for a read-only reason step, and nothing else does - the option's help says a person
@@ -3965,7 +4016,7 @@ the main tree - unless the move being finished removed it, the new name written 
 ends, having written it all or stopped part way). git leaves the index and the disk alike after that checkout and after
 a `git rm` of the agent's session; a removal of the move's its record missed - a move killed between git and its
 record - is refused so, costing a refusal, never a file. The main checkout keeps the commit the move goes to alive
-(`refs/harness/worktree-moving/<orchestrator>/<agent>`, exit 20 and nothing changed where it cannot) and the record
+(`refs/harness/worktree-moving/<orchestrator>/<agent>`, exit 16 and nothing changed where it cannot) and the record
 names where the move goes (`Moving`) before anything is written; then each
 path the move takes is asked to hold what was measured there (`RebasePlan.Held`, `AgentFold.RequireTakenAsync`), so a
 file the agent's session wrote since stops the move, exit 21, before git writes anything, never written over; then the new
@@ -3978,7 +4029,7 @@ that same command, which the record keeps beside where the move goes (`MovingWit
 look into stopped ends 13 instead, naming the place, beside the same words (`KnownCauses.PartWay`). Only a move its record names is ever finished, and only from its base or where it goes: a HEAD anywhere else was
 moved by hand - back, forward or beside its base, a move under way or not - or names no commit, and each command
 refuses it, saying how to put it back; one past its base that the main tree's history does not hold is a commit made
-inside the agent. Where git cannot say which a HEAD is, each fails, exit 20, saying so, never guessing.
+inside the agent. Where git cannot say which a HEAD is, each fails, exit 16, saying so, never guessing.
 
 An agent's contribution is a measurement (`AgentFold`): its worktree's status, and every path it shares with the
 main tree whether its status lists it or not, less the shared paths left as they were. A copy a host keeps in its
@@ -4963,9 +5014,8 @@ step is named, refused anywhere else as the definition is read): a take-in, rais
 (`WorkflowStep.RaisedBySendBack`, read with the handlers and the triage by `WorkflowStep.IsRaised` wherever the schedule,
 what keeps a run from done or what is still coming asks), and never waited on by its visit's ending. Each send-back -
 a redirect a visit of the recovery decides with the step it sends back (`FlowCoordinator.DecideRedirectOf`), which the
-visit's end makes for the failed step and the reporters of what it fixed, and a triage's end makes later for a reporter
-whose last stopping issue it settles, a duplicate's among them, both through the one owner of which reporters a settled
-issue stops (`FlowCoordinator.StoppedBy`) - raises one visit of it in that visit's block, naming the step sent back as
+visit's end makes for the failed step, and the one place that sends a step back for its issues makes for each whose last
+stopping issue is settled, whatever settled it (`FlowCoordinator.RunTheReportersAgain`) - raises one visit of it in that visit's block, naming the step sent back as
 what raised it (`FlowCoordinator.TakeInFor`), where that step works in an open agent (`TakenInto`) - first recorded by the
 write that holds the redirect, with the question it asks, so the run's records hold all of it or none. Its one target is that agent (`TargetsOf`, a step of targets as one
 of `others` is, `WorkflowStep.WorksOnTargets`), and the redirect is made only once every take-in raised for its step has
@@ -4997,7 +5047,7 @@ still fails is asked. The implementation workflow writes `onFailure: recover` on
 checks, commits, pushes or waits - itself or through its group - and `onFailure: pause` on every
 reasoning step; its recovery diagnoses the failure (`diagnose`, which goes on with its own conversation across
 the visits for the same failure or issue - the thread of what a visit puts right: for an issue, the thread of the last
-visit made before it that ended done fixing the same issue in any words that visit fixed (`TriagesFixedBy`: its own,
+visit made before it that ended done fixing the same issue in any words that visit fixed (`FixesOf`: its own,
 those joined to it and the duplicates of either), every reading of the same issue taking it alike, and the issue by its
 own title and where it is where none did - whichever step reported it and however often it was met again after a fix
 that did not hold, apart from where its bound counts it (`FlowCoordinator.ThreadOf`, which `FlowCheck.Work` reads too),
@@ -5189,8 +5239,8 @@ the first, which answers it a duplicate: what becomes of the issue it repeats se
 (`FixesOf`), it may still be fixed while that one may (`MayStillFix`), through the chain of names it leads along
 (`RepeatSettledBy`, every one walked kept) - so the step it stops runs again once that fix ends, or once that issue's
 triage ends deciding no fix where another issue that stops the step was fixed, as a join's does (`RunTheReportersAgain`,
-over the triages a visit fixed, `TriagesFixedBy`, or the triage that ended, each with the duplicates it settles,
-`WithTheirDuplicates`, the one owner of what reaches a duplicate); one that answers fix all the same waits
+which is told of no issue: it looks at each step an issue of which turned since, for a triage and a visit tell every change of
+theirs as it is made, `ChainsTurned`, so no fix given up, answer or plan made leaves the step it settled unasked); one that answers fix all the same waits
 for that fix and has it fixed again with none spending another's bound - and keeps the list; `issue` is read only by the
 triage and the recovery, and `source` by them and by a handler. A reason step that names a triage, and a triage, look up the
 issues the run holds as they work, with the run's `search_issues` tool (`FlowStepRun.Issues`, built by
@@ -5264,8 +5314,13 @@ waits for it (`PlanWhatWasRecommended`). `fix` alone then takes the solution pla
 told it is told the plan too (`SolutionChosen`).
 
 What stands for an issue in a run has one owner (`FlowCoordinator.StandingIssues.cs`): the triage behind any id the issue is told
-by (`StandsUnder`), or the newest that holds the same title at the same place and is not the one that asks (`StandsBeside`). That
-second look is one relation (`IssuesStanding`): each triage of an issue read, by one function over the run's state (`StandsAs`),
+by (`StandsUnder`), or what stands for its title at its place beside the one that asks (`StandsBeside`). That second look is one
+table every reader asks (`StandingIssues.Beside`, which alone can read who holds an issue), in one order, whichever was made later (`Holding`): a fix that holds for the report, on its way, at work or done
+(`FixOfIts`, the one reading of it; one given up holds nothing);
+what a person decided; an open question; what a triage alone listed or put off - within one of these the newest, and the question
+asked first. What stops a step or is critical is fixed whatever stands. A
+fix is started only by leave (`FixLeave`), which the table gives for the issue as it stands, or which names why it was not asked. A join does as the issue it joined is settled, and while
+that one is triaged or asked of a person holds nothing, save for what is urgent, for which that one is fixed. Under it is one relation (`IssuesStanding`): each triage of an issue read, by one function over the run's state (`StandsAs`),
 as the triage that holds it - the end of what it repeats, whichever title reached it, one that decided on it or asks a person of
 it; never one that is being triaged, failed, was skipped or never ran. It is read again only where what it reads turned, as the
 chains of names are, and a resume tells every triage as turned, so no session keeps it otherwise than its records do; the tests
@@ -5276,14 +5331,17 @@ that one fixed (`answered`), for only a person's decision outranks a fix. One th
 triage alone had listed the issue or put it off, for nobody was asked of it; the listed one then repeats the one that asks
 (`FollowWhatIsAsked`), told by the id it had still, and says what it was (`was`). A repeat or a join keeps its answer, and nothing is
 kept with it of what else its title stands under: that is settled from the relation whenever a holder of the issue turns, those
-issues alone (`SettleWhatStands`). There one a person is asked of follows a fix of the issue, else what was decided of it, else
-the question asked first, its own withdrawn (`FollowWhatStands`), and one decided on is fixed after all where a repeat or a join of
-the issue is urgent. Titles a repeat said to be one issue stay
-one there (`AreOne`): what holds either holds both. A fix done before the issue was met holds nothing for it, by the run's own order (`FixedBeforeItWasMet`), and
-a join that waits on the triage asking holds nothing for that one. A repeat is triaged on its own (`OwesATriageOfItsOwn`) where
+issues alone (`SettleWhatStands`), each by the same table: one a person is asked of has its question withdrawn for what stands
+before it (`FollowWhatStands`), and one decided on is fixed after all where a repeat or a join of the issue is urgent. Titles a
+triage said to be one issue stay one there (`AreOne`): what holds either holds both, and where an output names another triage
+since, the one its answer named is kept beside it (`saidToBe`), so a session that takes the run up knows them as one too. A
+`duplicates` beside a course that cannot say it - a join, one not proved - is refused. A fix done before the issue was met holds nothing for it, by the run's own order (`FixedBeforeItWasMet`), and
+a join that waits on the triage asking holds nothing for that one. A repeat whose own triage had answered that its issue be fixed or asked
+about is held against every way what it repeats can end (`ProvedItself`): one that settles nothing of it gives it a triage of its
+own again. A repeat is triaged on its own (`OwesATriageOfItsOwn`) where
 the fix it ends at was done before it was met, or where it is urgent and what it repeats could not be proved. A repeat of an id
 nothing of the run is told by is refused, and so is one that names none. Runs drawn from a seed hold all of it to rules that share
-no code with the engine (`FlowRandomIssuesTests`, `OlderIssueRules`): the seeds that once went wrong in the suite, and twenty thousand asked for by
+no code with the engine (`FlowRandomIssuesTests`, `OlderIssueRules`): the seeds that once went wrong in the suite, and forty thousand asked for by
 name (`--explicit on`) after a change here. Why a question was withdrawn for another settlement is one sentence, kept with it
 (`withdrawn` in the run's questions, `FlowQuestionEntry.WithdrawnSaid`), and what an answer that comes after is refused with, by
 the engine and by the command. Two fixes of one issue two steps stopped on stay two: the later waits, and is told what the first
@@ -5471,8 +5529,7 @@ and read alike by every session, each step's record keeping where its first atte
 (`IsWith`), the visit's steps read it in `{source.joined}` (each issue joined with its id, title, description, where
 and proof) and the visit's end settles it: fixed with that issue, a step it stopped run again as the issue it joined
 would be (`RunTheReporterAgain`, which reads the visits that fixed each issue, `FixesOf`, each fix's visits walked once for
-all its issues, `LastDoneFixOf`; a session's start reads the joins of each fix once for all its visits that ended done,
-`TriagesFixedByAll`; its rerun resets nothing
+all its issues, `LastDoneFixOf`; its rerun resets nothing
 where an earlier redirect has left the reporter by its turn, `ApplyRedirect`). A join that came while a visit of that fix was diagnosing waits for that visit
 to end and then, once it fixed the issue, takes a visit of its own (`SettleNamedIssues`, a step of every pass, `FixOf`) - as
 one to an issue fixed already does at once, a join its refusal takes (`Joining.Due`) - whose
@@ -5489,7 +5546,7 @@ each through the chain of names it leads along - and `OwesATriageOfItsOwn`, read
 `MayStillFix` and `StateOf`, gives either its triage of its own; its words leave `{run.preExisting}` and the run's
 counts, which that triage's answer says, and a triage that began after the issue it would repeat had ended so is refused
 the duplicate (`NamedEndedBefore`). A visit fixes every issue that goes with it - the one it was sent for, each joined
-to it and gone with it, and each duplicate of one of those (`TriagesFixedBy`, over `WithTheirDuplicates`): a fix sent for one of
+to it and gone with it, and each duplicate of one of those (`FixesOf`): a fix sent for one of
 them waits for it as for its own (`FixWaitsFor`), a report of one met after it ended counts against the issue's own
 bound (`MetAfterItsFix`, which asks the visit that ended first of those kept by the issue, `FlowRunKept.FixedIssue`, and
 of the fixes of another's issue its triages lead to the one first done for it, `NamedFixesOf`, never every triage that holds the issue; a
@@ -5497,7 +5554,7 @@ resume reads the key a source's visits are counted under once for the source, an
 reads is asked again only where what it reads turned: the run keeps each triage that names another under the one it
 names, each step's stopping issues with it, and each report's triages of one issue in the order made, so the triage a
 triage of its own again follows is one look (`FlowRunKept.NamersOf`, `FlowRunKept.Stopping`, `FlowRunKept.OfReport`), each triage that
-turns - or whose fix's visit does - is kept as turned (`ChainsTurned`), and `SettleNamedIssues`, `WithTheirDuplicates`,
+turns - or whose fix's visit does - is kept as turned (`ChainsTurned`), and `SettleNamedIssues`,
 `JoinedWith`, whether a step's stopping issues may yet be fixed (`UnsettledOf`) and the run's counts of its issues by
 what became of each (`PreExistingCounts`, read by every record of the run) ask only what names what turned or what was
 given (`NamedAround`), as what is kept of where each chain of names ends and where each fix stands lets go only that
@@ -5506,7 +5563,10 @@ took. Each visit is admitted against the run's own limits,
 as every step is. The tally keeps a joined issue in the place it was taken, its state read where the fix it joined
 stands (`StateOf`): `joined to <id>` while that issue is triaged, `being fixed with <id>`, `fixed with <id>`, `being
 fixed after <id>` while it waits for a visit it did not go with, then `being fixed` and `fixed` with a visit of its own,
-and left out once it is triaged again; the run's counts take `fixed with` as fixed. An issue is told as
+and left out once it is triaged again, or once its own fix was given up at its bound, as any issue is whose fix was: it is
+the list's again where it was listed first, and told nowhere else - nor among the next round's, where it was put off first -,
+in that session and in the next; the run's counts take
+`fixed with` as fixed. An issue is told as
 fixed from the moment every item of the visit has folded (`ToldAs`, `FlowRunKept.LandedIn`), not from the visit's end,
 which its reviews and its agent's release put minutes later: `fixed in <commit> by agent <agent>, closed when the fix's
 last steps end`, the last part gone once they have - `in the main tree` while nothing committed it. An issue owed the
@@ -8347,19 +8407,63 @@ such a place holds one spelling of many, so each mount that reaches it is made a
 each directory on the way is made and every other name listed there is bound read-only, a link made again as a link - bound,
 what it leads to would stand there with the place in it. What was not listed has no name inside, in any case or by a short
 name, and everything else of the drive - a tool, an SDK - is read as it stands. An entry this process may not look at,
-as `pagefile.sys`, and a link it may not read are left out alone. It is one table of every place hidden on that
+as `pagefile.sys`, and a link it may not read are left out alone. The names are counted before one of them is looked at. What is
+made anew is chosen from the mounts' points down within the mechanism's command line (`IIsolationMechanism.MostArguments`) less
+every other argument on it - each other rule, each file read again, Claude Code's own places on its process's line, and the
+rule of each place that would be hidden by one (`HollowedMounts.Kept`): a directory on the way to a place of this user's own
+first, then the one of fewest names, each where there is room for it, so one of more names than there is room for by itself
+takes nothing from another, on its drive or any other, and none is passed over that would fit. One passed over, a mount's own
+point among them, is bound as it stands, and each place in it - in no other - is hidden by a rule
+at its own spelling, saying that another spelling reaches it (`HollowedOpening.Covered`). A second bubblewrap inside the
+first would not take the rest of the names: the first lets no process inside make a namespace, for one that may can lay its own
+mounts, and each would hold the same count again. The Windows machine's temporary directory - its user's
+`AppData/Local/Temp`, its own `Windows/Temp` - is empty inside where a place is in it and no directory of `PATH`, as spelt or where it leads, and no root
+the work reads is, never listed, and said (`HollowedMounts.Emptied`): its programs keep nothing there, and a distribution's
+own is `/tmp`; no other directory is told to be of no use to a build, so none is. The rest are looked at several at once,
+for each look waits on that machine. A directory's names and the looks at them are kept for the process until its
+date is another (`WindowsListings`); on a mount no link was seen on, which may be FAT's, whose folders' dates tell nothing and
+which keeps no links, the names are listed afresh for each leg. A directory with no hidden place below it is one bind,
+whatever it holds; one on the way is a bind a name, which bubblewrap lays at some hundredth of a second and more each, so one of
+hundreds is said with how many (`HollowedMounts.Slow`), and stays hidden: what a start costs bounds nothing. It is one table of every place hidden on that
 machine's files (`HollowedMounts.Of`), whatever names it, by each mount that really opens it: what each mounts is told
 by the rule a copy's place there is (`TreeMachines.PlaceOnWindows`), a drive letter read as that machine tells it,
 never by how a path ends - so a second mount of the drive, one of a folder of it and a letter `subst` put over the
 place open it, the last hidden whole at its own point, and an SDK's `gcloud` at a drive's root is read. A mount
 nothing there tells - a share, a letter that machine says nothing of - is said, and
-what stands on it at the end of a hidden place's path is hidden all the same, as no better word is there. A mount below a
+what stands on it at the end of a hidden place's path is hidden all the same, as no better word is there, and named with
+the mount, for it may be the user's own folder; the end of one that is not there is taken for nothing. A mount below a
 directory the mechanism puts the child's own in the place of (`IIsolationMechanism.Replaced`, bubblewrap's `/tmp`), which no tree
 needs, is not there inside and is passed over. A path that cannot be
 held gives up itself alone, with why (`HollowedOpening.Why`); a place a link leads to where nothing is is held by
 the same table for what comes to be there while the work runs, for what was not listed has no name inside, and by no rule
 of its own, which finds nothing to lie on and would start nothing (`HollowedOpening.Absent`) - one on no such mount is said, under either mode,
-and no work is refused or fails for it; a mount inside what the work writes is never made anew,
+and no work is refused or fails for it; links that lead back to one of themselves are such a place under every mechanism, by
+the link they lead back to (`LinkCycleException.Step`), for nothing opens through them until one is put right, and each is
+said, on a drive too, for where it will lead then cannot be told; the rule of a hidden place that is gone, or is another kind,
+as a command line is made is dropped from it and said, or is that kind's (`IsolationProfile.Standing`, whose answer is rules or what is said,
+`HiddenNow`), this user's own among them, asked outside the work's own view, to which no hidden place is there. One owner tells what each is
+by then (`HiddenStanding`): for every command line it walks the way of every name, this user's and the Windows machine's user's
+(`IsolationProfile.Watched` beside the places held), each directory on it looked at once for all of them, and takes nothing of where a name
+leads from the start. One rule stands where a name really leads, of the kind that is there - never one at the link beside it, which macOS's
+sandbox and MXC's container would hold at that same place - by every mount that opens it on the Windows machine's files, each at its own
+spelling, which is said and, under `required`, starts nothing where it is this user's own and the drive finds a name in any case, one that
+leads by then to a place of the Windows machine's user among them. A name whose links lead round, or whose way cannot be told, has no rule: it
+is said, and stops nothing; one that may not be looked at keeps the rule it had, which macOS's sandbox takes as it is spelt where its real
+path cannot be told (`SandboxExec.HiddenAt`). The files read again in a hidden directory are those of what stands now. One that leads by then
+to what holds the work's tree has no rule, which would hide the tree too: it is said, and under `required` starts nothing. The mounts are read
+anew for each command (`WindowsNow`): where one is another by then, every place is judged by the mounts there are, for one made since opens it by
+a path of its own. A directory many places came to be in is listed once for a command (`WindowsListings.ForOneCommand`), and the mounts looked at
+once (`HollowedOnce`); whether a drive finds a name in any case is asked for each of this user's own that came to be on it. What a mount was
+made anew with alone stays as the work began, and opens nothing: a name that came since is not there inside. The tool's own reads for that work
+find nothing where a place led as the last command line was made (`HiddenSince`, `IsolatedFiles`), and an agent's file tools refuse each where it
+leads as the call begins, walked once for the call (`AgentPolicyCall`, `HiddenWays`). A path
+with no name inside a mount made anew is held by that mount and has no rule, which would find nothing to lie on, until the mount is given up. A
+directory on the way whose look failed as the way was walked is left out whole, and said (`HollowedMounts.Closed`). No hidden place falls
+between, on any system: each mechanism names the places it holds where it lays their rules (`IsolatedCommand.Hidden`), and one that
+is neither named nor gone is said as one the work can read (`ProcessIsolation.Unruled`), as the profile is made and on every line,
+and refused as a place that cannot be held where it is this user's own under `required`. MXC's container holds a place that is not
+there only where its directory is (`IIsolationMechanism.HoldsBelowNothing`). The rows that ask from inside start their child as a leg
+does, while the isolation is held (`RealIsolation.InsideAsync`). A mount inside what the work writes is never made anew,
 and stays written; and a place whose own rule held it before - its name has no letters, its directory tells letter
 case apart - keeps that rule
 wherever it was not left out of its mount (`HollowedMount.LeftOut`), and where the mount could not be made anew it is said that another
@@ -8367,7 +8471,7 @@ spelling of a name on its way reaches it. No rule is laid at or beneath a place 
 the launch, says each such place as it starts (`ExecutionIsolation.HiddenOnADrive`). It is refused as before, naming
 the link, where the table of mounts does not say what each mounts, the place is named there with no link,
 a tree, a place the work writes or a `claude-code` launch's own directory is on such a mount, a name on the way is a short
-one, or the mount's names are more than the mechanism's command line takes (`IIsolationMechanism.MostArguments`). Under
+one, or the names on the way to it are more than the mechanism's command line has room for. Under
 `preferred` nothing of it changes: such a home's work runs with no isolation, saying so. What the Windows machine's user
 keeps credentials in is hidden there by the same means whether or not a link leads to it, under either mode
 (`HiddenGround.WindowsUser`): the one list as Windows declares it in that user's profile, what `agentPolicy.hiddenPlaces` adds
@@ -8375,16 +8479,16 @@ among it - an entry under `~/` below that profile, a whole Windows path as it st
 each path a mount reaches it at (`WindowsUserPlaces`) - the profile that machine tells through WSL's interop
 (`WindowsHost`), else, where it tells none a mount reaches and this user may list, every profile under `Users` this user may
 list - and kept from an agent's file tools as this user's own are, hidden or not.
-It refuses nothing: where a mount holds what the work writes or is inside it, or the command line would be too long -
-the largest mount given up first (`IsolationProfile.Lesser`), counted with the program's own arguments as each command is
-made too (`ProcessIsolation.Command`, the one owner of the count), and a command no giving up makes fit starts nothing - the work is isolated without that and
-says which of those places it can read, and why, as it starts and in every record of the isolation, a commit's and a
+It refuses nothing: where a mount holds what the work writes or is inside it, or the command line would be too long with
+the program's own arguments - what is made anew chosen again within what they leave, nothing listed again (`IsolationProfile.Shorter`), counted as each command is
+made too (`ProcessIsolation.Command`, the one owner of the count), and a command no giving up makes fit starts nothing - each is hidden at its own spelling
+alone, but for one a link is on the way of, one this process may not look at and one that holds what the work needs (`HollowedOpening.Ruled`): the work
+says which of those places it can read, by which spelling, and why, as it starts and in every record of the isolation, a commit's and a
 push's among them (`AgentIsolationRecord.Readable`). Where a mount does not say what it mounts (`virtiofs`), it says
 that one may be read there; with no other mount no place is known, so none is named and no file tool is kept from one.
 That machine is asked once for the process, with the token of what first needs it (`HiddenGroundReader.OfAsync`,
 `TreeMachines.AskedAsync`), so a stop ends the wait. Not covered: a place one of that user's own variables, or GnuPG's
-`HomeDir` in the registry, moves; a place not there when the work started, once it is made in a directory the work
-reads, this user's own too; the credential slots of other checkouts; and what Windows' Credential Manager keeps. The
+`HomeDir` in the registry, moves; a hidden place that is made, or that a link at it or on its way leads elsewhere, to a command that runs as it does; the credential slots of other checkouts; and what Windows' Credential Manager keeps. The
 anchors cost each mechanism what its type says (`AnchorCost`): nothing under
 bubblewrap, whose mount points keep `.git`'s own files writable, nor under macOS's sandbox, which refuses a
 directory's removal alone; under MXC's container, which refuses no rename alone, an anchor is read alone, so git makes
@@ -9873,7 +9977,7 @@ inside its launch that its provider does not serve, said by the client alone, `F
 model, effort and fallback that move changed and takes back nothing of the launch): no session
 opened, or one opened on a model its provider served no answer of, the run's end saying it never started - and leaves the handoff its attempt was
 given standing, spent only once a launch began, whether the run then answered or raised. The
-failed attempt the engine runs again carries its backoff (`retryAfter`). What an attempt spends is counted once, at the one place a token is counted
+failed attempt the engine runs again carries its backoff (`retryAfter`), as does one that goes on itself after it (`again`: `goesOn`). What an attempt spends is counted once, at the one place a token is counted
 (`FlowCoordinator.TakeMessage`'s usage branch, `Charge`): every turn charges the attempt's entry, and the run's budget
 by what that moved the step's spend, as an advice kept on a step or on the run's own measure does
 (`FlowBudgetSpent.Charged`) - the entry replaced where the measure holds its entries, the
@@ -11414,7 +11518,8 @@ it took (`FlowFoldPath.Committed`); a path git ignores marked `Ignored` and answ
 (`FoldLedger.IgnoredOf`), asked of git again by each later commit of a fold that changed it (`FoldOwed.Ignored`) and
 found apart from what is owed, so one more commit reads none of the folds before that changed it until git ignores it no
 more; and a set an attempt before left staged settled first, committed only where the tree holds
-what it staged. Whether HEAD holds a fold's path as the tree does is one answer, `FoldLedger.DifferingAsync` - the blob
+what it staged - and, where no attempt read what the commit that took it holds, held to its set as one just made is, once
+(`CommitStepRunner.SweptAsync`): the first commit since that took a path of it. Whether HEAD holds a fold's path as the tree does is one answer, `FoldLedger.DifferingAsync` - the blob
 git add would record for the file (`IGitClient.ListStagedIdsAsync`, its carriage returns kept where the index holds the
 path with them) against HEAD's, never git's status, which does not look at a path marked assume-unchanged or
 skip-worktree - which the commit reads and so does whether a fold is committed at all (`FoldLedger.Uncommitted`, read
@@ -11456,7 +11561,8 @@ step's own directory - the tool's state, which no work writes - with `GIT_CEILIN
 (`GhProcess.RunApartAsync`), so each git it runs - its remotes, its branch, its count of uncommitted changes - finds no
 repository, never the main checkout's, whose git directory a side-task's work may write - against `FlowCheckout.BaseBranch`, its body the workflow's file the coordinator read and filled where the step
 started (`WorkflowNamedFiles.ReadText`, the one rule the definition's check holds a named file to) and the runner wrote
-to the step's directory; `FlowReports.LeftForAPerson` names each pull request the run opened or found, and each path
+to the step's directory; `FlowReports.LeftForAPerson` names each older issue whose fix was given up and that no fix of it
+mended since (`FlowGivenUp`: its title, place, solution and estimate, and who gave it up), each pull request the run opened or found, and each path
 its folds changed that git ignores, as its commits answered them. Every command a
 publishing step runs is one of `PublisherCommands.All`, over `IGitClient.RunWithinAsync` and `GhProcess` - the commit
 and the push over `IGitClient.RunWithHooksAsync`, the repository's hooks run inside the isolation their step asked -
@@ -12126,7 +12232,14 @@ chose that it stands whatever stop came, as a record of what happened does (`Fil
 verdict appended to its leg's log among them. A mutation arm's read of its run's report and a worktree inspection's deletion
 of its temporary index copy wait for a holder by the same rule, until the stop given or the work's
 (`FileHolds.OnceFreeAsync`): the read raises that stop, the deletion says the copy left behind under `--verbose`, the
-answer it was made for standing. Every read of a record the store makes inside one of its sections - the run's
+answer it was made for standing. A record this tool wrote of a process - a run's or a side-task's owner, a claim's, a child
+session's, packs' - is removed with the file that tells its system by one owner that waits so
+(`RecordedSystems.RemoveWithRecord`), every other record that says how work stands - the store's own files, a request to
+stop, a claim every system of a machine takes, what an attempt before left beside its step, the deletion of a run - by the
+same removal (`FileHolds.RemoveRecord`, over `FileHolds.Delete`, which a log's removal takes too), and an owner is read so
+where a change is made from it under a lock that is none of the store's (`OrchestrationStore.ReadOwnerToChange`): such a
+record goes as its work ends, and a scanner's look at it that moment is no failure of that work. A stop that ends that wait
+leaves the file's own failure (`FileHolds.OrAtOnce`), said beside what the work came to. Every read of a record the store makes inside one of its sections - the run's
 own, where a change is decided from what is read - goes through one door that waits so (`OrchestrationStore.Door`), as a
 record (`OrchestrationStore.Seen`) or as what the store reads by its look at one file - a graph's record, its journal, a
 fold's writes (`OrchestrationStore.ReadOf`): a person's inbox, an agent's record, the run's facts, `stop.json` and the run's
@@ -15822,7 +15935,7 @@ record names), and for the next read that meets it to try again; where even the 
 why, and the reads alone try again. Until then what the file holds is untold to every read, never taken for nothing - nor is
 a file whose extract is not there: it is named, once an ask, and chooses no test (`CodebaseAffected.Unreferenced`), the files a configuration that may give settings governs - at its directory or below - are read as of settings
 not known and not compared (`CodeGraphSettings.Untold`, `UntoldFor`), and the check of the files an answer names refuses (13) one it names, naming it and why.
-Extraction runs on one of every `CodebaseGraphService.ReadShare` (2) of the processors.
+Extraction runs on one of every `CodebaseGraphService.ReadShare` (2) of the processors, rounded up (`ReadTogether`).
 
 An agent's view is its worktree listed the same way and held against the base - the main checkout's manifest, synced
 first where the run has none - as the overlay of each file the worktree holds otherwise and each of the base's it does
@@ -15839,7 +15952,14 @@ the working set its reads are placed by are then of the tree it reads: one rule 
 the tree the view is of (`CodebaseGraphQueries.PathOf`, which `CodebaseGraphTool.PathOf` and `FullOf` and the working
 set read), so a file of the main checkout a reader reads beside its tree is no file of its view. Each tree has its gate: syncs of one wait for each other, syncs of different trees run side by side, and a view takes the base
 as one snapshot, which a view reads without the base's gate and never puts back older than a sync left it
-(`Graph.Adopt`). When the base moves, every view - one whose first sync is under way among them - is held against it
+(`Graph.Adopt`). When the base moves, the record of every view that stood on it moves with the manifest, in the one section that writes it
+(`CodebaseGraphService.MoveViews`), so whoever reads the two finds them of one base: a read that finds them of two reads both again inside that section
+(`OrchestrationStore.ReadGraphViewOnItsBase`). A view left behind all the same - its process ended between the two writings, or its record could not be
+written - is synced whole by the read that meets it, where the reading process synced it before; `query-codebase-graph`, which did not, asks that sync as the
+run's engine would (`FlowGraphSyncs.RequestOfTheRunAsync`: the shape of the workflow the run froze, the worktree of the live agent's record) and is refused, naming
+which, where one of them is gone, does not read or is not that agent's (`AgentWorktrees.StandingAsync`); any other process says that its next whole sync makes it again.
+A worktree whose `.git` is gone, or left with nothing git reads, is listed by no git (`GitCeilings`): every sync, check and comparison of it fails as git
+does, naming it, its view left as it stood. Once the base's sync is done, every view - one whose first sync is under way among them - is held against it
 again under its gate with no file read, from the earlier manifest it stood on, until a newer sync of the base holds them
 all, so no view is put back on an older base; a view that could not be held - its record not read, not reading or not
 written, or the views not listed - is said, a line of `sync.jsonl` and a warning, and made again by its next whole sync: the base's
@@ -16594,7 +16714,7 @@ changed itself (`unreadLanguage`); a part of a changed file or declaration that 
 with `Unread`); a changed file its resolver bound in part, by its first mark of a whole file
 (`CodeGraphResolverMarks.IsWholeFile`, `unbound`); and, wherever a change is asked of, changed or not, each file of the
 view whose references are not known (`CodebaseAffected.Unreferenced`): one its resolver bound to nothing (`unbound`,
-`CodebaseAffectedIndex.Unbound`), one held as read whose extract does not read back (`CodebaseGraphQueries.Unheld`), and
+`CodebaseAffectedIndex.Unbound`), one held as read whose extract the answer was to read and does not read back (`CodebaseGraphQueries.Unheld`), and
 one given to no implementation where one the graph uses claims it (`CodebaseGraphQueries.Untold`). What changed that
 could not be told, which no view can see (`untold`), is given with the changes (`CodebaseAffected.Of`'s fourth argument):
 one of a file is said of that file, whose declarations its caller names as changes where it knows them, and one of no
@@ -16661,7 +16781,7 @@ and, where its step pushes its pack, the nodes of it the conversation was not gi
 pack and the conversation holds no declaration of the codebase: `CodebaseConversationChanges.HoldsAny`), the one decision `AgentPromptParts.CodebaseOf`'s, made as each
 launch's first message is written, so a fallback to another client or provider begins with what its step pushes. A
 graph whose records do not read - told by its refusal's own mark (`HarnessException.Unreadable`), which the store sets where
-it decides a record does not read and the graph on a view that stands on a base it no longer keeps, never by the exit code,
+it decides a record does not read and the graph on a view left standing on a base it no longer keeps that its read could not make again, never by the exit code,
 which a lock another user on this machine holds refuses with too - is served as one never built, through one reading
 (`CodebaseGraphService.ReadOnlyOrUnreadAsync`), in silence; but its sentence says what holds, the run's codebase graph does
 not read and why (`FlowStepGraph.UnreadOf`), never that its graphify step wrote none, and a map's base or a view at the
@@ -16800,7 +16920,7 @@ in the step's output too (`FlowStepGraph.Gathered`, the one reader of them at it
 `query-codebase-graph` (`CodebaseGraphQueryService`) runs its read operations by hand - `--find`, `--node`, `--related`,
 `--outline` (a file the view holds; a path that names no node and is written as a file is, or is a directory the view holds
 files under; a symbol else), `--around`, `--impact`, `--body` and `--sites` - on the base or an agent's view
-through `ICodebaseGraphService.ReadOnlyAsync` - the records as they stand on disk, no gate, no sync, nothing written but
+through `ICodebaseGraphService.ReadOnlyAsync` - the records as they stand on disk, no gate, no sync but of a view left on a base that is gone, nothing else written but
 an extract found that does not read, taken out and told, which the graph's next sync makes again - or told with why it
 could not be taken out, and marked for the graph's next sync to make again where the mark could be written (told why
 where it could not), as a stop leaves it where its take-out waits
@@ -16839,7 +16959,14 @@ it takes out and puts in. A new file is folded with each beneath it that is not 
 written of a change is written again a few times at most. An edge is its owner's entry (`LinkOwner.Of`), and what reaches a node names
 owners, never lines, so a comment that moves a file's lines writes that file's entries alone. What an edit elsewhere can change of a
 node is no entry of it: whether it is a test by its type or its macro is asked up the graph by the linker's own rule, and a
-handle is told by the hashes beside its own. A block that
+handle is told by the hashes beside its own. What a question of the whole tree looks for - which projects' own code declares types,
+which files may hold a test, which no build binds, which may say what code is a project's, which a telling of generators reads, where a program begins - is kept of
+each file (`GraphFileAnswers`), and so is what an edge does not tell of the places it is of (`GraphFileUnsaid`), so what a change affects is told from the extracts of the files that can answer and of no other
+(`CodebaseGraphQueries.Answering`, `CodeGraphGenerating.Telling`), and what a declaration's code leaves unsaid from the files that
+say what it reaches - those that declare it, and those kept by it that say it of a node they do not declare, as a type's initialization is said. An extract that
+does not read back takes nothing from such an answer, which says no doubt of it: the lookups hold what it said, by their own digest; whatever reads that extract
+warns of it and takes it out, and the next sync makes it again. An ask of a change of one document reads that document and the projects, however large the tree
+(`CheckoutAffectedTests.AnAskOfAKeptGraph_ReadsTheExtractsOfWhatCanAnswer_AndOfNoOtherFile`). A block that
 does not read ends the reading, never the answer: the graph is linked again in the process from its files' extracts and answers from there on, the record is said and taken
 out, and the next sync writes all again. The sweep, which no reader is under way beside, removes each file no record names.
 
@@ -17376,7 +17503,13 @@ file of it - one bound before, one bound to nothing, generated code kept out and
 with why, and its `Using` items' names untold, marked with that why
 (`IUsingNameReader.Untold`); never read by the compiler the tool ships
 with, which reads only where no tree is - a resolver made in the tool's own load context, as the tests make one, which
-reads by the tool's own implementations. Each build's compilation is then made by
+reads by the tool's own implementations. A C# file is read once: the bind reads each itself and gives an extract that takes the
+place of the one its syntax alone would give, so a sync leaves the reading to it (`ICodeGraphResolver.ReadsEach`, `Sync._owed`) - its
+entry names the extract as if it were there - but for a file that may say it is generated (`ICodeGraphExtractor.MayBeGenerated`), whose
+entry only its reading decides. What asks for such an extract before the bind gave its own has that one made and kept; what asks
+only whether a file still holds what it did is told that it is left, and takes it as moved (`CodeGraphTree.IsLeft`); a bind that
+fails has each made, many at once, before its files are bound to nothing with what each holds (`CodeGraphTree.HeldAsync`), so the
+graph is the one it would have been. Each build's compilation is then made by
 the compiler's own parser of that command line (`CSharpCompilations`: `CSharpCommandLineParser` - its sources, options,
 references and parse options, its documentation comments read as structure where it writes no documentation file, so a
 bound file keeps each declaration's summary as the reading of syntax alone does, which binds nothing differently), the
@@ -17459,9 +17592,9 @@ references and reaching its own tests, while the parts of one partial type, and 
 reads it, are one node - which a reference names once, its parts gone through once a compilation however many references name
 it (`CSharpBinder.DeclaredBy`), and which members answer an interface of code outside - for the type that maps each, its
 own or one built on it, never for the type that declares it alone, and an override where a type that maps what it
-overrides is its type or a base of it, a type of the member's own assembly - told by one walk a bind of every type of the
-assemblies it compiles and each type of source they are built on (`CSharpBases.AnswersAnInterface`,
-`CSharpBinder.AnswersOfAssemblies`), whichever file is read first, so the parts of a type that each read its members are
+overrides is its type or a base of it, a type of the member's own assembly - told by one walk a bind of the
+types its own is built on and of each built on the first of them, no member of any other type made (`CSharpBases.AnswersAnInterface`,
+`CSharpAnswers`), whichever file is read first, so the parts of a type that each read its members are
 bound in work linear in them, and a chain of bases many projects build on is walked once, never once for each project
 or compilation that reads it - and so is a chain of overrides, each member told whether code outside first declared it
 from what it overrides (`CSharpBases.OverridesOutside`). A namespace, which no assembly owns, and what a file no compiler binds declares are named by their
@@ -17846,7 +17979,17 @@ before it begins`, never as a path the tool cannot watch, which joins the key al
 or an `Analyzer` item's, is read by one reader (`CSharpGenerators.DeclaredAt`: once an id, or why not); one a build runs
 that is not read is no failure kept, as the record's digest of what its build reads outside the tree holds its id, so
 the project is read again as it comes or moves. The binder
-(`CSharpBinder`) reads each such file with the compiler's semantic model: the syntax reading's references, each with the
+(`CSharpBinder`) reads the heads of every such file first (`CSharpExtractor.Heads`): the declarations the code of another
+file may name, and the collections of a test framework it defines, none of its members' code. Then it reads each file whole
+and binds it by one semantic model, let go as that file's binding ends (`CSharpReadSites.LetGo`), so the compiler binds
+each body once. Files are read and bound side by side, as many at once as a sync reads
+(`CodebaseGraphService.ReadTogether`, `SideBySide`), and what the compiler bound is held of those alone: it grows in proportion
+to those files' size, about 130 MB for each generated file of half a megabyte under way at once. Memory that runs out there
+ends the sync, named (`CodebaseGraphService.MemoryRanOut`), and the command with 16; the graph before stands. What each file gives is kept in the files' order,
+the builds of one file after one another, so the graph is the same however many are bound at once. What several files ask
+of one declaration is told once, by whichever asks first (`CompilationReads`, `CSharpBases`). The method a call calls is asked of the call
+(`CSharpBinder.Named`), for a name asked alone has every extension it may be of made first; and the compiler follows no
+value for whether it may be null (`CSharpCompilations.OptionsOf`), which tells a build's warnings alone. A file's reading is: the syntax reading's references, each with the
 sites the compiler binds (`CSharpReadSites`), and what the compiler's operations reach that no name in the text says -
 conversions, operators, deconstruction, `foreach`, `await`, `using`, `with`, collection expressions - appended (what a
 `using` disposes its resource by is the call the compiler puts in the `finally` it lowers it to, read of the body's
@@ -19395,7 +19538,7 @@ from the report.
 | `failed` | Ran to completion and reported failure; or a mutation arm's build failed at a step that is no object depending on its site - a link, another object - or named no step that failed. Never a copy a leg was to work in that could not be made for a cause no command failed for - git could not answer in its tree or failed run on the copy, a link or something of the other kind in the way, the copy not holding what was read - which is refused (`13`), a refusal of the run (`SyncRefusals.Unmade`): a leg's failure is its wrapped command's alone | **yes** |
 | `unwitnessed` | Exited 0, but its success pattern never matched; or its tests passed and prove nothing of the leg: `dotnet test` ran what its build did not make, or not all of it, or what it made is not the leg's alone, or they ran without building and nothing proves the last build of their project there; or a mutation arm's build, or its paired control's, passed with an object that depends on a site not rebuilt | **yes** |
 | `inputs-moved` | Files the tests read changed while they ran; or, for a leg on a copy of its tree - a host's, or its own in the tree's `.legs` - a file was written, appeared or went while the tree was read, a file to carry changed after it was read, another command synced the copy between this run's sync and the leg taking it, or under `--use-staged` the copy is part made, absent or not this tool's; and nothing of the leg ran | **yes** |
-| `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or, for a leg on a copy of its tree, a file of the tree or of the copy is there and could not be read - another program holds it, this account may not read it, the system ended the call - or the copy could not be written, here or at a host - its root, its marker, a piece of its history, a file, a piece of one, one put in place from its pieces, or the removal of a file, an emptied directory, a file's pieces or an earlier pack - for another program's hold on what is there, a full disk or the system's refusal - so the copy could not be made or compared, and nothing of the leg ran; or what a phase printed could not be read back from its log where a verdict was to be read from it, or what a phase's child wrote could be read no more as it ran, so it was stopped; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
+| `unmeasured` | Whether those files held still could not be established - where they could not be watched at all, with none of the leg's work run; or, for a leg on a copy of its tree, a file of the tree or of the copy is there and could not be read - another program holds it, this account may not read it, the system ended the call - or the copy could not be written, here or at a host - its root, its marker, a piece of its history, a file, a piece of one, one put in place from its pieces, or the removal of a file, an emptied directory, a file's pieces or an earlier pack - for another program's hold on what is there, a full disk or the system's refusal - so the copy could not be made or compared, and nothing of the leg ran; or git did not answer what the harness asked it for the leg, or the system had no room to start a program of it (`Unanswered`); or what a phase printed could not be read back from its log where a verdict was to be read from it, or what a phase's child wrote could be read no more as it ran, so it was stopped; or ninja's log could not be read around a mutation arm's build, so nothing witnessed what it rebuilt; or the report a mutation arm's run wrote, or its binary's unmutated run, could not be read from its file | **yes** |
 | `contended` | Another process used the leg's build directory while it ran | **yes** |
 | `skipped-not-selected` | Filtered out by `--legs`; or a mutation arm `--arms`, or its S row, leaves out of the leg, or `--pending` leaves out because its `passed` holds, and a leg whose sweep drives no arm; or a leg given a work item's ask whose changes chose none of its tests, or none its runner runs | no |
 | `skipped-unavailable` | No host can take the leg; its host or its tree could not be reached; whether a program it starts is there, or whether any copy of a declared tool meets its `minVersion`, could not be established; git could not answer in its tree; or no worker of its sweep fits the room left or the path limit, and every arm of the leg with it; or its ssh host was lost under its work on every try | warning |
@@ -21459,7 +21602,15 @@ while a gate ran turned a green suite red, with four test processes live at once
 - `countPattern` extracts how many tests each leg ran: its named group `total`, from the first
   line it matches, or, where it has none, its named group `part`, each time it matches, added up. VSTest prints
   a total for each project, in whatever order they end, so the first alone was one project's, and
-  not always the same one's; and the totals of two that end at once were measured on one line. Legs running the same tests - the same
+  not always the same one's; and the totals of two that end at once were measured on one line. ctest's summary has two
+  forms where nothing failed, with `, 0 tests failed` up to CMake 4.3 and without from 4.4, told in one place
+  (`Ctest.SummaryPattern`) for the pattern init writes (`Ctest.CountPattern`), for the word that ctest found no test and for
+  the reading of a red run. The pattern init wrote up to 0.7.2 reads the older form alone: it is the user's to change,
+  never read otherwise in silence, so a leg given exactly it, whose tests told no count and whose output holds the newer
+  form, warns once a run with the pattern to write (`Ctest.CountUnread`), its verdict standing. `dart test` and
+  `flutter test` choose their reporter by the variables they are started with where they are given none, so init names one
+  (`DartTest.ReporterArg`), a run that passed in the words of another is unwitnessed naming the option that settles it
+  (`DartTest.ChosenReporter`), and a red run's names are read in each of those forms. Legs running the same tests - the same
   project, and the same `testSet` - that report different counts are marked, among at least
   three: a platform that quietly skips a group of tests passes on less evidence than its
   siblings. The mark is its own part of the leg's line, `test count differs: it ran 2238
@@ -25165,7 +25316,7 @@ it was given and did not report is red all the same - where the leg's whole run 
 runner ends where it finds no test (`ITestShardStrategy.NoTests`, Dart's 79) passes too, where another process here
 showed that the leg's tests run: never under `--shard`, whose others run elsewhere. Such a process adds nothing to the
 count where it says none. The leg's verdict is its worst shard's, of those one a bound stopped first -
-but of shards some of which are red and others not admitted, a red one's, whose line says the others' too
+but of shards some of which are red and others not admitted or with no room to start, a red one's, whose line says why
 (`ShardRan.Together`): a refusal says nothing of the code, so it never hides a finding about it, while a guard's
 verdict outranks both. Its count is its shards' together - each process's read by the leg's `countPattern` as a run that is
 not split is, a `part` added up within it - and never the whole command's, which ran what they did; its phase as long as at
@@ -25656,7 +25807,7 @@ place refuses the run (`LegEntry.EndsTheRun`) - the trees that could not be list
 beside the workers left, here and on a host alike: a former worker whose marker does not hold what the
 harness writes ends the clean 13, never the failed verdict's 20. Where the worktrees, or the
 trees deleted since, cannot be listed, those of the trees that are known are dealt with and the leg
-ends saying so - `failed` where git could not list the worktrees, `file-failed` where the disk could
+ends saying so - `file-failed`, whether git could not list the worktrees or the disk could
 not say which were deleted since; a leg's copy of a tree is no tree any version kept one beside. Those in a tree also go with it: whatever removes a worktree, or
 a host's copy of one, removes the workers in its `.mutations` with those in its `.m`
 (`LocalSyncTransport.RemoveWorkersInTreeAsync`), a claim that version's sweep still holds keeping
@@ -26151,7 +26302,7 @@ environment - only a sweep on the leg's machine reads those, and nine reasons ar
 for that. An arm unmoved here whose build is generated from a file that moved since, or whose
 configure would be given something else, says so: the causes kept beside the key name it. A
 listing exits `0` whatever is pending - a listing is no gate - and otherwise as a sweep gives it:
-`12` for the registry or the configuration, `10` for the command line, `20` where git could not say
+`12` for the registry or the configuration, `10` for the command line, `16` where git could not say
 what a tree ignores, and `3` where a tree changed while it was read, or a file of it could not be read. It is refused with `--pending`,
 `--self-test`, `--force-lock`, `--use-staged`, `--here` and the hidden `--held`, each in one sentence:
 it sweeps nothing.
@@ -26314,7 +26465,9 @@ the suite run whole covers them. Nothing runs them but this command; the record 
 over a graph of the tree as the proof asks of a leg's copy, and holds the units it selects - the suite's own classes,
 listed from the suite itself - to every unit of the arm's C and G rows, and never to the suite run whole, which would
 prove nothing of the selection; an arm's change in memory that does not stand once in its site is said with why, as
-the proof says it (`ArmChange.Made`). There is no build and no test run. The proof's
+the proof says it (`ArmChange.Made`). There is no build and no test run. Each process that asks makes the graph of the
+tree first, over half of a row's time, so the arms are asked in a few groups, a row each that stands alone, and a row holds every arm to
+be in one of them. The proof's
 strong run is over these arms, on a leg whose tests write a report the proof reads.
 
 ## Results digested
@@ -27493,15 +27646,15 @@ with "the harness could not run", because the remedies differ.
 |---|---|
 | 0 | Success |
 | 1-9 | Reserved for per-command meanings (e.g. `verify-git`), but 3 |
-| 3 | Unmeasured: the machine could not give a command what it needed - a file of the tree or of a copy could not be read, written or removed, here or at a host, or a program's output could not be read - or the files a leg read moved while it ran (a leg's inputs-moved or unmeasured); it says nothing of the work: let the tree settle, or free or raise what the reason names - or restore the tree a watch was to be put on - then run again (`help verdicts`). Every command shares it (`LegExit.InputsMoved`, listed among the shared codes from that one constant), and none gives it another meaning |
+| 3 | Unmeasured: the machine could not give a command what it needed - a file of the tree or of a copy could not be read, written or removed, here or at a host, a program's output could not be read, or, in a leg or a step of a run, git did not answer the harness or the system had no room to start a program (`Unanswered`) - or the files a leg read moved while it ran (a leg's inputs-moved or unmeasured); it says nothing of the work: let the tree settle, or free or raise what the reason names - or restore the tree a watch was to be put on - then run again (`help verdicts`). Every command shares it (`LegExit.InputsMoved`, listed among the shared codes from that one constant), and none gives it another meaning |
 | 10 | Usage error |
 | 11 | Not initialised |
 | 12 | Invalid configuration |
 | 13 | Refused: precondition not met (dirty tree, lock held, name taken, a host runs a newer DssHarness, a path whose destination cannot be told past a place this process may not look in) |
 | 14 | A required tool is missing, or could not be started |
 | 15 | A host could not be reached, DssHarness could not be brought to run there, a command run there never reported how it finished, or a request or an answer passed between it and this machine is in a shape the other end cannot read - the two ends are different builds (`SyncServe.DifferentBuilds`); no verdict of the work is read from it; a DssHarness there that failed as a defect is 70, and a leg it left with no line `poisoned`, one with its line keeping its verdict with the defect said on it |
-| 16 | The harness could not do its work on this machine: a file it met itself failed and no catch answered it (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, or its own memory ran out; nothing asked about failed; free or allow what it names, then run again (`HarnessExit.FileFailed`, the code `KnownCauses.UnplacedCode` gives such a failure of a file and `KnownCauses.Meaning` memory that ran out, `KnownCauses.OutOfMemory`) |
-| 20 | The wrapped command ran and failed |
+| 16 | The harness could not do its work on this machine: a file it met itself failed and no catch answered it (a full disk, a denied path, a pipe that closed, the system's abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; nothing asked about failed; free, allow or repair what it names, then run again (`HarnessExit.FileFailed`, the code `KnownCauses.UnplacedCode` gives such a failure of a file, `GitFailure.Exit` git's and `KnownCauses.Meaning` memory that ran out, `KnownCauses.OutOfMemory`) |
+| 20 | The wrapped command ran and failed - git or gh only where a commit, a push, a pull request or a workflow's fetch was the work asked for |
 | 21 | Ran with nothing failing, but a leg reached no verdict or left a set-up it brought up running, or a deletion, a fold, a hand-over, a move of an agent's base or an update of a program stopped part way (not finished within its bound, or its download not reached), or a remote workflow's fetch was not finished within its bound, or the workflow cache could not be named or a record of its own does not read as it writes it (a file of it the disk would not give or write is 16); it is not a pass, and running it again, once what it names is dealt with, finishes it. An agent's verb or a deletion stopped part way by a place the harness cannot look into is 13 instead, naming the place beside what it wrote |
 | 70 | The harness itself failed unexpectedly (a defect in the tool) |
 | 130 | The run was interrupted before it finished; what it had already done is still reported |

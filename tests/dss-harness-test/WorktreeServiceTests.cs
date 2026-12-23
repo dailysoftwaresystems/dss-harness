@@ -4636,7 +4636,7 @@ public sealed class WorktreeServiceTests
 
         var failed = await harness.WorktreeService.DeleteAsync(temp.Path, "broken", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.StartsWith("Could not read the repository status", failed.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("Nothing was deleted", failed.Outcome.Message, StringComparison.Ordinal);
         Assert.True(Directory.Exists(path));

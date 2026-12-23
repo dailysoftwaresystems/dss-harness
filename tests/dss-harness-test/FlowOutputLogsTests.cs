@@ -1265,7 +1265,7 @@ public sealed class FlowOutputLogsTests
     {
         using var outside = new TempDirectory();
         var harness = new HarnessFactory();
-        Exception raised = met == "disk" ? new IOException("the device is not ready") : new HarnessException(HarnessExit.CommandFailed, "git failed.");
+        Exception raised = met == "disk" ? new IOException("the device is not ready") : DssHarness.Core.Git.GitFailure.Of("git failed.");
         var locator = new Unlocating(raised);
         var target = outside.Combine("logs.zip");
         var logs = Logs(harness, repositories: locator);
@@ -1275,7 +1275,7 @@ public sealed class FlowOutputLogsTests
         var why = met == "disk" ? "the device is not ready" : "git failed";
 
         Assert.Equal(
-            (met == "disk" ? HarnessExit.FileFailed : HarnessExit.CommandFailed,
+            (met == "disk" ? HarnessExit.FileFailed : HarnessExit.FileFailed,
                 $"--output-logs names '{target}', and the repository '{outside.Path}' is in could not be located: {why}. Nothing was started."),
             (failure.ExitCode, failure.Message));
         Assert.Null(logs.Target);

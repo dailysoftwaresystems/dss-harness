@@ -159,7 +159,7 @@
     },
     "duplicates": {
       "type": "string",
-      "description": "For duplicate, the id of the issue it repeats, taken before it, or of one ignored in an earlier run, whole as search_issues gives it; otherwise empty."
+      "description": "For duplicate, the id of the issue it repeats, taken before it, or of one ignored in an earlier run, whole as search_issues gives it. For ask and fix, the id of the one only listed that it is, where it is one; otherwise empty."
     },
     "joins": {
       "type": "string",

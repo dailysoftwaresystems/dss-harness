@@ -62,7 +62,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <param name="path">The directory.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">
-    /// git could not be asked (<see cref="HarnessExit.CommandFailed"/>) about a directory that still holds its <c>.git</c>, or
+    /// git could not be asked (<see cref="GitFailure.Exit"/>) about a directory that still holds its <c>.git</c>, or
     /// about the main checkout: never read as no.
     /// </exception>
     /// <exception cref="ProgramStartException">git could not be started in a directory that still holds its <c>.git</c>.</exception>
@@ -89,7 +89,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
     /// <param name="worktreesDirectory">The worktrees root, as configured.</param>
     /// <param name="cancellationToken">Stops git.</param>
     /// <exception cref="HarnessException">
-    /// A directory could not be looked in (<see cref="HarnessExit.FileFailed"/>), or git could not be asked (<see cref="HarnessExit.CommandFailed"/>) about one that
+    /// A directory could not be looked in (<see cref="HarnessExit.FileFailed"/>), or git could not be asked (<see cref="GitFailure.Exit"/>) about one that
     /// still holds its <c>.git</c>, or about the main checkout: never read as none there.
     /// </exception>
     /// <exception cref="ProgramStartException">git could not be started in a directory that still holds its <c>.git</c>.</exception>
@@ -305,7 +305,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
         catch (Exception ex) when (KnownCauses.FileFailure(ex))
         {
-            return Failed(address, path, $"the way to it could not be held from the main checkout's root: {ReportText.Sentence(ex.Message)} Nothing was created.", KnownCauses.UnplacedCode(ex));
+            return Failed(address, path, $"the way to it could not be held from the main checkout's root: {ReportText.Sentence(ex.Message)} Nothing was created.", KnownCauses.UnplacedCode(ex), git: false);
         }
 
         if (link is not null)
@@ -328,7 +328,8 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         }
 
         string? failure;
-        var failed = HarnessExit.CommandFailed;
+        var failed = GitFailure.Exit;
+        var git = true;
 
         try
         {
@@ -338,11 +339,12 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         {
             failure = ex.Message;
             failed = KnownCauses.CodeOfWhatStopped(ex);
+            git = Unanswered.Is(ex);
         }
 
         return failure is null
             ? new AgentRepositoryMade(head, null)
-            : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed);
+            : Failed(address, path, $"{ReportText.Sentence(failure)} {await TakeBackAsync(mainCheckoutRoot, address, path).ConfigureAwait(false)}", failed, git);
     }
 
     /// <summary>
@@ -387,7 +389,7 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         // the main checkout: a main checkout the tool has pinned - every launch of the same process pins it - would name its
         // own git directory to git, and git would make the repository there, silently, instead of at this path.
         var made = await _gitClient
-            .RunAsync(path, ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"], cancellationToken: cancellationToken)
+            .MakeRepositoryAsync(path, ["-c", "init.defaultRefFormat=files", "init", "--quiet", "--template=", $"--object-format={format}"], cancellationToken)
             .ConfigureAwait(false);
 
         if (!made.Succeeded)
@@ -553,9 +555,9 @@ internal sealed class AgentRepositories(IGitClient gitClient, IFileSystem fileSy
         => PathContainment.IsStrictlyInside(Path.GetFullPath(mainCheckoutRoot), Path.GetFullPath(path), PathCase.Compared);
 
     /// <summary>
-    /// The repository could not be made, in <paramref name="exitCode"/>: git's failing (<see cref="HarnessExit.CommandFailed"/>)
+    /// The repository could not be made, in <paramref name="exitCode"/>: git's failing (<see cref="GitFailure.Exit"/>)
     /// where none is given, a file failure of the harness's own in its code (<see cref="KnownCauses.UnplacedCode"/>).
     /// </summary>
-    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = HarnessExit.CommandFailed)
-        => new(null, CommandOutcome.Failed(exitCode, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}"));
+    private static AgentRepositoryMade Failed(WorktreeAddress address, string path, string message, int exitCode = GitFailure.Exit, bool git = true)
+        => new(null, CommandOutcome.Failed(exitCode, $"The repository '{address.Name}' works in could not be made at '{ReportText.Printable(path)}': {message}") with { GitFailed = git });
 }

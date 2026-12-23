@@ -196,7 +196,7 @@ public interface IWorktreeService : IUseCase
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
     /// git's list could not be read, or names the copy in a way no reader can tell; another worktree it names so keeps the copy
-    /// from nothing (<see cref="WorktreeInspector.ListedAsync"/>; <see cref="HarnessExit.CommandFailed"/>).
+    /// from nothing (<see cref="WorktreeInspector.ListedAsync"/>; <see cref="GitFailure.Exit"/>).
     /// </exception>
     Task<GitWorktree?> FindCopyAsync(string mainCheckoutRoot, string path, CancellationToken cancellationToken = default);
 
@@ -559,6 +559,11 @@ public sealed class WorktreeService(
         var worktreeName = address.Name;
         var path = address.PathUnder(worktreesDirectory);
 
+        if (!GitCeilings.Sayable(worktreesDirectory))
+        {
+            _output.Warn(CreateCommand, $"'{ReportText.Printable(worktreesDirectory)}' holds '{Path.PathSeparator}', so git cannot be told to look for no repository above it: should this worktree lose its .git, a git you run in it finds the main checkout. The harness asks git before each start of its own there, and starts nothing that would.");
+        }
+
         // A link at the directory named for its orchestrator is asked first: what stands at the tree's name is then looked at
         // through it, and would be said there already where what the link leads to holds that name. One made through a link
         // would be another name's, which no deletion of this one reaches. A link at the tree's own name is refused below, as a
@@ -620,7 +625,7 @@ public sealed class WorktreeService(
         }
         catch (HarnessException ex) when (KnownCauses.Answerable(ex))
         {
-            return WorktreeOutcome.Failed(CommandOutcome.Failed(ex.ExitCode, ex.Message));
+            return Failed(ex, ex.Message);
         }
 
         PathBudgetResult Budget(int reserve) => _pathBudget.Check(
@@ -670,9 +675,7 @@ public sealed class WorktreeService(
 
             if (!result.Succeeded)
             {
-                return WorktreeOutcome.Failed(CommandOutcome.Failed(
-                    HarnessExit.CommandFailed,
-                    $"git refused to create the worktree: {result.FailureSentence}"));
+                return WorktreeOutcome.Failed(GitFailure.Answer($"git refused to create the worktree: {result.FailureSentence}"));
             }
 
             // git's exit code is not taken as proof the tree exists. A hook, a filter
@@ -680,9 +683,7 @@ public sealed class WorktreeService(
             // reporting a path that is not there sends the user somewhere unrelated.
             if (!_fileSystem.IsDirectoryOrRaise(path))
             {
-                return WorktreeOutcome.Failed(CommandOutcome.Failed(
-                    HarnessExit.CommandFailed,
-                    $"git reported success but '{path}' does not exist."));
+                return WorktreeOutcome.Failed(GitFailure.Answer($"git reported success but '{path}' does not exist."));
             }
 
             baseCommit = await RecordBaseCommitAsync(layout, worktreeName, path, cancellationToken)
@@ -1587,7 +1588,7 @@ public sealed class WorktreeService(
         /// code of what left it so, a file the system would not let go or a marker the disk would not give
         /// <see cref="HarnessExit.FileFailed"/> - or, where the failure that kept a family of them from being looked for ranks
         /// first, the code of what kept them from it (<see cref="KnownCauses.CodeOfWhatStopped(Exception)"/>: a file's
-        /// <see cref="HarnessExit.FileFailed"/>, git's <see cref="HarnessExit.CommandFailed"/>, a refusal's own) - but a
+        /// <see cref="HarnessExit.FileFailed"/>, git's <see cref="GitFailure.Exit"/>, a refusal's own) - but a
         /// stop's, a copy a stop left part way (130, or the stopped verdict's 21), which the removal ends in as the stopped
         /// verdict's code (<see cref="HarnessExit.Incomplete"/>, <see cref="Verdicts.OfARemoval"/>): 21 for a stop on a host or
         /// part way, while a deletion that was itself interrupted ends 130, said by its own word
@@ -2235,11 +2236,15 @@ public sealed class WorktreeService(
         => WorktreeOutcome.Failed(CommandOutcome.Refused(message));
 
     private static WorktreeOutcome Failed(string message)
-        => Failed(HarnessExit.CommandFailed, message);
+        => Failed(GitFailure.Exit, message);
 
     /// <summary>A deletion failed in <paramref name="exitCode"/>: the code of what failed - git's failing, or a file's (<see cref="HarnessExit.Failed"/>).</summary>
     private static WorktreeOutcome Failed(int exitCode, string message)
         => WorktreeOutcome.Failed(CommandOutcome.Failed(exitCode, message));
+
+    /// <summary>What <paramref name="ended"/> ended, in its code and <paramref name="message"/>, with whether git did not answer it.</summary>
+    private static WorktreeOutcome Failed(HarnessException ended, string message)
+        => WorktreeOutcome.Failed(CommandOutcome.Failed(ended.ExitCode, message) with { GitFailed = ended.GitFailed });
 
     /// <summary>
     /// A removal <paramref name="stop"/> stopped part way, said by <paramref name="said"/> from why it stopped: a file
@@ -2782,7 +2787,7 @@ public sealed class WorktreeService(
         }
         catch (HarnessException ex) when (HarnessExit.Failed(ex.ExitCode))
         {
-            return Failed(ex.ExitCode, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: whether git records one there already could not be told: {ReportText.Sentence(ex.Message)} Nothing was made.");
+            return Failed(ex, $"The copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}' was not made: whether git records one there already could not be told: {ReportText.Sentence(ex.Message)} Nothing was made.");
         }
 
         if (recorded is not null || _fileSystem.StandsAtNameOrUnlooked(path))
@@ -2809,7 +2814,20 @@ public sealed class WorktreeService(
 
         if (!made.Succeeded)
         {
-            return Failed($"git could not make the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}': {made.FailureSentence}");
+            // A commit the repository does not hold is what was asked for, and the same however often it is asked: refused.
+            try
+            {
+                if (await _gitClient.ResolveCommitAsync(mainCheckoutRoot, commit, cancellationToken).ConfigureAwait(false) is null)
+                {
+                    return Refused($"'{ReportText.Printable(commit)}' names no commit of the repository, so no copy of it was made at '{ReportText.Printable(path)}'.");
+                }
+            }
+            catch (HarnessException ex) when (KnownCauses.Answerable(ex))
+            {
+                // git does not say that either: what it said of the copy is its answer.
+            }
+
+            return WorktreeOutcome.Failed(GitFailure.Answer($"git could not make the copy of commit {ReportText.Commit(commit)} at '{ReportText.Printable(path)}': {made.FailureSentence}"));
         }
 
         // git's exit code is not taken as proof the copy exists: a hook, a filter or a scanner can take it away between
@@ -2820,7 +2838,7 @@ public sealed class WorktreeService(
             ? Failed(
                 KnownCauses.UnplacedCode(unlooked),
                 $"git reported the copy of commit {ReportText.Commit(commit)} made, but whether '{ReportText.Printable(path)}' is there could not be told: {ReportText.Sentence(unlooked.Message)}")
-            : Failed($"git reported the copy of commit {ReportText.Commit(commit)} made, but '{ReportText.Printable(path)}' does not exist.");
+            : WorktreeOutcome.Failed(GitFailure.Answer($"git reported the copy of commit {ReportText.Commit(commit)} made, but '{ReportText.Printable(path)}' does not exist."));
     }
 
     public Task<WorktreeOutcome> MoveCopyAsync(string mainCheckoutRoot, string path, string commit, CancellationToken cancellationToken = default)

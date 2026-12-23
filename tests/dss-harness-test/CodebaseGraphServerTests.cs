@@ -63,7 +63,7 @@ public sealed class CodebaseGraphServerTests
         using var tree = await CheckoutGraphTests.CheckoutAsync();
         var graph = Substitute.For<ICodebaseGraphService>();
         graph.SyncAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<CancellationToken>()).Returns(
-            _ => Task.FromException<CodebaseGraphSynced>(new HarnessException(HarnessExit.CommandFailed, "git could not list the tree.")),
+            _ => Task.FromException<CodebaseGraphSynced>(DssHarness.Core.Git.GitFailure.Of("git could not list the tree.")),
             call => tree.Service.SyncAsync(call.Arg<CodebaseGraphSync>(), call.Arg<CancellationToken>()));
         graph.CheckAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>())
             .Returns(call => tree.Service.CheckAsync(call.Arg<CodebaseGraphSync>(), call.Arg<IReadOnlyList<string>>(), call.Arg<CancellationToken>()));

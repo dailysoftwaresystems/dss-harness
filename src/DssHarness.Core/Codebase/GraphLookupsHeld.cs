@@ -43,6 +43,12 @@ internal sealed class GraphLookupsHeld : IGraphLookups
     /// <summary>Every reference of the view's extracts to what is declared outside the repository, by the name of that: made once, where first asked.</summary>
     private readonly Lazy<OutsideReferences> _outside;
 
+    /// <summary>The files that say what a node none of them declares reaches, by that node: made once, where first asked.</summary>
+    private readonly Lazy<ILookup<string, string>> _saying;
+
+    /// <summary>What each extract of the view holds that a question of the whole tree looks for: made once, where first asked.</summary>
+    private readonly Lazy<List<(string Path, GraphFileAnswers Answers)>> _answers;
+
     /// <summary>Makes every lookup of <paramref name="read"/>.</summary>
     /// <param name="read">The view, as a sync or a check or the read-only open left it.</param>
     public GraphLookupsHeld(CodebaseGraphRead read)
@@ -103,6 +109,9 @@ internal sealed class GraphLookupsHeld : IGraphLookups
             .Where(mark => mark.Node is not null && CodeGraphResolverMarks.IsOne(mark.Kind))
             .ToLookup(mark => mark.Node!.Whole(), StringComparer.Ordinal));
         _outside = new(ReadOutside);
+        _saying = new(() => Work.Each(_extracts.Where(file => read.Files[file.Key].State != CodeFileStates.Generated).OrderBy(file => file.Key, StringComparer.Ordinal)).SelectMany(file => GraphFileUnsaid.Of(file.Key, file.Value).Foreign.Select(node => (Node: node, file.Key)))
+            .ToLookup(said => said.Node, said => said.Key, StringComparer.Ordinal));
+        _answers = new(() => [.. Work.Each(_extracts).Select(file => (file.Key, GraphFileAnswersOf.Extract(file.Value)))]);
 
         // Each file's nodes by their ids, made once a file rather than looked for once a node.
         var declared = _extracts.ToDictionary(file => file.Key, file => (file.Value?.Nodes ?? []).ToLookup(node => node.Id), StringComparer.Ordinal);
@@ -208,6 +217,16 @@ internal sealed class GraphLookupsHeld : IGraphLookups
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Untold { get; }
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Answering(GraphFileAnswers asked)
+        => [.. _answers.Value.Where(file => (file.Answers & asked) != 0).Select(file => file.Path).Order(StringComparer.Ordinal)];
+
+    /// <inheritdoc/>
+    public GraphFileUnsaid Unsaid(string path) => GraphFileUnsaid.Of(path, Extract(path));
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Saying(string id) => [.. _saying.Value[id]];
 
     /// <inheritdoc/>
     public CodeGraphSymbolEntry? Symbol(string id) => _symbols.GetValueOrDefault(id);

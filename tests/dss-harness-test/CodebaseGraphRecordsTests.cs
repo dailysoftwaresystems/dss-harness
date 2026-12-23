@@ -4162,7 +4162,7 @@ public sealed class CodebaseGraphRecordsTests
             var linked = CodeGraphLinker.Link([new CodeGraphFile("deep.json", "json", extract)], TreeRoots.Any);
             var symbols = CodeGraphSymbolsFile.Of(linked, "graph");
             var entries = new Dictionary<string, CodeGraphFileEntry>(StringComparer.Ordinal) { ["deep.json"] = new(Blob, CodeFileStates.Parsed, 1) { Language = "json", Lines = lines.Count, Extract = "deep" } };
-            var kept = new GraphLookupsWriter(GraphLookupsSource.Of(linked, entries, new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal) { ["deep.json"] = new("deep.json", "json", extract) }), beneath: null)
+            var kept = new GraphLookupsWriter(GraphLookupsSource.Of(linked, entries, new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal) { ["deep.json"] = new("deep.json", "json", extract) }, _ => false), beneath: null)
                 .Write(harness.FileSystem, layout.GraphLookupsDirectory, counted => new("graph", CodeGraphLinker.Revision, null, null, counted.Nodes, 0, [], [], counted.Names, counted.NextNode, counted.NextFile), TestContext.Current.CancellationToken)!;
             var back = GraphLookupsAlike.Whole(kept);
 

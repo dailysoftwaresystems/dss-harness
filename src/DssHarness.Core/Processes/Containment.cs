@@ -365,6 +365,67 @@ internal static class Containment
     public static bool GroupHolds(int leader) => Posix.Calls().SignalGroup(leader, 0) != -1;
 
     /// <summary>
+    /// Whether all that is left of the group <paramref name="leader"/> led is a process named <paramref name="name"/> with no child
+    /// left, on Linux: a mechanism's own, on its way out (<see cref="IIsolationMechanism.EndsAfter"/>). Not where anything else is, or
+    /// one it still waits for, in the group or out of it, which the program left running; nor where the system's table cannot be read.
+    /// One pass over the table.
+    /// </summary>
+    /// <param name="leader">The id of the group.</param>
+    /// <param name="name">The process's name.</param>
+    internal static bool HoldsOnly(int leader, string name)
+    {
+        IReadOnlyList<int> ids;
+
+        try
+        {
+            ids = Kernel.Listed();
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return false;
+        }
+
+        var own = new HashSet<long>();
+        var parents = new HashSet<long>();
+
+        foreach (var id in ids)
+        {
+            string stat;
+
+            try
+            {
+                stat = Kernel.Stat(id);
+            }
+            catch (Exception ex) when (KnownCauses.FileFailure(ex))
+            {
+                continue;
+            }
+
+            if (ProcStat.FieldsAfterName(stat) is not { } fields || fields[0] is "Z" or "X")
+            {
+                continue;
+            }
+
+            if (ProcStat.Number(fields, ProcStat.ParentField) is { } parent)
+            {
+                parents.Add(parent);
+            }
+
+            if (ProcStat.Number(fields, ProcStat.GroupField) == leader)
+            {
+                if (ProcStat.Name(stat) != name)
+                {
+                    return false;
+                }
+
+                own.Add(id);
+            }
+        }
+
+        return own.Count > 0 && !own.Overlaps(parents);
+    }
+
+    /// <summary>
     /// Ends <paramref name="root"/> and its whole tree - and, where <paramref name="group"/>, on Linux and macOS, the process
     /// group it leads, which reaches what its tree handed on - keeping each process it ends in <paramref name="ended"/>, for
     /// its caller to wait for as it needs (<see cref="EndedProcesses.GoneAsync"/>): the one walk that ends a process with its

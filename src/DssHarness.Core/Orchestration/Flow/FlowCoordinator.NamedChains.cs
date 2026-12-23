@@ -43,6 +43,9 @@ public sealed partial class FlowCoordinator
     /// <summary>The same, since the run last judged whether the issues that stop a step may yet be fixed (<see cref="UnsettledOf"/>).</summary>
     private readonly HashSet<FlowInstance> _stopsTurned = new(ReferenceEqualityComparer.Instance);
 
+    /// <summary>The steps an issue that stops them was judged again of, and which are to be looked at (<see cref="TakeWhatStoppedTurned"/>).</summary>
+    private readonly HashSet<FlowInstance> _stoppedTurned = new(ReferenceEqualityComparer.Instance);
+
     /// <summary>The same, since the run last counted its issues by what became of each (<see cref="PreExistingCounts"/>).</summary>
     private readonly HashSet<FlowInstance> _countsTurned = new(ReferenceEqualityComparer.Instance);
 
@@ -549,6 +552,33 @@ public sealed partial class FlowCoordinator
     /// <param name="reporter">A step issues it reported may stop.</param>
     private IReadOnlyCollection<FlowInstance> UnsettledOf(FlowInstance reporter)
     {
+        JudgeWhatTurned();
+        return _unsettled.TryGetValue(reporter, out var left) ? left : [];
+    }
+
+    /// <summary>The steps an issue of which was judged again since this was last asked (<see cref="JudgeWhatTurned"/>), each once, in the order the run made them: what <see cref="RunTheReportersAgain"/> looks at.</summary>
+    private List<FlowInstance> TakeWhatStoppedTurned()
+    {
+        JudgeWhatTurned();
+
+        if (_stoppedTurned.Count == 0)
+        {
+            return [];
+        }
+
+        var turned = Work.Each(_stoppedTurned).OrderBy(reporter => reporter.MadeAt).ToList();
+        _stoppedTurned.Clear();
+        return turned;
+    }
+
+    /// <summary>Judges again whether each issue that stops a step may yet be fixed where what that reads turned (<see cref="UnsettledOf"/>), and keeps that its step is to be looked at.</summary>
+    private void JudgeWhatTurned()
+    {
+        if (_stopsTurned.Count == 0)
+        {
+            return;
+        }
+
         var turned = NamedAround(_stopsTurned);
         _stopsTurned.Clear();
 
@@ -560,6 +590,11 @@ public sealed partial class FlowCoordinator
             }
 
             var stops = _kept.Stopping(raiser).Holds(triage);
+
+            if (stops)
+            {
+                _ = _stoppedTurned.Add(raiser);
+            }
 
             if (stops && MayStillFix(triage))
             {
@@ -575,8 +610,6 @@ public sealed partial class FlowCoordinator
                 _ = _unsettled.Remove(raiser);
             }
         }
-
-        return _unsettled.TryGetValue(reporter, out var left) ? left : [];
     }
 
     /// <summary>

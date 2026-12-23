@@ -63,7 +63,7 @@ public sealed class VerifyGitServiceTests
         git.IsInstalled().Returns(true);
         git.IsRepositoryAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
             .Returns(Task.FromException<bool>(new ProgramMissingException(GitClient.GitExecutable, Why, GitClient.Missing(Why))));
-        var service = new VerifyGitService(git);
+        var service = VerifyingGit.Of(git);
 
         var verified = await service.VerifyAsync("/repo", TestContext.Current.CancellationToken);
         var outcome = service.Outcome("/repo", verified);
@@ -108,7 +108,7 @@ public sealed class VerifyGitServiceTests
             + "none (Executable 'git' was not found on PATH).";
 
         var missing = await Assert.ThrowsAsync<ProgramMissingException>(() => client.IsRepositoryAsync(temp.Path, TestContext.Current.CancellationToken));
-        var service = new VerifyGitService(client);
+        var service = VerifyingGit.Of(client);
         var verified = await service.VerifyAsync(temp.Path, TestContext.Current.CancellationToken);
         var outcome = service.Outcome(temp.Path, verified);
 
@@ -628,7 +628,7 @@ public sealed class InitServiceTests
             harness.ConfigStore,
             harness.GitIgnoreManager,
             harness.ProjectDetector,
-            new VerifyGitService(git),
+            VerifyingGit.Of(git),
             harness.AnchorRegistryLocator,
             harness.ToolProvisionService,
             harness.GitClient,
@@ -1088,7 +1088,7 @@ public sealed class InitServiceTests
 
         var git = new InterceptingGitClient(harness.GitClient)
         {
-            AfterExplainIgnored = (_, _) => throw new HarnessException(HarnessExit.CommandFailed, "git could not answer"),
+            AfterExplainIgnored = (_, _) => throw DssHarness.Core.Git.GitFailure.Of("git could not answer"),
         };
 
         var init = new InitService(
@@ -1931,5 +1931,16 @@ public sealed class InitServiceTests
         Assert.True(File.Exists(repository.Combine("local", "pending.md")));
         Assert.True(File.Exists(repository.Combine("local", "done.md")));
         Assert.False(Directory.Exists(Path.Combine(worktree, "local")));
+    }
+}
+
+/// <summary>verify-git over a git a row stands in.</summary>
+internal static class VerifyingGit
+{
+    /// <summary>verify-git over <paramref name="git"/>, whose answer of a repository is all a row of it reads.</summary>
+    public static VerifyGitService Of(IGitClient git)
+    {
+        var harness = new HarnessFactory();
+        return new VerifyGitService(git, harness.RepositoryLocator, harness.ConfigStore, harness.FileSystem, harness.Output);
     }
 }

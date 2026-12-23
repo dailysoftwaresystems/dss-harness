@@ -1090,7 +1090,7 @@ public sealed class AnchorBalanceServiceTests
         var refusal = await Assert.ThrowsAsync<HarnessException>(
             () => harness.AnchorBalanceService.CheckAsync(temp.Path, null, cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Contains($"'{AnchorSettings.DefaultPendingAnchorsPath}'", refusal.Message, StringComparison.Ordinal);
         Assert.Contains("git fsck", refusal.Message, StringComparison.Ordinal);
     }

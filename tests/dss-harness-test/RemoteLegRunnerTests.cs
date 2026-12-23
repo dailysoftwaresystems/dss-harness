@@ -1762,6 +1762,53 @@ public sealed class RemoteLegRunnerTests
     }
 
     /// <summary>
+    /// Git not answering a host's run, 16 as a file every run decides by is, ends no run, there nor here: met by the leg's
+    /// work it is that leg's line, unmeasured, the other leg's as it was; met as a leg was let go it takes nothing from the
+    /// line the leg had come to. That host's run names its verdict, and its answer is read here as the leg's line alone. Red
+    /// where git's failure is read as a refusal of the run (KnownCauses.RefusalOfTheRun).
+    /// </summary>
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task GitNotAnsweringAHostsRun_IsThatLegsEnd_NeverEveryRuns(bool lettingGo)
+    {
+        const string Silent = "Could not read the status: fatal: Unable to create 'index.lock': File exists.";
+        var token = TestContext.Current.CancellationToken;
+        var factory = new HarnessFactory();
+        var passed = new LegEntry { Leg = "wsl-debug", Verdict = LegVerdict.Passed, Detail = "412 tests" };
+        LegPlan Plan(string name) => new() { Name = name, TreeKey = "tree", BuildDirectory = Path.Combine(Path.GetTempPath(), "build", name) };
+
+        var there = await new LegExecutor(factory.Platform, factory.Output).RunAsync(
+            new LegExecutionRequest
+            {
+                Legs = [Plan("wsl-debug"), Plan("other")],
+                RunLeg = (leg, _) => leg.Name == "other" ? Task.FromResult<LegEntry?>(passed with { Leg = "other" })
+                    : lettingGo ? Task.FromResult<LegEntry?>(passed.AfterLettingGo(DssHarness.Core.Git.GitFailure.Of(Silent)))
+                    : Task.FromException<LegEntry?>(DssHarness.Core.Git.GitFailure.Of(Silent)),
+            },
+            new LegLedger(factory.Output, "test"),
+            token);
+
+        var verdict = lettingGo ? LegVerdict.Passed : LegVerdict.Unmeasured;
+        Assert.Equal([("wsl-debug", verdict), ("other", LegVerdict.Passed)], there.Entries.Select(entry => (entry.Leg, entry.Verdict)));
+
+        var report = LedgerReport.From([there.Entries[0]], durationWarningFactor: 0);
+        var code = report.ExitCodeGiven(cancelled: false, unfinished: []);
+        var hosts = new ScriptedHostCommands((_, command) =>
+        {
+            Answer(command, report.ToJson(cancelled: false, unfinished: []));
+
+            return HostResults.Finished(command, code);
+        });
+
+        var entry = await Runner(hosts).RunAsync("test", Leg(), [], cancellationToken: token);
+
+        Assert.Equal(lettingGo ? HarnessExit.Success : LegExit.InputsMoved, code);
+        Assert.Equal((verdict, lettingGo ? "412 tests" : Silent), (entry.Verdict, entry.Detail));
+        Assert.Null(entry.EndsTheRun);
+    }
+
+    /// <summary>
     /// A leg poisoned on its host, whose lock there left a claim as it was given up, says both on its line: what poisoned it,
     /// then what the host said as it ended 70 - its summary and the claim - and no end of this run but the line's own. Red
     /// where a defect beside its leg's line is said by nothing here (RemoteLegRunner.Read): the run ended 70 over the line

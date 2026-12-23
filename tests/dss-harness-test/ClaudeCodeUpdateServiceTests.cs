@@ -1332,7 +1332,7 @@ public sealed class ClaudeCodeUpdateServiceTests
             if (string.Equals(path, Stalls, StringComparison.Ordinal))
             {
                 Reached.Set();
-                Released.Wait();
+                Assert.True(Released.Wait(TestBound.Hang), "the stalling path was never let go");
             }
 
             return base.ResolveLinks(path);

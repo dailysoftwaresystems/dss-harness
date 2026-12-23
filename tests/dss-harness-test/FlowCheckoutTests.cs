@@ -319,7 +319,7 @@ public sealed class FlowCheckoutTests : IDisposable
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => harness.GitClient.TrackedRemoteAsync(repository.Path, "work", Token));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.StartsWith("git could not read the remote branch 'work' tracks: ", refused.Message, StringComparison.Ordinal);
     }
 

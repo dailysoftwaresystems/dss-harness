@@ -1954,7 +1954,7 @@ public sealed class AgentDeletionTests
         var answered = await kit.Harness.AgentService.DeleteAsync(kit.Main, "o1", "ag", new FoldAllowances(), apply: true, discardUncommitted: false, Token, json: true);
         var document = JsonNode.Parse(Assert.Single(answered.Data))!;
 
-        Assert.Equal(HarnessExit.CommandFailed, answered.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, answered.ExitCode);
         Assert.Null(document["request"]);
         Assert.Null(document["heldUnread"]);
         Assert.DoesNotContain(layout.LockFile, document["summary"]!.GetValue<string>(), StringComparison.Ordinal);
@@ -2445,7 +2445,7 @@ public sealed class AgentDeletionTests
     /// <summary>
     /// A ref git would not remove - the one that keeps the commit of the worktree alive - ends the deletion of an agent by the
     /// one rule of it, whether delete-worktree was asked or not: of a live agent whose worktree is gone, nothing of it left or
-    /// git's record of it, in git's own code (20) where nothing of the deletion was written before, incomplete (21) where a
+    /// git's record of it, in the code of git not answering (16) where nothing of the deletion was written before, incomplete (21) where a
     /// transcript was kept; of one whose worktree is there, incomplete, closed by then - the ref named, and the deletion run
     /// again once it can go finishing it. Red where it ends incomplete whatever was written, or the refs delete-worktree could
     /// not have git remove are warned of and no more (AgentService.StoppedBy's unforgotten, WorktreeOutcome.Unforgotten).
@@ -2493,7 +2493,7 @@ public sealed class AgentDeletionTests
         var stopped = await kit.DeleteAsync("ag", apply: true, discard: true);
 
         Assert.Equal(
-            (transcript || there ? HarnessExit.Incomplete : HarnessExit.CommandFailed, there ? AgentStates.Closed : AgentStates.Live, false),
+            (transcript || there ? HarnessExit.Incomplete : HarnessExit.FileFailed, there ? AgentStates.Closed : AgentStates.Live, false),
             (stopped.ExitCode, kit.Record("ag").State, Directory.Exists(tree)));
         Assert.StartsWith(
             $"Agent 'ag' of 'o1' is {(there ? "closed and " : string.Empty)}not deleted yet: the main checkout still keeps the commit it stood on alive at '{kept}', which could not be removed: ",

@@ -180,7 +180,7 @@ public sealed class HarnessContextLoader(
         {
             throw new HarnessException(
                 HarnessExit.Refused,
-                $"'{startDirectory}' is not inside a git repository.");
+                GitCeilings.Holds(startDirectory) ? WorktreeStart.Said(startDirectory, mainCheckoutRoot: null) : $"'{startDirectory}' is not inside a git repository.");
         }
 
         // A leg tool's run reads the configuration its commit holds, never the tree's file: one written there after the
@@ -188,7 +188,7 @@ public sealed class HarnessContextLoader(
         // does not.
         if (committed is not null)
         {
-            return await CheckedAsync(Made(layout, committed.Config, committed.ConfigFile, committed), cancellationToken).ConfigureAwait(false);
+            return await CheckedAsync(await MadeAsync(startDirectory, layout, committed.Config, committed.ConfigFile, committed, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
         }
 
         // Read from the tree being acted on, which for a worktree is that worktree. config.json
@@ -219,7 +219,7 @@ public sealed class HarnessContextLoader(
                     + $"so the main checkout's is being used: '{fallback}'. Anything this tree changes "
                     + "about its configuration is not what is running.");
 
-                return await CheckedAsync(Made(layout, _configStore.Load(fallback), fallback, committed: null), cancellationToken).ConfigureAwait(false);
+                return await CheckedAsync(await MadeAsync(startDirectory, layout, _configStore.Load(fallback), fallback, committed: null, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
             }
 
             throw new HarnessException(
@@ -227,7 +227,7 @@ public sealed class HarnessContextLoader(
                 $"No harness configuration at '{configFile}'. Run '{ToolPackage.Command} init' first.");
         }
 
-        return await CheckedAsync(Made(layout, _configStore.Load(configFile), configFile, committed: null), cancellationToken).ConfigureAwait(false);
+        return await CheckedAsync(await MadeAsync(startDirectory, layout, _configStore.Load(configFile), configFile, committed: null, cancellationToken).ConfigureAwait(false), cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -236,14 +236,21 @@ public sealed class HarnessContextLoader(
     /// commit's copy's (<paramref name="committed"/>) - whether it is a synced copy, and what the hosts' items declare for
     /// it: the one making of a loaded context, whichever way its configuration was read.
     /// </summary>
-    private HarnessContext Made(HarnessLayout layout, HarnessConfig config, string configFile, CommittedHarness? committed)
-        => new(layout, config)
+    private async Task<HarnessContext> MadeAsync(string startDirectory, HarnessLayout layout, HarnessConfig config, string configFile, CommittedHarness? committed, CancellationToken cancellationToken)
+    {
+        // The first git of the process was asked before the root was known: what it answered is held to it here, and from here every process is
+        // (GitCeilings, which finding the root holds).
+        WorktreeStart.RequireItsOwnTree(_fileSystem, _output, layout, startDirectory, config.Worktrees.Root);
+        WorktreeStart.HoldRoot(_fileSystem, layout, config.Worktrees.Root);
+
+        return new(layout, config)
         {
             ConfigFile = configFile,
             Committed = committed,
             IsSyncedCopy = _fileSystem.IsFileOrRaise(layout.SyncedCopyMarkerFile),
             HostItems = ItemsOf(layout),
         };
+    }
 
     /// <summary>
     /// <paramref name="context"/>, once a command typed in a synced copy has been told whether the

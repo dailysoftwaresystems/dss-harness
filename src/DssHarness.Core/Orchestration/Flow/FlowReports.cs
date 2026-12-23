@@ -441,7 +441,8 @@ public static class FlowReports
     }
 
     /// <summary>
-    /// What is left for a person, tied to no step's name: each pull request a <c>pull-request</c> step opened or found
+    /// What is left for a person, tied to no step's name: each older issue that still stops a step or is critical, and each
+    /// whose fix was given up and that is there still (<see cref="FlowGivenUp"/>); each pull request a <c>pull-request</c> step opened or found
     /// open, by its address, which the run did not merge and will not; the paths its folds changed that git ignores, as
     /// its <c>commit</c> steps answered them (<c>ignored</c>) and none of them took since, which the run never commits;
     /// each question still open, with its recommendation and the next step it takes by the one rule of it over what the
@@ -464,6 +465,7 @@ public static class FlowReports
         var left = new List<string>();
         var ids = FlowInstanceTree.Of(flow, updates);
         left.AddRange(FlowBlocker.Holding(flow, ids).Concat(FlowBlocker.Critical(flow)).Select(issue => issue.Whole()));
+        left.AddRange(FlowGivenUp.Said(flow, questions, ids));
 
         foreach (var url in flow.Steps
             .Where(step => step.Type == "pull-request")

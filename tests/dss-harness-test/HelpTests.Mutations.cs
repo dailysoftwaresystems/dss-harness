@@ -335,7 +335,7 @@ public sealed partial class HelpTests
             + "reads those.",
             "A leg that cannot be swept is said once, above the rows, and never refused",
             $"A listing exits {HarnessExit.Success} whatever is pending - it is no gate - and otherwise as a sweep would: "
-            + $"{HarnessExit.CommandFailed} where git could not say what a tree ignores, and {LegExit.InputsMoved} where a tree "
+            + $"{HarnessExit.FileFailed} where git could not say what a tree ignores, and {LegExit.InputsMoved} where a tree "
             + "changed while it was read, or a file of it could not be read.",
         })
         {

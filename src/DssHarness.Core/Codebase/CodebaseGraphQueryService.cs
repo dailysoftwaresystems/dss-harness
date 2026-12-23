@@ -6,10 +6,12 @@ using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
+using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Core.Codebase;
 
@@ -80,7 +82,8 @@ public sealed record CodebaseGraphQuery(string? Run, string? Agent)
 /// which the graph's next sync makes again, or said with why it could not be taken out - a stop leaves it where its
 /// take-out waits while another program holds its file, each wait told - and the name it reads by, which keeps the run from
 /// being deleted until the answer is made (<see cref="OrchestrationStore.BeginGraphSyncs"/>); a view not made yet is said,
-/// and the base is answered. Its document names where the graph is kept on every exit that found it. No host is ever asked
+/// and the base is answered. Only a view left standing on a base that is gone is written: it is
+/// synced whole first, as the run's engine would (<see cref="FlowGraphSyncs.RequestOfTheRunAsync"/>). Its document names where the graph is kept on every exit that found it. No host is ever asked
 /// to run it.
 /// </summary>
 /// <param name="contextLoader">Finds the repository the run's graph is of.</param>
@@ -196,7 +199,7 @@ public sealed class CodebaseGraphQueryService(
 
         try
         {
-            read = await _graph.ReadOnlyAsync(run, query.Agent, cancellationToken).ConfigureAwait(false);
+            read = await ReadAsync(context, run, query.Agent, cancellationToken).ConfigureAwait(false);
 
             if (read is null && query.Agent is not null)
             {
@@ -217,6 +220,11 @@ public sealed class CodebaseGraphQueryService(
             // journal another user on this machine holds, which refuses alike and is no record that does not read; and a run
             // deleted as the read began. None is taken for a graph that is not there; any other end goes on as it came, by its own exit code.
             return CodebaseGraphQueryReports.Render(CommandOutcome.Refused(ex.Message), query.Run, view: null, head: null, op: Name(op), json, directory: directory);
+        }
+        catch (Exception ex)
+        {
+            RaisedDocuments.Carry(ex, CommandName, (exitCode, summary) => CodebaseGraphQueryReports.Stopped(exitCode, summary, directory, Name(op)));
+            throw;
         }
 
         if (read is null)
@@ -243,6 +251,35 @@ public sealed class CodebaseGraphQueryService(
         var answer = await tool.RunAsync(input, new HashSet<GraphOp>(CodebaseGraphTool.Read), cancellationToken).ConfigureAwait(false);
 
         return Answered(query, op, answer, said, view ?? read.View, queries, $"run '{query.Run}'", directory, json);
+    }
+
+    /// <summary>
+    /// The run's graph, read only; a view left standing on a base that is gone is first synced whole, as the run's engine would
+    /// (<see cref="FlowGraphSyncs.RequestOfTheRunAsync"/>), and read again. The sync waits for whoever writes the graph's records, as every sync does.
+    /// </summary>
+    /// <exception cref="HarnessException">It does not read, or such a view cannot be made again: said with why, by what of the run is not there or does not read, in the code of that.</exception>
+    private async Task<CodebaseGraphRead?> ReadAsync(HarnessContext context, OrchestratorLayout run, string? agent, CancellationToken cancellationToken)
+    {
+        try
+        {
+            return await _graph.ReadOnlyAsync(run, agent, cancellationToken).ConfigureAwait(false);
+        }
+        catch (HarnessException ex) when (KnownCauses.Answerable(ex) && ex.OffItsBase && agent is not null)
+        {
+            try
+            {
+                var inspector = new WorktreeInspector(_gitClient, _fileSystem, _platform, _output);
+                var request = await FlowGraphSyncs.RequestOfTheRunAsync(context, _store, _fileSystem, inspector, run, agent, CodebaseGraphService.MadeByItsRead, cancellationToken).ConfigureAwait(false);
+
+                _ = await _graph.SyncAsync(request, cancellationToken).ConfigureAwait(false);
+            }
+            catch (HarnessException wrong) when (KnownCauses.Answerable(wrong))
+            {
+                throw KnownCauses.InOtherWords(wrong, why => $"{ex.Message}. It is not made again here: {why}");
+            }
+        }
+
+        return await _graph.ReadOnlyAsync(run, agent, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>

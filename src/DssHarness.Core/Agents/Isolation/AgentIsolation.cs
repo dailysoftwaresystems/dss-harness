@@ -1,6 +1,7 @@
 using System.Text.Json.Serialization;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Hosts;
@@ -151,18 +152,17 @@ public abstract record IsolationDecision(string Mode, IIsolationMechanism? Mecha
     /// </summary>
     public IReadOnlyList<string> Readable { get; init; } = [];
 
-    /// <summary>What one of its children could read because its own command line could not hold every mount made anew, each once (<see cref="Said"/>).</summary>
+    /// <summary>What one of its children could read for want of a rule on its own command line, each once (<see cref="Said"/>).</summary>
     private readonly System.Collections.Concurrent.ConcurrentDictionary<string, bool> _readable = new(StringComparer.Ordinal);
 
     /// <summary>Told each thing a child of it could read that was not said as it started (<see cref="Readable"/>), once, as that child starts; null where its record alone says it.</summary>
     public Action<string>? Told { get; set; }
 
-    /// <summary>What says such a thing for a child inside <paramref name="profile"/>; null where the profile makes no mount anew.</summary>
-    /// <param name="profile">The child's profile.</param>
-    protected Action<string>? Said(IsolationProfile profile)
-        => profile.Hollowed.Count == 0 ? null : said =>
+    /// <summary>What says such a thing for a child.</summary>
+    protected Action<string> Said()
+        => said =>
         {
-            if (_readable.TryAdd(said, true))
+            if (!Readable.Contains(said, StringComparer.Ordinal) && _readable.TryAdd(said, true))
             {
                 Told?.Invoke(said);
             }
@@ -263,7 +263,7 @@ public sealed record LaunchIsolation(
     /// (<see cref="AgentRun.Isolation"/>): the decision stays with the one who asked it, who releases it once the launch has
     /// run, so a client is handed nothing it could end. Null where there is none.
     /// </summary>
-    public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) { Says = Said(ClaudeCode) } : null;
+    public ProcessIsolation? ForClaudeCode => Mechanism is not null && ClaudeCode is not null ? new ProcessIsolation(Mechanism, ClaudeCode) { Says = Said() } : null;
 
     /// <summary>
     /// What every launch whose ground writes a linked worktree - an agent an earlier version of this tool made - says as it
@@ -451,7 +451,7 @@ public sealed record ExecutionIsolation(
     string? Remedy) : IsolationDecision(Mode, Mechanism, Without, Remedy)
 {
     /// <summary>The isolation its processes are started with; null where there is none.</summary>
-    public ProcessIsolation? ForProcess => Mechanism is not null && Profile is not null ? new ProcessIsolation(Mechanism, Profile) { Says = Said(Profile) } : null;
+    public ProcessIsolation? ForProcess => Mechanism is not null && Profile is not null ? new ProcessIsolation(Mechanism, Profile) { Says = Said() } : null;
 
     /// <summary>
     /// An empty directory of the execution's own under the isolation's own (<see cref="IsolationCaches.OutsideDirectory"/>),
@@ -715,6 +715,9 @@ public sealed class AgentIsolation(
     TimeProvider? clock = null) : IAgentIsolation
 {
     private readonly TimeProvider _clock = clock ?? TimeProvider.System;
+
+    /// <summary>What the Windows machine's directories list, kept for every leg of the process.</summary>
+    private readonly WindowsListings _listings = new(fileSystem);
 
     /// <summary>The variable the user's SSH agent's socket is named by.</summary>
     public const string SshAgentSocketVariable = "SSH_AUTH_SOCK";
@@ -1834,7 +1837,7 @@ public sealed class AgentIsolation(
         // A place the user keeps credentials in that holds a tree or a place written would hide it with them.
         foreach (var credential in ground.Hidden.CredentialPlaces)
         {
-            var real = Real(credential.Path);
+            var real = RealOrRound(credential.Path);
 
             if (ground.Trees.Select(Real).Concat(written).Concat(open.Temp is { } own ? [own] : []).FirstOrDefault(root => IsolationProfile.Covers(real, root)) is { } held)
             {
@@ -1891,20 +1894,37 @@ public sealed class AgentIsolation(
         var hiddenOnce = PathCase.Guarded(host.Current);
 
         // One a link leads from to where nothing is, under a mechanism whose rule finds nothing there to lie on: it starts
-        // nothing. What comes to be there while the work runs is hidden where it can be, and else said.
-        var gone = new List<(string Place, string Real)>();
+        // nothing. What comes to be there while the work runs is hidden where it can be, and else said. Links that lead round
+        // are one too, under any: nothing is read through them until one is put right, and then where that leads.
+        var gone = new List<(string Place, string Real, bool Round)>();
+
+        // Every one by its own name: where each leads is walked for every command line.
+        var watched = hidden.Select(entry => new IsolatedPath(Path.TrimEndingDirectorySeparator(entry.place), entry.directory)).ToList();
+
+        // One not there that no command could make, which has no rule until something is there.
+        var absent = new List<IsolatedPath>();
 
         foreach (var (place, directory) in hidden.DistinctBy(entry => entry.place, hiddenOnce))
         {
+            if (Round(place) is { } round)
+            {
+                gone.Add((place, round, Round: true));
+                continue;
+            }
+
             if (!mechanism.HoldsAnAbsentFile && LedToNothing(place) is { } nothing)
             {
-                gone.Add((place, nothing));
+                gone.Add((place, nothing, Round: false));
                 continue;
             }
 
             if (Kept(place, directory, open, stateFile: false, absent: false) is { } kept)
             {
                 keptHidden.Add(kept);
+            }
+            else
+            {
+                absent.Add(new IsolatedPath(Real(place), directory));
             }
         }
 
@@ -1945,7 +1965,7 @@ public sealed class AgentIsolation(
         var table = mechanism.HoldsEveryCase ? null : WindowsDriveMounts.Table(fileSystem);
         var there = table is null ? [] : keptHidden.Where(place => table.OnWindows(place.Path) is not null).ToList();
         var folding = there.Where(FoldsCase).ToList();
-        var namedThere = folding.Count == 0 ? [] : hidden.Where(entry => table!.OnWindows(entry.place) is not null).Select(entry => Real(entry.place)).ToHashSet(comparer);
+        var namedThere = folding.Count == 0 ? [] : hidden.Where(entry => table!.OnWindows(entry.place) is not null).Select(entry => RealOrRound(entry.place)).ToHashSet(comparer);
         var linked = mode != AgentIsolationMode.Preferred && table is { Untold: null } && !folding.Any(place => namedThere.Contains(place.Path)) ? folding : [];
 
         if (!mechanism.HoldsEveryCase && keptSealed.Concat(keptHidden.Except(linked)).FirstOrDefault(FoldsCase) is { } folded)
@@ -1955,7 +1975,7 @@ public sealed class AgentIsolation(
 
         BuiltProfile Folded(string path)
         {
-            var link = hidden.Select(entry => entry.place).FirstOrDefault(place => !comparer.Equals(place, path) && comparer.Equals(Real(place), path));
+            var link = hidden.Select(entry => entry.place).FirstOrDefault(place => !comparer.Equals(place, path) && comparer.Equals(RealOrRound(place), path));
 
             return (IsolationProfile.Nothing, IsolationProfile.Nothing, (
                 $"{(link is null ? $"'{path}'" : $"'{link}' leads to '{path}', which")} stands on a file system that ignores letter case, where {mechanism.Name}'s rules hold the one spelling they are made at",
@@ -1963,62 +1983,13 @@ public sealed class AgentIsolation(
         }
 
         var ownThere = there.Select(place => place.Path).ToHashSet(StringComparer.Ordinal);
-        var (users, readable) = WindowsUsers(ground.Hidden.WindowsUser, table);
+        var (users, readable, looked) = WindowsUsers(ground.Hidden.WindowsUser, table);
         IReadOnlyList<string> stands =
         [
             .. ground.Trees,
             .. written,
             .. open.Temp is { } childs ? [childs] : Array.Empty<string>(),
             .. ground.LaunchDirectory is { } launching ? [launching, .. ground.Hidden.ClaudeCodeDirectories, .. hidden.Select(entry => entry.place).Where(IsolationHidden.IsClaudeFile)] : Array.Empty<string>(),
-        ];
-        HollowedMounts Made(IReadOnlyList<string> places) => table is null || places.Count == 0
-            ? new HollowedMounts([], [], [])
-            : HollowedMounts.Of(
-                fileSystem,
-                table,
-                places,
-                path => TreeMachines.PlaceOnWindows(fileSystem, table, path, () => ground.Hidden.WindowsUser.Told ?? new WindowsHostTold(null, null, null)),
-                [.. stands.Select(Real)],
-                [.. written.Select(Real), .. open.Temp is { } temporary ? [temporary] : Array.Empty<string>()],
-                point => mechanism.Replaced is { } replaced
-                    && IsolationProfile.Covers(replaced, point)
-                    && !ground.Trees.Concat(ground.ReadRoots).Concat(written).Select(Real).Any(root => IsolationProfile.Covers(root, point) || IsolationProfile.Covers(point, root)));
-
-        var goneThere = table is null ? [] : gone.Where(place => table.OnWindows(place.Real) is not null).ToList();
-        var made = Made([.. ownThere, .. goneThere.Select(place => place.Real), .. users]);
-
-        if (made.Openings.FirstOrDefault(opening => opening.Why is not null && linked.Any(place => place.Path == opening.Place)) is { } unheld)
-        {
-            return Folded(unheld.Place);
-        }
-
-        keptHidden =
-        [
-            .. keptHidden
-                .Concat(made.Openings.Where(opening => opening is { Why: null, Absent: false }).Select(opening => new IsolatedPath(opening.Path, fileSystem.DirectoryExists(opening.Path))))
-                .DistinctBy(place => place.Path, hiddenOnce),
-        ];
-
-        readable =
-        [
-            .. made.Openings.Where(opening => opening.Why is not null && !ownThere.Contains(opening.Place)).GroupBy(opening => opening.Why).SelectMany(reached => ReadOfTheirs([.. reached], reached.Key!)),
-            .. gone.Except(goneThere).Select(place => ReadOnceThere(place.Real, $"{mechanism.Name} holds no path that is not there")),
-            .. made.Openings.Where(opening => opening.Why is not null && ownThere.Contains(opening.Place)).Select(opening => ReadToo(opening, opening.Why!)),
-            .. made.Untold.Select(why => $"the agents' work may read what is hidden on the Windows machine's drives by another way: {why}"),
-            .. readable,
-        ];
-
-        // What a program reads by itself inside a hidden directory of the user's credentials - ssh's known_hosts and config -
-        // is read again there, at the hidden directory's real spelling, whatever the file itself leads to.
-        var hiddenDirectories = keptHidden.Where(place => place.Directory).Select(place => place.Path).ToHashSet(comparer);
-        IReadOnlyList<string> reopened =
-        [
-            .. ground.Hidden.CredentialPlaces
-                .Concat(users.Count == 0 ? [] : ground.Hidden.WindowsUser.Places.Where(place => place.Readable.Count > 0))
-                .Select(credential => (credential, real: Real(credential.Path)))
-                .Where(pair => hiddenDirectories.Contains(pair.real))
-                .SelectMany(pair => pair.credential.Readable.Select(file => Path.Combine(pair.real, Path.GetRelativePath(pair.credential.Path, file))))
-                .Distinct(comparer),
         ];
 
         // What every git of the launch reads as set on its own command line, after the person's own: a count git would refuse
@@ -2030,24 +2001,167 @@ public sealed class AgentIsolation(
             return (IsolationProfile.Nothing, IsolationProfile.Nothing, (gitRefused, $"set {GitCount} and the pairs it counts as git reads them, or unset it, before the tool starts"));
         }
 
+        // The profile but for what is hidden on the Windows machine's files, whose names have what it leaves of a command line.
         var socket = ground.AgentSocket is { } agent ? Real(agent) : null;
-        var profile = new IsolationProfile(
-            [.. keptHidden.DistinctBy(place => place.Path, hiddenOnce)],
-            IsolationProfiles.Ordered(keptSealed, written, comparer))
+        var bare = new IsolationProfile([.. keptHidden.Except(there)], IsolationProfiles.Ordered(keptSealed, written, comparer))
         {
             Reads = [.. ground.Trees.Concat(ground.ReadRoots).Select(Real).Distinct(comparer)],
-            Reopened = reopened,
-            Hollowed = Lessened(),
             Temp = open.Temp,
             Environment = [.. TempVariable(open.Temp), .. IsolationCaches.Environment(Real(caches)), .. gitVariables, .. IsolationCaches.Installed(host.HomeDirectory, host.Current, _hidden.Variables, fileSystem.DirectoryExists), .. AgentSocketVariable(socket)],
             Sockets = socket is null ? [] : [socket],
         };
+        string? OnWindows(WindowsMountTable mounts, string path) => TreeMachines.PlaceOnWindows(fileSystem, mounts, path, () => ground.Hidden.WindowsUser.Told ?? new WindowsHostTold(null, null, null));
+
+        // What a program reads by itself inside a hidden directory of the user's credentials - ssh's known_hosts and config -
+        // is read again there, at the hidden directory's real spelling, whatever the file itself leads to.
+        IReadOnlyList<string> ReopenedIn(IEnumerable<string> directories)
+        {
+            var hiddenDirectories = directories.ToHashSet(comparer);
+
+            return
+            [
+                .. ground.Hidden.CredentialPlaces
+                    .Concat(users.Count == 0 ? [] : ground.Hidden.WindowsUser.Places.Where(place => place.Readable.Count > 0))
+                    .Select(credential => (credential, real: RealOrRound(credential.Path)))
+                    .Where(pair => hiddenDirectories.Contains(pair.real))
+                    .SelectMany(pair => pair.credential.Readable.Select(file => Path.Combine(pair.real, Path.GetRelativePath(pair.credential.Path, file))))
+                    .Distinct(comparer),
+            ];
+        }
+
+        // Every argument but the names' own, on the longer of an execution's line and Claude Code's process's.
+        int Beside() => new[] { bare, ClaudeCodeOf(bare, ground, hidden, comparer) }.OfType<IsolationProfile>().Max(one => mechanism.Command(one, "program", []).Arguments.Count)
+            + (3 * ReopenedIn(keptHidden.Select(place => place.Path).Concat(users)).Count);
+
+        var goneThere = table is null ? [] : gone.Where(place => table.OnWindows(place.Real) is not null).ToList();
+        // One of this user's that is not there yet is held for what comes to be there, as one a link leads to is.
+        var absentThere = table is null ? [] : absent.Select(place => place.Path).Where(place => table.OnWindows(place) is not null).ToHashSet(StringComparer.Ordinal);
+        IReadOnlyList<string> places = [.. ownThere, .. goneThere.Select(place => place.Real), .. absentThere, .. users];
+        var made = table is null || places.Count == 0 ? new HollowedMounts([], [], []) : Made(table, places, late: null, looked);
+
+        HollowedMounts Made(WindowsMountTable mounts, IReadOnlyList<string> hides, string? late, IReadOnlyDictionary<string, PathKind?>? looked, WindowsListings? listings = null, HollowedOnce? once = null)
+            => HollowedMounts.Of(
+                fileSystem,
+                listings ?? _listings,
+                mounts,
+                hides,
+                path => OnWindows(mounts, path),
+                [.. stands.Select(Real)],
+                [.. written.Select(Real), .. open.Temp is { } temporary ? [temporary] : Array.Empty<string>()],
+                point => mechanism.Replaced is { } replaced
+                    && IsolationProfile.Covers(replaced, point)
+                    && !ground.Trees.Concat(ground.ReadRoots).Concat(written).Select(Real).Any(root => IsolationProfile.Covers(root, point) || IsolationProfile.Covers(point, root)),
+                new HollowedBounds(
+                    mechanism.Name,
+                    mechanism.MostArguments is { } most ? most - Beside() : null,
+                    place => ownThere.Contains(place) || absentThere.Contains(place),
+                    Idle),
+                late,
+                looked,
+                once);
+
+        // The Windows machine's temporary directory, which its programs keep nothing in and WSL's own never lead to, where nothing
+        // the work was given is in it: a directory a program is found in, or a root it reads.
+        bool Idle(string directory)
+        {
+            if (!TemporaryNames.Any(name => directory.EndsWith(name, StringComparison.OrdinalIgnoreCase)))
+            {
+                return false;
+            }
+
+            var given = (_hidden.Variables(ProcessRunner.PathVariable) ?? string.Empty).Split(':', StringSplitOptions.RemoveEmptyEntries).Where(entry => entry[0] == '/').Concat(bare.Reads);
+
+            // As spelt, and where it leads: a directory of PATH may be a link into it.
+            return !given.SelectMany(place => new[] { place, LedTo(place) }).Any(place => $"{place.TrimEnd('/')}/".StartsWith(directory + "/", StringComparison.OrdinalIgnoreCase))
+                && !bare.Reads.Any(root => $"{directory}/".StartsWith(root.TrimEnd('/') + "/", StringComparison.OrdinalIgnoreCase));
+        }
+
+        if (made.Openings.FirstOrDefault(opening => (opening.Why ?? opening.Covered) is not null && linked.Any(place => place.Path == opening.Place)) is { } unheld)
+        {
+            return Folded(unheld.Place);
+        }
+
+        IReadOnlySet<string> ownPlaces = keptHidden.Concat(watched).Select(place => place.Path).ToHashSet(StringComparer.Ordinal);
+
+        keptHidden =
+        [
+            .. keptHidden
+                .Concat(made.Openings.Where(opening => opening is { Why: null, Ruled: true }).Select(opening => new IsolatedPath(opening.Path, fileSystem.DirectoryExists(opening.Path))))
+                .DistinctBy(place => place.Path, hiddenOnce),
+        ];
+
+        readable =
+        [
+            .. gone.Where(place => place.Round).Select(place => ReadOncePutRight(place.Place, place.Real)),
+            .. gone.Except(goneThere).Where(place => !place.Round).Select(place => $"nothing is at '{place.Real}', where '{place.Place}' leads, and the agents' work can read what comes to be there while a command of it runs: {mechanism.Name} holds no path that is not there"),
+            .. ReadOf(made),
+            .. made.Untold.Select(ReadByAnotherWay),
+            .. readable,
+        ];
+
+        // The Windows machine's user's by their own names, each path that opens one that is not there, and each that opens a place
+        // and has no rule, beside this user's own.
+        const string Late = "it came to be there once the work had begun";
+        IReadOnlyList<string> usersNames = table is null ? [] : [.. ground.Hidden.WindowsUser.Places.Select(place => Path.TrimEndingDirectorySeparator(place.Path)).Distinct(StringComparer.Ordinal)];
+        IReadOnlyList<string> usersAbsent = [.. usersNames.Except(users, StringComparer.Ordinal)];
+        watched.AddRange(usersNames.Select(place => new IsolatedPath(place, Directory: true)));
+        watched.AddRange((usersAbsent.Count == 0 ? [] : Made(table!, usersAbsent, Late, looked).Openings)
+            .Concat(made.Openings.Where(opening => !opening.Ruled))
+            .Select(opening => new IsolatedPath(opening.Path, Directory: true)));
+
+        IReadOnlySet<string> found = keptHidden.Select(place => place.Path).ToHashSet(StringComparer.Ordinal);
+        var standing = new HiddenStanding(
+            fileSystem,
+            mechanism,
+            found,
+            ownPlaces,
+            made.Openings,
+            [.. ground.Trees.Concat(written).Select(Real), .. open.Temp is { } needed ? [needed] : Array.Empty<string>()],
+            Windows,
+            [.. ground.Hidden.CredentialPlaces, .. table is null ? [] : ground.Hidden.WindowsUser.Places],
+            FoldsCase);
+
+        // Which mounts there are is one read, asked for each command line: one made since opens what is hidden by a path of its own.
+        WindowsNow Windows()
+        {
+            if (table is null)
+            {
+                return WindowsNow.None;
+            }
+
+            var mounts = WindowsDriveMounts.Table(fileSystem) ?? table;
+            var (listed, once) = (_listings.ForOneCommand(), new HollowedOnce());
+
+            return new WindowsNow(mounts.Mounts.SequenceEqual(table.Mounts) && mounts.Untold == table.Untold, path => mounts.OnWindows(path) is null ? null : Made(mounts, [path], Late, looked: null, listed, once));
+        }
+
+        var profile = bare with
+        {
+            Hidden = [.. keptHidden.DistinctBy(place => place.Path, hiddenOnce)],
+            Reopened = ReopenedIn(keptHidden.Where(place => place.Directory).Select(place => place.Path)),
+            Hollowed = made.Mounts,
+            Shorter = Shorter(made),
+            Watched = [.. watched.Where(place => !found.Contains(place.Path)).DistinctBy(place => place.Path, StringComparer.Ordinal)],
+            Standing = () =>
+            {
+                var look = standing.OnACommand();
+
+                return place =>
+                {
+                    // Asked while the work's own view of the machine is held, to which no hidden place is there: looked at outside it.
+                    using var whole = PhaseIsolation.Leave();
+
+                    return look(place);
+                };
+            },
+            Own = ownPlaces,
+            Required = mode != AgentIsolationMode.Preferred,
+        };
 
         var claudeCode = ClaudeCodeOf(profile, ground, hidden, comparer);
 
-        // Mounts of more names than one command line takes are given up here, before anything starts and said as it does, by the
-        // one owner of the count, which asks again with each program's own arguments. Where one alone holds a place, refused as
-        // a place it cannot hold.
+        // Counted once more here, before anything starts, by the one owner of the count, which asks again with each program's own
+        // arguments. Where what must be given up alone holds a place, refused as a place it cannot hold.
         if (made.Mounts.Count > 0)
         {
             var fitting = new ProcessIsolation(mechanism, profile).Fitting("program", [], claudeCode is null ? [profile] : [profile, claudeCode]);
@@ -2062,66 +2176,99 @@ public sealed class AgentIsolation(
             readable = [.. fitting.Said, .. readable];
         }
 
-        // Each mount with what stands in its place where a command line cannot hold it: made anew for this user's places alone,
-        // the Windows machine's user's read; then left as it is, where the own rule of each place on it holds it.
-        IReadOnlyList<HollowedMount> Lessened()
+        // Every hidden place is held, or said: one that must be and is not is refused as any place that cannot be held.
+        foreach (var (place, said) in new[] { profile, claudeCode }.OfType<IsolationProfile>().SelectMany(one => new ProcessIsolation(mechanism, one).Unruled()).Distinct())
         {
-            var why = $"the directories on the way to them hold more names than {mechanism.Name} takes on one command line";
-            var held = made.Openings.Where(opening => opening is { Whole: false, Why: null }).ToLookup(opening => made.Mounts.First(mount => IsolationProfile.Covers(mount.Point, opening.Path)).Point);
-            var rest = held.Any(mount => mount.Any(opening => ownThere.Contains(opening.Place)) && mount.Any(opening => !ownThere.Contains(opening.Place))) ? Made([.. ownThere]).Mounts : [];
-
-            return [.. made.Mounts.Select(mount =>
+            if (profile.Required && profile.Own.Contains(place))
             {
-                var owned = held[mount.Point].Where(opening => ownThere.Contains(opening.Place)).ToList();
-                var theirs = held[mount.Point].Where(opening => !ownThere.Contains(opening.Place)).ToList();
-                var others = owned.Where(opening => opening.Path != opening.Place).ToList();
-                var last = owned.Any(opening => linked.Any(place => place.Path == opening.Place))
-                    ? null
-                    : new HollowedLess(null, [.. others.Select(opening => opening.Path)], [.. owned.Select(opening => ReadToo(opening, why))]);
+                return (IsolationProfile.Nothing, IsolationProfile.Nothing, (said, $"this is a fault of this tool's: report it, or set agentPolicy.isolation to {AgentIsolationMode.Preferred} to run without"));
+            }
 
-                var again = rest.FirstOrDefault(one => one.Point == mount.Point);
-
-                return mount with
-                {
-                    Less = theirs.Count == 0 ? last
-                        : owned.Count > 0 && again is null ? null
-                        : new HollowedLess(owned.Count == 0 ? null : again! with { Less = last }, [.. theirs.Select(opening => opening.Path)], [.. ReadOfTheirs(theirs, why)]),
-                };
-            })];
+            readable = [said, .. readable];
         }
 
-        // What is said of the openings of a place no rule of its own holds: the Windows machine's user's in one line, and each
-        // where nothing is yet in its own.
-        IEnumerable<string> ReadOfTheirs(IReadOnlyList<HollowedOpening> theirs, string why)
-            => [.. theirs.Where(opening => !opening.Absent).Select(opening => opening.Path).ToList() is [_, ..] there ? [ReadOfUsers(there, why)] : Array.Empty<string>(),
-                .. theirs.Where(opening => opening.Absent).Select(opening => ReadOnceThere(opening.Path, why))];
+        // What a line of so many arguments fewer holds of what is made anew, nothing listed again; none where a place of this
+        // user's under a rule that must hold it under every spelling would be held by one.
+        Func<int, HollowedShorter?>? Shorter(HollowedMounts from) => from.Within is not { } within ? null : over =>
+        {
+            using var whole = PhaseIsolation.Leave();
+            var less = within(from.Taken - over);
+
+            return less.Openings.Any(opening => (opening.Why ?? opening.Covered) is not null && linked.Any(place => place.Path == opening.Place))
+                ? null
+                : new HollowedShorter(less.Mounts, [.. ReadOf(less).Except(ReadOf(from), StringComparer.Ordinal)], Shorter(less));
+        };
+
+        // What is said of the paths that open a place and are not held under every spelling: the Windows machine's user's of one
+        // reason in one line, and each where nothing is yet in its own. One that leads round is said by itself.
+        IReadOnlyList<string> ReadOf(HollowedMounts of)
+        {
+            var said = of.Openings.Where(opening => (opening.Why ?? opening.Covered) is not null && !gone.Any(place => place.Round && place.Real == opening.Path)).ToList();
+            var theirs = said.Where(opening => !ownThere.Contains(opening.Place) && !OnceThere(opening)).ToList();
+
+            return
+            [
+                .. theirs.Where(opening => opening.Why is not null).GroupBy(opening => opening.Why).Select(reached => ReadOfUsers(reached.Select(opening => opening.Path), reached.Key!)),
+                .. said.Where(opening => OnceThere(opening) && opening.Why is not null).Select(opening => ReadOnceThere(opening.Path, opening.Why!)),
+                .. said.Where(opening => ownThere.Contains(opening.Place)).Select(opening => ReadToo(opening, opening.Why ?? opening.Covered!)),
+                .. theirs.Where(opening => opening.Why is null).GroupBy(opening => opening.Covered).Select(covered => ReadOfUsers(covered.Select(opening => opening.Path), covered.Key!, " by another spelling of a name on its way")),
+            ];
+        }
+
+        bool OnceThere(HollowedOpening opening) => opening.Absent || gone.Any(place => place.Real == opening.Path);
 
         string ReadOnceThere(string path, string why)
-        {
-            var link = gone.Where(place => place.Real == path).Select(place => $", where '{place.Place}' leads").FirstOrDefault() ?? ", where a hidden place is reached";
-
-            return $"nothing is at '{path}'{link}, and the agents' work can read what comes to be there while it runs: {why}";
-        }
+            => $"nothing is at '{path}', where {(gone.Where(place => place.Real == path).Select(place => $"'{place.Place}' leads").FirstOrDefault() ?? "a hidden place is reached")}, and the agents' work can read what comes to be there while it runs: {why}";
 
         return new BuiltProfile(profile, claudeCode, null)
         {
             HiddenOnADrive =
             [
-                .. linked.Count == 0 ? [] : hidden.DistinctBy(entry => entry.place, comparer).Select(entry => (entry.place, real: Real(entry.place))).Where(entry => linked.Any(place => place.Path == entry.real)).Select(entry =>
+                .. linked.Count == 0 ? [] : hidden.DistinctBy(entry => entry.place, comparer).Select(entry => (entry.place, real: RealOrRound(entry.place))).Where(entry => linked.Any(place => place.Path == entry.real)).Select(entry =>
                     $"'{entry.place}' leads to '{entry.real}', on a Windows drive, which finds a name in any case: the agents' work reads the drive without it, under no name of it"),
+                .. made.Slow.Where(slow => profile.Hollowed.Any(mount => IsolationProfile.Covers(mount.Point, slow.Directory))).Select(slow =>
+                    $"'{slow.Directory}' holds {slow.Names} names, and {mechanism.Name} lays each by itself to keep '{slow.Place}' hidden, so each start takes longer: with no hidden place in it, or fewer names, a start is quick"),
+                .. made.Closed.Select(directory => $"'{directory}' is not there to the agents' work: a hidden place is in it, and it could not be looked at as the work started, so what is in it could not be told apart"),
+                .. made.Emptied.Select(directory => $"'{directory}' is empty to the agents' work, for a hidden place is in it: it is a temporary directory of the Windows machine's, where a program of this distribution keeps nothing - its own is /tmp"),
                 .. readable,
             ],
             Readable = readable,
         };
     }
 
+    /// <summary>What is said where nothing tells whether a mount opens a hidden place.</summary>
+    /// <param name="why">The mount, and why.</param>
+    internal static string ReadByAnotherWay(string why) => $"the agents' work may read what is hidden on the Windows machine's drives by another way: {why}";
+
+    /// <summary>What is said of a hidden place whose links lead round (<see cref="Round"/>).</summary>
+    /// <param name="place">The place.</param>
+    /// <param name="link">The link they lead back to.</param>
+    internal static string ReadOncePutRight(string place, string link)
+        => $"the links at '{place}' lead back to '{link}', so nothing is read through them, and the agents' work can read what comes to be there while it runs: where a link put right will lead cannot be told";
+
+    /// <summary>Where <paramref name="path"/> leads, or itself where that cannot be told.</summary>
+    private string LedTo(string path)
+    {
+        try
+        {
+            return Path.TrimEndingDirectorySeparator(PathContainment.PlaceOrSpelling(fileSystem, path).Text);
+        }
+        catch (Exception ex) when (KnownCauses.FileFailure(ex))
+        {
+            return path;
+        }
+    }
+
     /// <summary>What is said of the paths the work reads what the Windows machine's user keeps credentials in at, and why.</summary>
-    private static string ReadOfUsers(IEnumerable<string> paths, string why)
-        => $"the agents' work can read what the Windows machine's user keeps credentials in at {string.Join(", ", paths.Select(path => $"'{path}'"))}: {why}";
+    private static string ReadOfUsers(IEnumerable<string> paths, string why, string how = "")
+        => $"the agents' work can read what the Windows machine's user keeps credentials in at {string.Join(", ", paths.Select(path => $"'{path}'"))}{how}: {why}";
+
+    /// <summary>How the path of a temporary directory of the Windows machine's ends: its user's, and its own.</summary>
+    private static readonly string[] TemporaryNames = ["/AppData/Local/Temp", "/Windows/Temp"];
 
     /// <summary>What is said of how the work reads a hidden place of this user's, and why: at another mount's path, or, its own rule holding one spelling alone, by another of a name on its way.</summary>
-    private static string ReadToo(HollowedOpening opening, string why)
-        => $"the agents' work can read what is hidden at '{opening.Place}' {(opening.Path == opening.Place ? "by another spelling of a name on its way" : $"at '{opening.Path}' too")}: {why}";
+    internal static string ReadToo(HollowedOpening opening, string why)
+        => $"the agents' work can read what is hidden at '{opening.Place}' {(opening.Path == opening.Place ? "by another spelling of a name on its way" : $"at '{opening.Path}' too{(opening.Covered is null ? string.Empty : ", by another spelling of a name on its way")}")}: {why}";
 
     /// <summary>A ground's profile as it is built (<see cref="Built"/>), or why it cannot be held.</summary>
     /// <param name="Profile">The profile.</param>
@@ -2145,17 +2292,35 @@ public sealed class AgentIsolation(
     /// </summary>
     /// <param name="user">The places, by each path that reaches one.</param>
     /// <param name="table">What is mounted here; null where it is not read.</param>
-    private (IReadOnlyList<string> There, IReadOnlyList<string> Said) WindowsUsers(WindowsUserGround user, WindowsMountTable? table)
+    private (IReadOnlyList<string> There, IReadOnlyList<string> Said, IReadOnlyDictionary<string, PathKind?> Looked) WindowsUsers(WindowsUserGround user, WindowsMountTable? table)
     {
         var there = new List<string>();
         var said = new List<string>();
-        var standing = user.Places.Where(place => fileSystem.StandsAtNameOrUnlooked(place.Path)).Select(place => place.Path).ToList();
+        var looked = new Dictionary<string, PathKind?>(StringComparer.Ordinal);
 
-        foreach (var place in standing)
+        foreach (var path in user.Places.Select(place => Path.TrimEndingDirectorySeparator(place.Path)))
+        {
+            looked.TryAdd(path, fileSystem.KindAtNameOrUnlooked(path));
+        }
+
+        var standing = looked.Where(place => place.Value != PathKind.None).Select(place => (Path: place.Key, Kind: place.Value)).ToList();
+        var parents = new Dictionary<string, string>(StringComparer.Ordinal);
+
+        foreach (var (place, kind) in standing)
         {
             try
             {
-                there.AddRange(new[] { $"{Real(Path.GetDirectoryName(place)!)}/{Path.GetFileName(place)}", Real(place) }.Where(led => table?.OnWindows(led) is not null));
+                if (kind == PathKind.Link && Round(place) is { } round)
+                {
+                    said.Add(ReadOncePutRight(place, round));
+                }
+
+                // Most stand in one directory, whose way is walked once; and one that is no link is where its name is.
+                var above = Path.GetDirectoryName(place)!;
+                var parent = parents.TryGetValue(above, out var walked) ? walked : parents[above] = Real(above);
+                var named = $"{parent}/{Path.GetFileName(place)}";
+
+                there.AddRange(new[] { named, kind is PathKind.File or PathKind.Directory ? named : RealOrRound(place) }.Where(led => table?.OnWindows(led) is not null));
             }
             catch (Exception ex) when (KnownCauses.FileFailureOrUntoldPlace(ex))
             {
@@ -2170,7 +2335,7 @@ public sealed class AgentIsolation(
                 : $"the agents' work may read more of what the Windows machine's user keeps credentials in than what is hidden from it: {untold}");
         }
 
-        return ([.. there.Distinct(StringComparer.Ordinal)], said);
+        return ([.. there.Distinct(StringComparer.Ordinal)], said, looked);
     }
 
     /// <summary>
@@ -2192,8 +2357,8 @@ public sealed class AgentIsolation(
         }
 
         var own = hidden.Where(entry => ground.Hidden.ClaudeCodeDirectories.Contains(entry.place, comparer) || IsolationHidden.IsClaudeFile(entry.place)).ToList();
-        var slots = hidden.Except(own).Select(entry => Real(entry.place)).ToHashSet(comparer);
-        var owned = own.Select(entry => Real(entry.place)).ToHashSet(comparer);
+        var slots = hidden.Except(own).Select(entry => RealOrRound(entry.place)).ToHashSet(comparer);
+        var owned = own.Select(entry => RealOrRound(entry.place)).ToHashSet(comparer);
 
         // Claude Code's temporary directory is its own, in the run's temp, named for the launch, where the launch's ground
         // names a run - in the launch's own records else, a reporter's or an analyst's among them, whose directory is held
@@ -2207,12 +2372,14 @@ public sealed class AgentIsolation(
         [
             .. profile.Writes,
             new(temp, Directory: true, Writable: true),
-            .. own.DistinctBy(entry => entry.place, comparer).Select(entry => new IsolatedWrite(Real(entry.place), entry.directory, Writable: true)),
+            .. own.DistinctBy(entry => entry.place, comparer).Where(entry => Round(entry.place) is null).Select(entry => new IsolatedWrite(Real(entry.place), entry.directory, Writable: true)),
         ];
 
         return profile with
         {
+            Since = new HiddenSince(),
             Hidden = [.. profile.Hidden.Where(place => slots.Contains(place.Path) || !owned.Contains(place.Path))],
+            Watched = [.. profile.Watched.Where(place => slots.Contains(place.Path) || !(owned.Contains(place.Path) || own.Any(entry => comparer.Equals(Path.TrimEndingDirectorySeparator(entry.place), place.Path))))],
             Writes = IsolationProfiles.Ordered(written, comparer),
             Temp = temp,
             Environment = [new(IsolationCaches.TempVariable, temp), new(ClaudeCodeTempVariable, temp), .. profile.Environment],
@@ -2378,6 +2545,35 @@ public sealed class AgentIsolation(
         return new IsolatedPath(Real(path), directory);
     }
 
+    /// <summary>The link the links on <paramref name="path"/>'s way lead back to, so nothing is read through them; null where they lead round to none.</summary>
+    /// <param name="path">A hidden place.</param>
+    private string? Round(string path)
+    {
+        try
+        {
+            _ = fileSystem.ResolveLinks(path);
+            return null;
+        }
+        catch (LinkCycleException ex)
+        {
+            return Path.TrimEndingDirectorySeparator(ex.Step);
+        }
+    }
+
+    /// <summary>A hidden place's real spelling (<see cref="Real(string)"/>), that of the link its own lead back to where they lead round (<see cref="Round"/>).</summary>
+    /// <param name="path">A hidden place.</param>
+    private string RealOrRound(string path)
+    {
+        try
+        {
+            return Real(path);
+        }
+        catch (LinkCycleException ex)
+        {
+            return Path.TrimEndingDirectorySeparator(ex.Step);
+        }
+    }
+
     /// <summary>
     /// Where <paramref name="path"/> leads where a link, its own or one on its way, leads to where nothing is; null where
     /// something is there, and where nothing is with no such link, for that is a place no one made yet.
@@ -2421,7 +2617,7 @@ public sealed class AgentIsolation(
 
         while (Path.GetDirectoryName(at) is { Length: > 0 } parent && parent != at)
         {
-            if (open.Writable(Real(parent)) && (fileSystem.FileExists(at) || fileSystem.DirectoryExists(at)) && fileSystem.IsLink(at))
+            if (open.Writable(RealOrRound(parent)) && (fileSystem.FileExists(at) || fileSystem.DirectoryExists(at)) && fileSystem.IsLink(at))
             {
                 return at;
             }

@@ -202,7 +202,7 @@ public sealed class AgentRunner(IEnumerable<IAgentClient> clients, IFileSystem f
 
         // The step's directory is every attempt's, and notes beside a result are that result's: an attempt begins with none
         // an earlier one left, before it does anything - so a file that cannot go fails it there, never its own record.
-        _fileSystem.DeleteFile(Path.Combine(directory, OrchestratorLayout.StepNotesFileName));
+        FileHolds.RemoveRecord(_fileSystem, Path.Combine(directory, OrchestratorLayout.StepNotesFileName));
         var stream = StoredStream.Open(_fileSystem, directory, mask);
 
         // The launch's isolation is said, and taken, by the attempt that starts a process of the agent's alone.

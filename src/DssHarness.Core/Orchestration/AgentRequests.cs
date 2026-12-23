@@ -35,7 +35,7 @@ public sealed record AgentCreateRequest(string StartDirectory, string Orchestrat
 /// as git reads a commit; null for the main checkout's HEAD.
 /// </param>
 /// <param name="For">
-/// The step attempt the tree is brought for, recorded on the agent before the tree is touched
+/// The step attempt the tree is brought for, recorded on the agent once the tree stands there
 /// (<see cref="AgentRecord.ReadiedFor"/>); null where it is brought for none the engine names.
 /// </param>
 public sealed record AgentReadyRequest(string StartDirectory, string Orchestrator, string Agent, string? Commit = null, AgentReadiedFor? For = null);

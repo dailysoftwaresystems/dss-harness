@@ -45,8 +45,8 @@ issues they asked a person about, each with its id: ignored, planned, or built a
    whatever became of it - what becomes of that one settles yours, the step yours stops running again once its fix
    ends - save one whose fix was done before yours was met, which did not hold: yours is then `fix`; one a workaround was
    built of is no such fix: yours is `duplicate` of it, and where yours blocks or is critical its long-term solution is
-   built after all; one only listed was asked of nobody: yours is `ask`, with that one's id, where what you proved is worth
-   asking a person about; `join` where it is
+   built after all; one only listed was asked of nobody: where yours is that one, and blocks, is critical or is worth asking a
+   person about, it is `fix` or `ask`, with that one's id in `duplicates`; `join` where it is
    another issue whose root cause - the one defect the fix corrects - is that of an issue taken before yours that is
    being triaged, being fixed or fixed, so that one fix settles both: its fix is that issue's, and the run fixes it
    there - or, where that fix is done already, gives yours a fix of its own, told what that one did; `fix` where it

@@ -9,12 +9,15 @@ namespace DssHarness.Core.Codebase.Languages;
 /// and kept for every file the binder reads: so a chain costs its length once a table, a set or a name, however many
 /// attributes, named arguments, expressions and types built on it ask of it, never its length again for each. An answer of
 /// many is a link of a type's own beside its base's (<see cref="Linked{T}"/>), shared by every type built on it, never
-/// copied. With them, what members answer an interface, told by one walk of the bind's assemblies (<see cref="AnswersAnInterface"/>),
+/// copied. With them, what members answer an interface, told by one walk of the types built on one another (<see cref="AnswersAnInterface"/>),
 /// and what members override one of code outside the repository, each told from what it overrides (<see cref="OverridesOutside"/>).
 /// </summary>
 /// <param name="assemblies">The assemblies the bind compiles, each build's.</param>
 public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
 {
+    /// <summary>Held while an answer is told or kept: the files of a bind that ask are read and bound side by side, and each answer is told once.</summary>
+    private readonly Lock _telling = new();
+
     /// <summary>
     /// Of each table asked, by the table itself: the first of each type's chain whose documentation id it keys, with that id,
     /// by the type's definition; none where none is.
@@ -33,11 +36,8 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <summary>What compares two values of each type asked (<see cref="EqualsOf"/>).</summary>
     private readonly Dictionary<INamedTypeSymbol, ISymbol?> _comparing = new(SymbolEqualityComparer.Default);
 
-    /// <summary>The members that answer a member of an interface of code outside the repository for a type of their own assembly (<see cref="AnswersAnInterface"/>); null until asked.</summary>
-    private HashSet<ISymbol>? _answersOutside;
-
-    /// <summary>The members that answer a member of any interface for a type of their own assembly (<see cref="AnswersAnInterface"/>); null until asked.</summary>
-    private HashSet<ISymbol>? _answers;
+    /// <summary>The members that answer a member of an interface for a type of their own assembly (<see cref="AnswersAnInterface"/>), told a tree of types at a time.</summary>
+    private readonly CSharpAnswers _answers = new(assemblies);
 
     /// <summary>Of each member asked and each it overrides, at any remove, by its definition: whether code outside the repository first declared it (<see cref="OverridesOutside"/>).</summary>
     private readonly Dictionary<ISymbol, bool> _outside = new(SymbolEqualityComparer.Default);
@@ -49,6 +49,14 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// </summary>
     /// <param name="member">A member's symbol, of the repository's.</param>
     internal bool OverridesOutside(ISymbol member)
+    {
+        lock (_telling)
+        {
+            return ToldOutside(member);
+        }
+    }
+
+    private bool ToldOutside(ISymbol member)
     {
         var overriding = new List<ISymbol>();
         var at = member.OriginalDefinition;
@@ -85,21 +93,20 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <summary>
     /// Whether <paramref name="member"/> answers a member of an interface - of one of code outside the repository alone, where
     /// <paramref name="outside"/> (<see cref="CSharpBinder.RunsByContract"/>) - for a type of its own assembly
-    /// (<see cref="CSharpBinder.AnswersOfAssemblies"/>): told by one walk of every type of the bind's assemblies, and each type
-    /// of source they are built on, once a bind for each, whichever member, file and assembly is asked first - so a type of
-    /// many parts, each in a file of its own, is told once, never once a file; a member a type of another file maps is told as
-    /// one whichever file is read first; and a chain of bases many assemblies build on is walked once, never once for each of
-    /// them, nor once for each compilation that reads it.
+    /// (<see cref="CSharpAnswers"/>): told by one walk of the types its own type is built on and of each built on the first of
+    /// them, once a bind for each, whichever member, file and assembly is asked first - so a type of many parts, each in a file
+    /// of its own, is told once, never once a file; a member a type of another file maps is told as one whichever file is read
+    /// first; and a chain of bases many assemblies build on is walked once, never once for each of them, nor once for each
+    /// compilation that reads it.
     /// </summary>
     /// <param name="member">A member's symbol.</param>
     /// <param name="outside">Whether only interfaces of code outside the repository are read.</param>
     internal bool AnswersAnInterface(ISymbol member, bool outside)
     {
-        var answering = outside
-            ? _answersOutside ??= CSharpBinder.AnswersOfAssemblies(assemblies, outside: true)
-            : _answers ??= CSharpBinder.AnswersOfAssemblies(assemblies, outside: false);
-
-        return answering.Contains(member.OriginalDefinition);
+        lock (_telling)
+        {
+            return _answers.Answers(member, outside);
+        }
     }
 
     /// <summary>What one type of a chain gives of many - its own, then the link of the types it is built on - none where it gives none.</summary>
@@ -129,16 +136,19 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <param name="name">The members' name.</param>
     internal IReadOnlyList<ISymbol> MembersNamed(INamedTypeSymbol? type, string name)
     {
-        if (!_named.TryGetValue(name, out var kept))
+        lock (_telling)
         {
-            _named[name] = kept = new(SymbolEqualityComparer.Default);
-        }
+            if (!_named.TryGetValue(name, out var kept))
+            {
+                _named[name] = kept = new(SymbolEqualityComparer.Default);
+            }
 
-        return [.. Linked<ISymbol>.Each(BaseChains.Folded(
-            type,
-            kept,
-            null,
-            (one, based) => Work.Each(one.GetMembers(name)).Where(member => member is IFieldSymbol or IPropertySymbol or IMethodSymbol).ToList() is { Count: > 0 } own ? new Linked<ISymbol>(own, based) : based))];
+            return [.. Linked<ISymbol>.Each(BaseChains.Folded(
+                type,
+                kept,
+                null,
+                (one, based) => Work.Each(one.GetMembers(name)).Where(member => member is IFieldSymbol or IPropertySymbol or IMethodSymbol).ToList() is { Count: > 0 } own ? new Linked<ISymbol>(own, based) : based))];
+        }
     }
 
     /// <summary>
@@ -160,12 +170,15 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <param name="name">The property's or field's name.</param>
     internal INamedTypeSymbol? Declaring(INamedTypeSymbol? type, string name)
     {
-        if (!_declaring.TryGetValue(name, out var kept))
+        lock (_telling)
         {
-            _declaring[name] = kept = new(SymbolEqualityComparer.Default);
-        }
+            if (!_declaring.TryGetValue(name, out var kept))
+            {
+                _declaring[name] = kept = new(SymbolEqualityComparer.Default);
+            }
 
-        return BaseChains.Folded(type, kept, null, (one, based) => Work.Each(one.GetMembers(name)).Any(member => member is IPropertySymbol or IFieldSymbol) ? one : based, byDefinition: true);
+            return BaseChains.Folded(type, kept, null, (one, based) => Work.Each(one.GetMembers(name)).Any(member => member is IPropertySymbol or IFieldSymbol) ? one : based, byDefinition: true);
+        }
     }
 
     /// <summary>
@@ -177,17 +190,20 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <param name="name">The member's name.</param>
     internal IMethodSymbol? OverrideOf(INamedTypeSymbol type, string name)
     {
-        if (!_overriding.TryGetValue(name, out var kept))
+        lock (_telling)
         {
-            _overriding[name] = kept = new(SymbolEqualityComparer.Default);
-        }
+            if (!_overriding.TryGetValue(name, out var kept))
+            {
+                _overriding[name] = kept = new(SymbolEqualityComparer.Default);
+            }
 
-        return BaseChains.Folded(
-            type,
-            kept,
-            null,
-            (one, based) => Work.Each(one.GetMembers(name)).OfType<IMethodSymbol>().FirstOrDefault(member => member is { IsOverride: true, Parameters: [] or [{ Type.SpecialType: SpecialType.System_Object }] }) ?? based,
-            byDefinition: true);
+            return BaseChains.Folded(
+                type,
+                kept,
+                null,
+                (one, based) => Work.Each(one.GetMembers(name)).OfType<IMethodSymbol>().FirstOrDefault(member => member is { IsOverride: true, Parameters: [] or [{ Type.SpecialType: SpecialType.System_Object }] }) ?? based,
+                byDefinition: true);
+        }
     }
 
     /// <summary>
@@ -198,16 +214,19 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// <param name="type">A bound type.</param>
     internal ISymbol? EqualsOf(INamedTypeSymbol type)
     {
-        if (!_comparing.TryGetValue(type, out var compares))
+        lock (_telling)
         {
-            var contract = Work.Each(type.AllInterfaces).FirstOrDefault(one => one is { MetadataName: "IEquatable`1", ContainingNamespace: { Name: nameof(System), ContainingNamespace.IsGlobalNamespace: true } }
-                && CSharpBinder.Outside(one) && SymbolEqualityComparer.Default.Equals(one.TypeArguments[0], type));
-            _comparing[type] = compares = contract?.GetMembers(WellKnownMemberNames.ObjectEquals).FirstOrDefault() is { } asked
-                ? type.FindImplementationForInterfaceMember(asked)
-                : OverrideOf(type, WellKnownMemberNames.ObjectEquals);
-        }
+            if (!_comparing.TryGetValue(type, out var compares))
+            {
+                var contract = Work.Each(type.AllInterfaces).FirstOrDefault(one => one is { MetadataName: "IEquatable`1", ContainingNamespace: { Name: nameof(System), ContainingNamespace.IsGlobalNamespace: true } }
+                    && CSharpBinder.Outside(one) && SymbolEqualityComparer.Default.Equals(one.TypeArguments[0], type));
+                _comparing[type] = compares = contract?.GetMembers(WellKnownMemberNames.ObjectEquals).FirstOrDefault() is { } asked
+                    ? type.FindImplementationForInterfaceMember(asked)
+                    : OverrideOf(type, WellKnownMemberNames.ObjectEquals);
+            }
 
-        return compares;
+            return compares;
+        }
     }
 
     /// <summary>
@@ -216,6 +235,14 @@ public sealed class CSharpBases(IReadOnlyList<IAssemblySymbol> assemblies)
     /// before its chain.
     /// </summary>
     private (ITypeSymbol At, string Id)? First(ITypeSymbol? type, object table, Func<string, bool> keyed)
+    {
+        lock (_telling)
+        {
+            return FirstOf(type, table, keyed);
+        }
+    }
+
+    private (ITypeSymbol At, string Id)? FirstOf(ITypeSymbol? type, object table, Func<string, bool> keyed)
     {
         if (!_keyed.TryGetValue(table, out var kept))
         {

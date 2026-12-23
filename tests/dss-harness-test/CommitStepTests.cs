@@ -775,6 +775,122 @@ public sealed class CommitStepTests : AsTheEngineRuns
         Assert.Equal("c2", kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Of(fold)!.Paths[0].Committed);
     }
 
+    /// <summary>
+    /// git not answering what the step asks before anything is staged - the branch, the tree's status - ends it unmeasured,
+    /// to be run again, nothing staged; and the run after commits. Red where it fails in git's code, which nothing waits for.
+    /// </summary>
+    [Fact]
+    public async Task GitSilentBeforeAnythingIsStaged_EndsTheStepUnmeasured_AndTheNextRunCommits()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { ResolveCommitFails = (_, reference) => reference == "HEAD" };
+
+        var silent = FlowStepResult.Raised(await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, git: git).RunAsync(Run(kit, Step(), "fold"), Token)));
+
+        Assert.Equal((false, DssHarness.Core.Execution.LegExit.InputsMoved, true), (silent.Passed, silent.Exit, silent.NotAnswered));
+        Assert.Empty(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits);
+        Assert.True((await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token)).Passed);
+    }
+
+    /// <summary>
+    /// A commit a hook swept more into, whose id git then did not say, is held to its set by the attempt that finds it: that
+    /// one fails (20) naming what else went in, once, and the next settles it as the person left it. Red where a commit
+    /// found is taken for the step's whatever it holds.
+    /// </summary>
+    [Fact]
+    public async Task ACommitWhoseIdGitDidNotSay_IsHeldToItsSetByTheAttemptThatFindsIt()
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        OrchestrationKit.Write(kit.Main, "other.txt", "not the fold's\n");
+        var hook = Path.Combine(kit.Main, ".git", "hooks", "pre-commit");
+        File.WriteAllText(hook, "#!/bin/sh\ngit add other.txt\n");
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.SetUnixFileMode(hook, File.GetUnixFileMode(hook) | UnixFileMode.UserExecute);
+        }
+
+        var before = await HeadAsync(kit);
+        var staged = false;
+        var git = new InterceptingGitClient(kit.Harness.GitClient)
+        {
+            ResolveCommitFails = (_, reference) => reference == "HEAD" && (staged |= kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits.Count > 0),
+        };
+
+        var publisher = new GitPublisher(git, new DssHarness.Core.Ci.GhProcess(kit.Harness.ProcessRunner, kit.Harness.LocalVariables));
+        var said = await Assert.ThrowsAsync<HarnessException>(() => Runner(kit, git: git, publisher: publisher).RunAsync(Run(kit, Step(), "fold"), Token));
+        Assert.StartsWith("git made the commit, which stands, and its id could not be read: ", said.Message, StringComparison.Ordinal);
+
+        var made = await HeadAsync(kit);
+        File.Delete(hook);
+        var found = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal(
+            (false, HarnessExit.CommandFailed, $"what 'commit' staged is in {made}, and that is not what its folds left alone: it took 'other.txt' besides. The commit is left as it is: keep it, or undo it with git reset --soft {before}, then resume, which settles it."),
+            (found.Passed, found.Exit, found.Error));
+        Assert.Equal(["other.txt"], Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits).Strayed!.Besides);
+
+        var kept = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 3), Token);
+        Assert.Equal($$"""{"committed":true,"sha":"{{made}}","paths":["a.txt"],"ignored":[]}""", kept.Output!.ToJsonString());
+    }
+
+    /// <summary>
+    /// The commit found is held to its own parent: a person's own commit made between the staging and it is no part of it,
+    /// so the set committed alone after one settles, and one that took more says that alone, naming an undo that leaves the
+    /// person's commit before it - with what was committed after it said to go too. Red where it is compared with the commit
+    /// the branch named as the set was staged.
+    /// </summary>
+    /// <param name="unborn">Whether the branch had no commit as the set was staged.</param>
+    /// <param name="more">Whether the commit that took the set took another path too, and another commit was made after it.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task ACommitFoundAfterAPersonsOwn_IsHeldToItsOwnParent(bool unborn, bool more)
+    {
+        using var temp = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+
+        if (unborn)
+        {
+            await kit.GitAsync(kit.Main, "checkout", "--quiet", "--orphan", "fresh");
+            await kit.GitAsync(kit.Main, "rm", "-r", "--cached", "--quiet", ".");
+        }
+
+        _ = await FoldedAsync(kit, "fold", ("a.txt", "folded\n"));
+        var died = Substitute.For<IGitPublisher>();
+        died.CommitAsync(default!, default!, default, default, default, Token).ReturnsForAnyArgs(Task.FromException<string>(new InvalidOperationException("the process died")));
+        _ = await Assert.ThrowsAsync<InvalidOperationException>(() => Runner(kit, publisher: died).RunAsync(Run(kit, Step(), "fold"), Token));
+        _ = Assert.Single(kit.Harness.OrchestrationStore.ReadFolds(kit.Layout)!.Commits);
+
+        OrchestrationKit.Write(kit.Main, "person.txt", "a person's\n");
+        await kit.GitAsync(kit.Main, "add", "person.txt");
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "a person's own");
+        var persons = await HeadAsync(kit);
+        OrchestrationKit.Write(kit.Main, "more.txt", "more\n");
+        await kit.GitAsync(kit.Main, [.. new[] { "add", "a.txt" }, .. more ? ["more.txt"] : Array.Empty<string>()]);
+        await kit.GitAsync(kit.Main, "commit", "--quiet", "-m", "the set");
+        var took = await HeadAsync(kit);
+
+        if (more)
+        {
+            await kit.GitAsync(kit.Main, "commit", "--quiet", "--allow-empty", "-m", "after it");
+        }
+
+        var found = await Runner(kit).RunAsync(Run(kit, Step(), "fold", attempt: 2), Token);
+
+        Assert.Equal(
+            more
+                ? (false, HarnessExit.CommandFailed, $"what 'commit' staged is in {took}, and that is not what its folds left alone: it took 'more.txt' besides. The commit is left as it is: keep it, or undo it, and every commit made after it, with git reset --soft {persons}, then resume, which settles it.")
+                : (true, HarnessExit.Success, null),
+            (found.Passed, found.Exit, found.Error));
+    }
+
     /// <summary>On a branch with no commit yet the commit is the branch's first, holding the folds' paths and nothing else.</summary>
     [Fact]
     public async Task OnABranchWithNoCommitYet_TheCommitIsItsFirst()

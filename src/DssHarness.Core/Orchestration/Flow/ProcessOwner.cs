@@ -67,7 +67,7 @@ public sealed class ProcessOwner(OrchestrationStore store, IProcessIdentity iden
 
         try
         {
-            held = _store.ReadOwner(ownerFile, what);
+            held = _store.ReadOwnerToChange(ownerFile, what);
         }
         catch (HarnessException unread) when (KnownCauses.Unplaced(unread))
         {
@@ -176,7 +176,7 @@ public sealed class ProcessOwner(OrchestrationStore store, IProcessIdentity iden
     /// <param name="ownerFile">The owner file.</param>
     /// <param name="what">What the file is, as a refusal names it.</param>
     public bool Holds(string ownerFile, string what)
-        => _store.ReadOwner(ownerFile, what) is { } held && IsMine(held);
+        => _store.ReadOwnerToChange(ownerFile, what) is { } held && IsMine(held);
 
     /// <summary>
     /// Whether <paramref name="held"/> names this very process, as every record is read as this process's own
@@ -204,7 +204,7 @@ public sealed class ProcessOwner(OrchestrationStore store, IProcessIdentity iden
     /// <param name="what">What the file is, as a refusal names it.</param>
     public void RemoveGone(string ownerFile, string what)
     {
-        if (_store.ReadOwner(ownerFile, what) is { } held && !Stands(held))
+        if (_store.ReadOwnerToChange(ownerFile, what) is { } held && !Stands(held))
         {
             _store.RemoveOwner(ownerFile);
         }

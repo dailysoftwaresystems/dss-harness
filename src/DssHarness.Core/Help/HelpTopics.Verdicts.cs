@@ -227,6 +227,14 @@ public static partial class HelpTopics
             + "of its output - is unmeasured: the program is stopped there, never waited for on a pipe nobody reads, and what it "
             + "wrote is no result; its line names the program and why, so run again.");
         builder.AppendLine();
+        AppendWrapped(
+            builder,
+            "A leg stopped because git did not answer what the harness asked it for itself, or because the system had no room to "
+            + "start a program - no process, memory or open file left - is unmeasured too, never failed: neither says anything of "
+            + "the work. A step of a run stopped so before its legs is run again after 10, 30 and 60 s, saying why, and no agent "
+            + "is asked to mend it; once a leg told what it reached, that stands. A shard with no room to start is unmeasured "
+            + "itself, and a red shard beside it is the leg's still.");
+        builder.AppendLine();
         builder.AppendLine("A run's closing line names its verdict with the count of legs that reached it, and");
         builder.AppendLine("then the rest, worst first - 'poisoned: 2 of 8 leg(s); 3 failed, 3 passed' - never");
         builder.AppendLine("the verdict beside the total, which reads as every leg having it.");

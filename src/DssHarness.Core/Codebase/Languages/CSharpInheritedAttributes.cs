@@ -17,6 +17,9 @@ namespace DssHarness.Core.Codebase.Languages;
 /// <param name="classes">The attribute classes read, by the documentation ids of their definitions (<see cref="CSharpLibraries.IdOf"/>).</param>
 public sealed class CSharpInheritedAttributes(IReadOnlySet<string> classes)
 {
+    /// <summary>Held while an answer is told or kept: the files of a bind that ask are read and bound side by side, and each answer is told once.</summary>
+    private readonly Lock _telling = new();
+
     /// <summary>What each class gives the classes built on it, by its definition: its own inherited attributes, then its bases' it does not hide.</summary>
     private readonly Dictionary<INamedTypeSymbol, IReadOnlyList<AttributeData>> _given = new(SymbolEqualityComparer.Default);
 
@@ -25,6 +28,14 @@ public sealed class CSharpInheritedAttributes(IReadOnlySet<string> classes)
 
     /// <summary>The attributes of the classes read that <paramref name="type"/> bears by its bases alone, the nearest's first.</summary>
     public IReadOnlyList<AttributeData> Of(INamedTypeSymbol type)
+    {
+        lock (_telling)
+        {
+            return Told(type);
+        }
+    }
+
+    private IReadOnlyList<AttributeData> Told(INamedTypeSymbol type)
     {
         var inherited = Given(type.BaseType);
 

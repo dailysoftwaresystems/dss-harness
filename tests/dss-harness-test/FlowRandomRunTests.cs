@@ -9,6 +9,46 @@ namespace DssHarness.Tests;
 /// </summary>
 public sealed class FlowRandomRunTests
 {
+    /// <summary>The first five hundred runs of the 2,000 <see cref="DrawnAsync"/> holds to their schedules' rules.</summary>
+    /// <param name="hundred">Which hundred of the seeds.</param>
+    [Theory]
+    [InlineData(0)]
+    [InlineData(1)]
+    [InlineData(2)]
+    [InlineData(3)]
+    [InlineData(4)]
+    public Task TheFirstFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(int hundred) => DrawnAsync(hundred);
+
+    /// <summary>The second five hundred runs of the 2,000 <see cref="DrawnAsync"/> holds to their schedules' rules.</summary>
+    /// <param name="hundred">Which hundred of the seeds.</param>
+    [Theory]
+    [InlineData(5)]
+    [InlineData(6)]
+    [InlineData(7)]
+    [InlineData(8)]
+    [InlineData(9)]
+    public Task TheSecondFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(int hundred) => DrawnAsync(hundred);
+
+    /// <summary>The third five hundred runs of the 2,000 <see cref="DrawnAsync"/> holds to their schedules' rules.</summary>
+    /// <param name="hundred">Which hundred of the seeds.</param>
+    [Theory]
+    [InlineData(10)]
+    [InlineData(11)]
+    [InlineData(12)]
+    [InlineData(13)]
+    [InlineData(14)]
+    public Task TheThirdFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(int hundred) => DrawnAsync(hundred);
+
+    /// <summary>The last five hundred runs of the 2,000 <see cref="DrawnAsync"/> holds to their schedules' rules.</summary>
+    /// <param name="hundred">Which hundred of the seeds.</param>
+    [Theory]
+    [InlineData(15)]
+    [InlineData(16)]
+    [InlineData(17)]
+    [InlineData(18)]
+    [InlineData(19)]
+    public Task TheLastFiveHundredRunsDrawnFromASeed_DoWhatTheirSchedulesRulesSay_InEveryPass(int hundred) => DrawnAsync(hundred);
+
     /// <summary>
     /// Each of 2,000 runs drawn from a seed does, in every pass, what the rules of its schedule say: the same step drawn, the
     /// same group ended, the same redirect made and the same step started next, with as many processes, and each step that
@@ -20,31 +60,11 @@ public sealed class FlowRandomRunTests
     /// wait on it. Red where a round draws what was opened in it, where a group ends out of its order or twice, where a step
     /// starts beside one it meets, over a limit or with processes the limit does not leave, or before the one that waits to run
     /// alone, where a step on an agent's tree starts that a step reasoning there bars by waiting on the main tree, and where a
-    /// redirect is made while a step it runs again still runs.
+    /// redirect is made while a step it runs again still runs. Its tests are four, so a runner's shards can share them: each hundred is
+    /// a minute and more on the slowest.
     /// </summary>
     /// <param name="hundred">Which hundred of the seeds.</param>
-    [Theory]
-    [InlineData(0)]
-    [InlineData(1)]
-    [InlineData(2)]
-    [InlineData(3)]
-    [InlineData(4)]
-    [InlineData(5)]
-    [InlineData(6)]
-    [InlineData(7)]
-    [InlineData(8)]
-    [InlineData(9)]
-    [InlineData(10)]
-    [InlineData(11)]
-    [InlineData(12)]
-    [InlineData(13)]
-    [InlineData(14)]
-    [InlineData(15)]
-    [InlineData(16)]
-    [InlineData(17)]
-    [InlineData(18)]
-    [InlineData(19)]
-    public async Task ARunDrawnFromASeed_DoesWhatItsSchedulesRulesSay_InEveryPass(int hundred)
+    private static async Task DrawnAsync(int hundred)
     {
         var met = new RandomRun.Met();
 
@@ -61,5 +81,6 @@ public sealed class FlowRandomRunTests
         Assert.NotEqual(0, met.TakenUp);
         Assert.NotEqual(0, met.Updates);
         Assert.NotEqual(0, met.WrittenAsAWalkBegan);
+        Assert.Equal(["cut", "git", "pause", "stop"], met.WentOn);
     }
 }

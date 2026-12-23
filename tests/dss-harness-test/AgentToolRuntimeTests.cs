@@ -2061,12 +2061,14 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
 
     /// <summary>
     /// The share of a turn's reads that run at once is the one owner's - the graph's share of the machine's processors
-    /// beside a build - never a number of the runtime's own: one at the least.
+    /// beside a build, rounded up - never a number of the runtime's own: one at the least.
     /// </summary>
     [Fact]
     public void TheReadShare_ComesFromItsOwner()
     {
-        Assert.Equal(Math.Max(1, Environment.ProcessorCount / CodebaseGraphService.ReadShare), AgentToolRuntime.MostTogether);
+        Assert.Equal(CodebaseGraphService.ReadTogether, AgentToolRuntime.MostTogether);
+        Assert.Equal(CodebaseGraphService.TogetherOf(Environment.ProcessorCount), CodebaseGraphService.ReadTogether);
+        Assert.Equal([1, 1, 2, 2, 3, 16], new[] { 1, 2, 3, 4, 5, 32 }.Select(CodebaseGraphService.TogetherOf));
     }
 
     /// <summary>
@@ -3414,6 +3416,34 @@ public sealed partial class AgentToolRuntimeTests : IDisposable
     }
 
     private string Read(string relative) => File.ReadAllText(Path.Combine(_worktree, relative));
+
+    /// <summary>
+    /// A hidden place that is a link turned between two calls of one agent is refused where it leads by the second. Red where the
+    /// runtime decided every call by where it led as the agent started, and served the file.
+    /// </summary>
+    [Fact]
+    public async Task AHiddenPlaceTurnedBetweenTwoCalls_IsRefusedWhereItLeadsByTheSecond()
+    {
+        using var home = new TempDirectory();
+        var link = home.Combine("link");
+        Directory.CreateDirectory(home.Combine("first"));
+        Directory.CreateDirectory(Path.Combine(_worktree, "kept"));
+        await File.WriteAllTextAsync(Path.Combine(_worktree, "kept", "two.txt"), "the text", Token);
+        TestLinks.DirectoryLink(link, home.Combine("first"));
+
+        var runtime = Open(claudeCodeDirectories: [link]);
+        Task<AgentToolCallResult> View() => runtime.RunAsync(new AgentToolCallRequest("a", AgentTools.ViewFile, "{\"path\":\"kept/two.txt\"}"), Token);
+
+        Assert.Contains("the text", (await View()).Text, StringComparison.Ordinal);
+
+        TestLinks.RemoveDirectoryLink(link);
+        TestLinks.DirectoryLink(link, Path.Combine(_worktree, "kept"));
+
+        var second = await View();
+
+        Assert.Contains("lies in a Claude Code directory this run reads", second.Text, StringComparison.Ordinal);
+        Assert.DoesNotContain("the text", second.Text, StringComparison.Ordinal);
+    }
 
     private AgentToolRuntime Open(
         IReadOnlyList<AgentCapability>? capabilities = null,

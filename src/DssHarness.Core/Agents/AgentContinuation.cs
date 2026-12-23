@@ -1707,7 +1707,7 @@ public sealed class AgentContinuation(IFileSystem fileSystem, Output.IHarnessOut
         var bytes = Encoding.UTF8.GetBytes(record.Text);
 
         _fileSystem.CreateDirectory(Path.GetDirectoryName(file)!);
-        _fileSystem.DeleteFile(EndFileOf(file));
+        FileHolds.RemoveRecord(_fileSystem, EndFileOf(file));
         _fileSystem.WriteAtomic(file, stream => stream.Write(bytes), cancellationToken);
     }
 

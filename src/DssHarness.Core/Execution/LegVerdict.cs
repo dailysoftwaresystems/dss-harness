@@ -543,6 +543,8 @@ public static class Verdicts
     /// phase printed could not be read back from its log, since nothing is decided on what is left of one, where
     /// its inputs could not be watched, so that none of it was run, where a file a sync was to read for its copy could
     /// not be, or the copy could not be written, so that none of it was either (<see cref="HarnessException.Unmeasured"/>),
+    /// where a question the harness asked git for itself had no answer, or the system had no room to start a program
+    /// (<see cref="Unanswered"/>) - whatever code either ends a command in, neither says the work is wrong -
     /// and where what a child of it wrote could be read no more as it ran, so it was stopped
     /// (<see cref="ChildOutputUnreadException"/>) - each of those named by its type read from the one table the one reading
     /// of what an end means reads too (<see cref="ByTheirType"/>, <see cref="KnownCauses.Meaning"/>), so none is a defect
@@ -588,6 +590,7 @@ public static class Verdicts
                 ? alone with { Detail = KnownCauses.Then(alone.Detail, KnownCauses.Words(kept.Met)) }
                 : null,
             _ when KnownCauses.FirstEnd(exception) is HarnessException { Unmeasured: true } => ReachedVerdict.Of(LegVerdict.Unmeasured, exception.Message),
+            _ when Unanswered.Is(KnownCauses.FirstEnd(exception)) => ReachedVerdict.Of(LegVerdict.Unmeasured, exception.Message),
             _ when OfItsType(KnownCauses.FirstEnd(exception)) is { } named => ReachedVerdict.Of(named, exception.Message),
             _ when (KnownCauses.Answerable(exception) || KnownCauses.FileFailure(exception) || KnownCauses.OutOfMemory(exception)) && KnownCauses.Meaning(exception) is var meaning
                 => ReachedVerdict.Of(ForRefusal(meaning.ExitCode), meaning.Message),

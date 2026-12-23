@@ -5651,7 +5651,7 @@ public sealed class HostCopiesTests
 
         transport.RemoveWorkersAsync(damaged, true, Arg.Any<CancellationToken>()).Returns(WorkersRemoval.None);
         transport.RemoveWorkersAsync(failing, true, Arg.Any<CancellationToken>())
-            .Returns(Task.FromException<WorkersRemoval>(new HarnessException(HarnessExit.CommandFailed, "git could not answer there.")));
+            .Returns(Task.FromException<WorkersRemoval>(new HarnessException(HarnessExit.CommandFailed, "the program there failed.")));
         transport.RemoveWorkersAsync(locked, true, Arg.Any<CancellationToken>())
             .Returns(Task.FromException<WorkersRemoval>(new HarnessException(HarnessExit.Refused, "The lock of the copy does not read.")));
         transport.ReadMarkerAsync(damaged, true, Arg.Any<CancellationToken>())
@@ -5671,7 +5671,7 @@ public sealed class HostCopiesTests
         Assert.Equal(
             [
                 $"ssh pi: its copy at '{damaged}' stays, and is still recorded: its marker cannot be read: it is damaged",
-                $"ssh pi: its copy at '{failing}' stays, and is still recorded: git could not answer there",
+                $"ssh pi: its copy at '{failing}' stays, and is still recorded: the program there failed",
                 $"ssh pi: its copy at '{locked}' stays, and is still recorded: The lock of the copy does not read",
             ],
             measured.Lines);

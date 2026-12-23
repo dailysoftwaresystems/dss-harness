@@ -773,10 +773,11 @@ public static class WorkflowStepTypes
 
     /// <summary>
     /// What a step that runs the agents' work answers of the operating system's isolation it ran under: the mode, and the
-    /// mechanism and its version, or why none (<see cref="Agents.Isolation.AgentIsolationRecord"/>) - each key left out
-    /// where it holds nothing.
+    /// mechanism and its version, what it leaves reached and what its anchors cost, or why none, and what of the Windows
+    /// machine's hidden files could be read all the same (<see cref="Agents.Isolation.AgentIsolationRecord.ToOutput"/>) - each
+    /// key left out where it holds nothing.
     /// </summary>
-    private static string IsolationOutput => ObjectOf(("mode", Text), ("mechanism", Text), ("version", Text), ("none", Text));
+    private static string IsolationOutput => ObjectOf(("mode", Text), ("mechanism", Text), ("version", Text), ("leaves", Text), ("anchorCost", Text), ("none", Text), ("readable", ListOf(Text)));
 
     /// <summary>What a fold and a deletion answer: the paths written and deleted, the registries changed, and the ids of the rows applied.</summary>
     private static string FoldOutput => ObjectOf(("written", ListOf(Text)), ("deleted", ListOf(Text)), ("registries", ListOf(Text)), ("rows", ListOf(Text)));

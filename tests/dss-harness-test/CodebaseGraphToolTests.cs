@@ -102,786 +102,6 @@ public sealed partial class CodebaseGraphToolTests
         ("docs/zoo.txt", "An Okapi grazes here.\n"),
     ];
 
-    /// <summary>
-    /// <c>find</c> gives the nodes a name matches first - by id where they tie - and generated code after every other,
-    /// whatever its score; the same view and query answer alike, by a tool made again over the view.
-    /// </summary>
-    [Fact]
-    public async Task Find_GivesTheNamedNodesFirst_GeneratedCodeLast_AndAnswersAlikeEveryTime()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var answer = await AskAsync(tool, """{"op":"find","query":"Area"}""");
-        var lines = answer.Text.Split('\n');
-
-        // The generated Area is called by nothing: the one call of an Area binds to the interface's member, as C# binds it.
-        Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
-        Assert.Equal(
-            [
-                "51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s)",
-                "bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)",
-                "473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated",
-            ],
-            lines);
-        Assert.DoesNotContain("text:", answer.Text, StringComparison.Ordinal);
-        Assert.Equal(answer.Text, (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"find","query":"Area"}""")).Text);
-    }
-
-    /// <summary><c>find</c> answers in pages of whole entries at its bound: the first page with no <c>page</c>, the header naming the pages and the exact total, the last saying it is the last.</summary>
-    [Fact]
-    public async Task Find_AnswersInPagesOfWholeEntries_WithTheHeaderNamingThePagesAndTheTotal()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(50)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n');
-        var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
-        var last = (await AskAsync(tool, """{"op":"find","query":"M","page":3}""")).Text.Split('\n');
-        var past = await AskAsync(tool, """{"op":"find","query":"M","page":4}""");
-
-        Assert.Equal(1 + CodebaseGraphTool.FindLines, first.Length);
-        Assert.Equal("page 1 of 3 · 50 results · ask again with page: 2 for the next", first[0]);
-        Assert.Equal(1 + CodebaseGraphTool.FindLines, second.Length);
-        Assert.Equal("page 2 of 3 · 50 results · ask again with page: 3 for the next", second[0]);
-        Assert.Equal("page 3 of 3 · the last", last[0]);
-        Assert.Equal(1 + 50 - 2 * CodebaseGraphTool.FindLines, last.Length);
-
-        // The pages hold the whole answer once: every entry appears on exactly one page, none cut, none repeated.
-        var whole = first[1..].Concat(second[1..]).Concat(last[1..]).ToList();
-
-        Assert.Equal(50, whole.Count);
-        Assert.Distinct(whole);
-        Assert.Equal("page 4 of 'find M': it has 3 pages (1 to 3)", past.Text);
-        Assert.Equal(GraphToolOutcome.Usage, past.Outcome);
-    }
-
-    /// <summary>
-    /// Where <c>find</c> matches no node it adds the lines that hold the query as a whole word, searched as
-    /// <c>search_files</c> searches - never in the tool's own state - and where the graph is sure it adds none.
-    /// </summary>
-    [Fact]
-    public async Task Find_ThatMatchesNoNode_AddsTheLinesThatHoldTheName_AndNoneWhereTheGraphIsSure()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var unmatched = await AskAsync(tool, """{"op":"find","query":"Okapi"}""");
-        var sure = await AskAsync(tool, """{"op":"find","query":"Twice"}""");
-
-        Assert.Matches("^no node matched\ntext: lines that hold 'Okapi' \\(whole word, same case\\)\n  docs/zoo\\.txt:1 An Okapi grazes here\\.$", unmatched.Text);
-        Assert.Single(sure.Text.Split('\n'));
-        Assert.DoesNotContain("text:", sure.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>node</c> gives the node's card and its edges by kind, each with how sure it is where it is not exact, and no line of text
-    /// beside them, though it calls what is declared outside the repository, which its compiler bound.
-    /// </summary>
-    [Fact]
-    public async Task Node_GivesTheCardAndItsEdgesByKind_AndNoTextWhereItsCompilerBoundThem()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var answer = (await AskAsync(tool, """{"op":"node","symbol":"Total"}""")).Text;
-
-        // Its one call of an Area binds to the interface's member, exact, as C# binds it: one callee, no doubt.
-        Assert.StartsWith("c9e2b2 member public static double Total(IShape[] shapes) | src/Geometry.cs:5-14 #7294fa2d | 2 caller(s), 1 callee(s)\n", answer, StringComparison.Ordinal);
-        Assert.Contains(
-            "\n2 reference(s) in 2 file(s): src/ 1, tests/ 1\n"
-                + "src/Geometry.cs\n  07ba9a Geometry.Twice\n    18 return Total([shape, shape]);\n"
-                + "tests/GeometryTests.cs\n  3ab07d GeometryTests.TotalAddsAreas\n    8 Assert.Equal(0, Demo.Geometry.Total([]));\ncallees (1):\n",
-            answer,
-            StringComparison.Ordinal);
-        Assert.Contains("callees (1):\n  bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)\n", answer, StringComparison.Ordinal);
-        Assert.Contains("references (1):\n  a61b70 type public interface IShape | src/Shapes.cs:4-7", answer, StringComparison.Ordinal);
-        Assert.DoesNotContain("text:", answer, StringComparison.Ordinal);
-        Assert.DoesNotContain(HarnessLayout.OrchestratorsDirectoryName, answer, StringComparison.Ordinal);
-        Assert.DoesNotContain("bases (", answer, StringComparison.Ordinal);
-    }
-
-    /// <summary>A name two or more nodes carry is answered with each of them, none picked; a handle names one.</summary>
-    [Fact]
-    public async Task ANameTwoNodesCarry_IsAnsweredWithItsCandidates_AndAHandleNamesOne()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var byName = (await AskAsync(tool, """{"op":"node","symbol":"Area"}""")).Text.Split('\n');
-        var byHandle = (await AskAsync(tool, """{"op":"node","symbol":"bfc162"}""")).Text;
-        var byLine = (await AskAsync(tool, """{"op":"node","symbol":"src/Shapes.cs:14"}""")).Text;
-
-        Assert.Equal("'Area' is not one name: 3 node(s) carry it - ask again by a handle", byName[0]);
-        Assert.Equal(4, byName.Length);
-        Assert.Contains(" | src/Shapes.cs:12-15 ", byName[1], StringComparison.Ordinal);
-        Assert.Contains(" | src/Shapes.g.cs:", byName[2], StringComparison.Ordinal);
-        Assert.Contains(" | src/Shapes.cs:6-6 ", byName[3], StringComparison.Ordinal);
-        Assert.StartsWith("bfc162 member double Area() | src/Shapes.cs:6-6", byHandle, StringComparison.Ordinal);
-        Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", byLine, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Every line that names a node carries <c>path:start-end #hash</c>, and reading that range of the file gives the lines
-    /// whose digest the hash begins: an agent reads exactly a node's lines with the reader it has.
-    /// </summary>
-    [Fact]
-    public async Task EveryLineNamingANode_CarriesARangeAndAHash_ThatTheRangeReadBackGives()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var answers = new StringBuilder();
-
-        foreach (var ask in new[]
-        {
-            """{"op":"find","query":"Area"}""",
-            """{"op":"find","query":"Geometry"}""",
-            """{"op":"node","symbol":"Total"}""",
-            """{"op":"related","symbol":"Twice","relation":"callees","depth":2}""",
-            """{"op":"outline","path":"src/Shapes.cs"}""",
-            """{"op":"outline","path":"src/Geometry.cs"}""",
-            """{"op":"outline","path":"tests/GeometryTests.cs"}""",
-            """{"op":"outline","symbol":"Circle"}""",
-            """{"op":"body","symbols":["Total","Circle"]}""",
-        })
-        {
-            answers.Append((await AskAsync(tool, ask)).Text).Append('\n');
-        }
-
-        var ranges = Range().Matches(answers.ToString());
-
-        Assert.True(ranges.Count > 20, $"only {ranges.Count} ranges were named");
-
-        foreach (Match range in ranges)
-        {
-            var lines = CodeFileText.Lines(File.ReadAllText(Path.Combine(tree.Tree, range.Groups["path"].Value)));
-            var start = int.Parse(range.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture);
-            var end = int.Parse(range.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture);
-
-            Assert.Equal(range.Groups["hash"].Value, CodeGraphIds.Digest(lines, start, end)[..8]);
-        }
-    }
-
-    /// <summary><c>related</c> gives the nodes one relation reaches, each with how many hops away it is.</summary>
-    [Fact]
-    public async Task Related_GivesTheNodesTheRelationReaches_ByDistance()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var callers = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","depth":2}""")).Text.Split('\n');
-        var callees = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callees","depth":2}""")).Text.Split('\n');
-
-        Assert.StartsWith("1: 07ba9a member public static double Twice(IShape shape)", callers[0], StringComparison.Ordinal);
-        Assert.StartsWith("1: 3ab07d member public void TotalAddsAreas()", callers[1], StringComparison.Ordinal);
-        Assert.Equal(2, callers.Length);
-        Assert.StartsWith("1: c9e2b2 member public static double Total(IShape[] shapes)", callees[0], StringComparison.Ordinal);
-
-        // Total's call of an Area binds to the interface's member alone, as C# binds it: one node two hops away.
-        Assert.Equal(["2: bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)"], callees.Where(line => line.StartsWith("2: ", StringComparison.Ordinal)));
-    }
-
-    /// <summary>
-    /// A node with more edges of the kind walked than any other is gone through as any node is, every node it reaches
-    /// given; a walk and a node's kinds page at their own bounds, every page naming what it holds of.
-    /// </summary>
-    [Fact]
-    public async Task AHub_IsGoneThroughAsAnyNode_AndEachAnswerPagesAtItsOwnBound()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)), ("src/Kin.cs", KinFile(220)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var throughHub = (await AskAsync(tool, """{"op":"related","symbol":"Leaf","relation":"callers","depth":3}""")).Text.Split('\n');
-        var throughHubLast = (await AskAsync(tool, """{"op":"related","symbol":"Leaf","relation":"callers","depth":3,"page":4}""")).Text.Split('\n');
-        var firstPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived"}""")).Text.Split('\n');
-        var secondPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":2}""")).Text.Split('\n');
-        var lastPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":4}""")).Text.Split('\n');
-        var node = (await AskAsync(tool, """{"op":"node","symbol":"Stem"}""")).Text.Split('\n');
-        var nodeSecond = (await AskAsync(tool, """{"op":"node","symbol":"Stem","page":2}""")).Text.Split('\n');
-
-        // The hub and its 220 callers, a hop past it: nothing is left out for how many edges a node has.
-        Assert.Equal("page 1 of 4 · 221 results · ask again with page: 2 for the next", throughHub[0]);
-        Assert.StartsWith("1: ", throughHub[1], StringComparison.Ordinal);
-        Assert.Contains(" void Center()", throughHub[1], StringComparison.Ordinal);
-        Assert.All(throughHub[2..], line => Assert.StartsWith("2: ", line, StringComparison.Ordinal));
-        Assert.Equal(["page 4 of 4 · the last", .. Enumerable.Repeat("2: ", 221 - (3 * CodebaseGraphTool.RelatedLines))], throughHubLast.Select(line => line.StartsWith("2: ", StringComparison.Ordinal) ? "2: " : line));
-        Assert.Equal(1 + CodebaseGraphTool.RelatedLines, firstPage.Length);
-        Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", firstPage[0]);
-        Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next", secondPage[0]);
-        Assert.Equal("page 4 of 4 · the last", lastPage[0]);
-        Assert.Equal(1 + 220 - 3 * CodebaseGraphTool.RelatedLines, lastPage.Length);
-
-        // The whole walk is read across its pages, whole entries, every one once: as many as the walk holds, none twice.
-        var walked = firstPage[1..].Concat(secondPage[1..]).Concat((await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":3}""")).Text.Split('\n')[1..]).Concat(lastPage[1..]).ToList();
-        Assert.Equal(220, walked.Count);
-        Assert.Distinct(walked);
-
-        // A node's edges page at the node bound a kind, the caption said on every page that holds entries of the kind.
-        Assert.Equal("page 1 of 15 · 220 results · ask again with page: 2 for the next", node[0]);
-        Assert.Matches("^[0-9a-f]{6} type public class Stem \\| src/Kin\\.cs:3-5 #", node[1]);
-        Assert.Equal("derived (220):", node[2]);
-        Assert.All(node[3..], line => Assert.Matches("^  [0-9a-f]{6} type public class K[0-9]+ : Stem \\| src/Kin\\.cs:", line));
-        Assert.Equal(CodebaseGraphTool.NodeLinesAKind, node[3..].Length);
-        Assert.Equal("page 2 of 15 · 220 results · ask again with page: 3 for the next", nodeSecond[0]);
-        Assert.Equal(node[1], nodeSecond[1]);
-        Assert.Equal("derived (220):", nodeSecond[2]);
-        Assert.Equal(CodebaseGraphTool.NodeLinesAKind, nodeSecond[3..].Length);
-
-        // What calls the hub is given at its lines, in one block of its file: every one of them, on one page where they fit it.
-        var callers = (await AskAsync(tool, """{"op":"related","symbol":"Center","relation":"callers"}""")).Text.Split('\n');
-
-        Assert.Equal(["callers of 'Demo.Hubs.Hub.Center': 220 reference(s) in 1 file(s): src/ 220", "src/Hub.cs"], callers[..2]);
-        Assert.Equal(2 + (2 * 220), callers.Length);
-        Assert.Matches("^  [0-9a-f]{6} Hub\\.M0$", callers[2]);
-        Assert.Equal("    16 Center();", callers[3]);
-    }
-
-    /// <summary>
-    /// <c>find</c> keeps the one kind and the one file it is given - a file named with backslashes as the view holds it -
-    /// and a page past the last of a one-page answer is refused with its range.
-    /// </summary>
-    [Fact]
-    public async Task Find_KeepsItsKindAndItsFile_AndRefusesAPagePastTheLastOfAOnePageAnswer()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var inFile = (await AskAsync(tool, """{"op":"find","query":"Area","path":"src\\Shapes.cs"}""")).Text.Split('\n');
-        var ofKind = (await AskAsync(tool, """{"op":"find","query":"Circle","kind":"member"}""")).Text.Split('\n');
-        var past = (await AskAsync(tool, """{"op":"find","query":"Area","path":"src/Shapes.cs","page":2}""")).Text;
-
-        Assert.Equal(["51b3dd", "bfc162"], inFile.Select(line => line[..6]));
-        Assert.All(inFile, line => Assert.Contains(" | src/Shapes.cs:", line, StringComparison.Ordinal));
-        Assert.All(ofKind, line => Assert.Contains(" member ", line, StringComparison.Ordinal));
-        Assert.Equal("page 2 of 'find Area': it has 1 page (1 to 1)", past);
-    }
-
-    /// <summary>
-    /// A <c>find</c> narrowed to a file or a directory gives each node as a file there declares it, though another file's part speaks for it, and
-    /// searches no file outside it by text. Red where a node is kept by the one part its card is made of, or the text search takes the whole tree.
-    /// </summary>
-    [Fact]
-    public async Task Find_NarrowedToAPath_GivesThePartThere_AndSearchesNoOtherFile()
-    {
-        using var tree = await TreeAsync(
-            ("src/one/Spread.cs", "namespace Demo;\n\npublic partial class Spread\n{\n    // A Gnu grazes.\n}\n"),
-            ("src/two/Spread.cs", "namespace Demo;\n\npublic partial class Spread\n{\n    // A Gnu runs.\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        foreach (var path in new[] { "src/two/Spread.cs", "src/two" })
-        {
-            var node = (await AskAsync(tool, $$"""{"op":"find","query":"Spread","kind":"type","path":"{{path}}"}""")).Text;
-            var text = (await AskAsync(tool, $$"""{"op":"find","query":"Gnu","path":"{{path}}"}""")).Text;
-
-            Assert.Contains(" | src/two/Spread.cs:3-6 #", node, StringComparison.Ordinal);
-            Assert.DoesNotContain("src/one/", node, StringComparison.Ordinal);
-            Assert.Contains("\ntext: lines that hold 'Gnu' (whole word, same case)\n  src/two/Spread.cs:5 // A Gnu runs.", text, StringComparison.Ordinal);
-            Assert.DoesNotContain("src/one/", text, StringComparison.Ordinal);
-        }
-
-        Assert.Equal("the view holds no file at 'src/three', nor one under it", (await AskAsync(tool, """{"op":"find","query":"Spread","path":"src/three"}""")).Text);
-    }
-
-    /// <summary><c>outline</c> holds its bound of declarations a page, the header on its pages, and the whole outline is read across them.</summary>
-    [Fact]
-    public async Task Outline_HoldsItsBoundAPage_AndIsReadWholeAcrossItsPages()
-    {
-        using var tree = await TreeAsync(("a.cs", "class C\n{\n" + string.Concat(Enumerable.Range(0, CodebaseGraphTool.OutlineLines + 5).Select(at => $"int a{at};\n")) + "}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = (await AskAsync(tool, """{"op":"outline","path":"a.cs"}""")).Text.Split('\n');
-        var second = (await AskAsync(tool, """{"op":"outline","path":"a.cs","page":2}""")).Text.Split('\n');
-
-        Assert.Equal(2 + CodebaseGraphTool.OutlineLines, first.Length);
-        Assert.Equal("page 1 of 2 · 406 results · ask again with page: 2 for the next", first[0]);
-        Assert.Equal("outline of a.cs (406 declaration(s)):", first[1]);
-        Assert.Equal("page 2 of 2 · the last", second[0]);
-        Assert.Equal("outline of a.cs (406 declaration(s)):", second[1]);
-        Assert.Equal(2 + 6, second.Length);
-
-        // The pages hold the whole outline once: every declaration on exactly one page, none twice.
-        var outlined = first[2..].Concat(second[2..]).ToList();
-        Assert.Equal(406, outlined.Count);
-        Assert.Distinct(outlined);
-    }
-
-    /// <summary>
-    /// <c>styledBy</c> follows a node's uses of a style rule alone - the classes and ids a page is told by - and
-    /// <c>styles</c> the uses into a rule alone: a member's reads of a field, and the uses of a field, are neither.
-    /// </summary>
-    [Fact]
-    public async Task StyledByAndStyles_FollowTheUsesOfARuleAlone()
-    {
-        using var tree = await TreeAsync(
-            ("web/site.css", ".btn { color: red; }\n#cart { margin: 0; }\n"),
-            ("web/index.html", "<html>\n<body>\n<button class=\"btn\">Go</button>\n<div id=\"cart\"></div>\n</body>\n</html>\n"),
-            ("src/Reader.cs", "class Reader\n{\n    int count;\n    void Take() { count++; }\n}\n"));
-        var queries = await QueriesAsync(tree);
-        var read = Assert.Single(tree.Symbols().Edges, edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.EndsWith("Reader.count", StringComparison.Ordinal));
-
-        string[] Reached(string id, string relation) => [.. queries.Related(id, relation, 1).Select(reached => reached.Card.Id)];
-
-        // The page's body is told by the class, the element of the id by the id; each rule styles what names it.
-        Assert.Equal(["css:web/site.css#.btn"], Reached("html:web/index.html#body", GraphRelations.StyledBy));
-        Assert.Equal(["css:web/site.css##cart"], Reached("html:web/index.html#cart", GraphRelations.StyledBy));
-        Assert.Equal(["html:web/index.html#body"], Reached("css:web/site.css#.btn", GraphRelations.Styles));
-        Assert.Equal(["html:web/index.html#cart"], Reached("css:web/site.css##cart", GraphRelations.Styles));
-
-        // A method's read of a field is no rule that styles it, and the field no rule that styles the method.
-        Assert.Empty(Reached(read.From, GraphRelations.StyledBy));
-        Assert.Empty(Reached(read.To, GraphRelations.Styles));
-    }
-
-    /// <summary>
-    /// What the graph does not hold of a file is said where an answer gives the file, before what it holds: an outline of
-    /// a data file that stopped reading says the line and why, and a node of one of its keys says so of its file.
-    /// </summary>
-    [Fact]
-    public async Task AnAnswerAboutAFile_SaysWhatTheGraphDoesNotHoldOfIt()
-    {
-        using var tree = await TreeAsync(("config/broken.yml", "first: 1\nsecond: @x\n"));
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries);
-        var stopped = Assert.Single(queries.Unread("config/broken.yml"));
-
-        Assert.StartsWith("line 2: the file stops reading as YAML here (", stopped, StringComparison.Ordinal);
-        Assert.Equal(["outline of config/broken.yml (1 declaration(s)):", stopped], (await AskAsync(tool, """{"op":"outline","path":"config/broken.yml"}""")).Text.Split('\n')[..2]);
-        Assert.Contains(stopped, (await AskAsync(tool, """{"op":"node","symbol":"first"}""")).Text.Split('\n'));
-        Assert.Empty(queries.Unread("src/Shapes.cs"));
-    }
-
-    /// <summary>
-    /// A node its file no longer holds is said gone - its body not served from lines that are not its own, its edit not
-    /// written - and a whole file is no declaration an edit replaces.
-    /// </summary>
-    [Fact]
-    public async Task ANodeGoneFromItsFile_IsSaidGone_AndAWholeFileIsNoEdit()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var reading = Tool(tree, queries, sync: false);
-        var syncing = Tool(tree, queries);
-        var twice = ((GraphResolve.Found)queries.Resolve("Twice")).Card;
-        var file = await AskAsync(syncing, """{"op":"edit","symbol":"docs/zoo.txt","hash":"x","text":"y"}""");
-        tree.Write("src/Geometry.cs", "namespace Demo;\n");
-
-        var shrunk = (await AskAsync(reading, """{"op":"body","symbols":["Twice"]}""")).Text;
-        var gone = (await AskAsync(syncing, """{"op":"body","symbols":["Twice"]}""")).Text;
-        var edit = await AskAsync(Tool(tree, queries), $$"""{"op":"edit","symbol":"Twice","hash":"#{{twice.Hash}}","text":"y"}""");
-        var goneHash = await AskAsync(Tool(tree, queries), """{"op":"edit","symbol":"Twice","hash":"gone","text":"y"}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "'docs/zoo.txt' is a whole file, and no declaration an edit replaces: edit a declaration in it"), (file.Outcome, file.Text));
-        Assert.Equal("'Demo.Geometry.Twice' is not at src/Geometry.cs:16-19 now: the file holds 1 line(s); find it again", shrunk);
-        Assert.Equal("'Demo.Geometry.Twice' is no longer declared in 'src/Geometry.cs'", gone);
-        Assert.Equal((GraphToolOutcome.Answered, "'Demo.Geometry.Twice' is no longer declared in 'src/Geometry.cs': find it again"), (edit.Outcome, edit.Text));
-        Assert.Equal((GraphToolOutcome.Answered, edit.Text), (goneHash.Outcome, goneHash.Text));
-        Assert.Equal("namespace Demo;\n", File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-    }
-
-    /// <summary>An answer past its character bound even within its bound of lines - a body of long lines - pages at whole entries, and nothing is cut: the pages hold all of it.</summary>
-    [Fact]
-    public async Task ABodyPastItsCharacterBound_PagesAtWholeEntries_AndNothingIsCut()
-    {
-        var line = "    // " + new string('w', 120) + "\n";
-        using var tree = await TreeAsync(("src/Long.cs", "namespace Demo;\n\npublic static class Long\n{\n" + string.Concat(Enumerable.Repeat(line, 300)) + "}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = await AskAsync(tool, """{"op":"body","symbols":["Demo.Long"],"full":true}""");
-
-        Assert.Equal(2, first.Paging!.Pages);
-        Assert.True(first.Text.Length <= CodebaseGraphTool.MostCharacters, $"{first.Text.Length} characters");
-        Assert.Equal("… Demo.Long goes on", first.Text.Split('\n')[^1]);
-
-        var numbered = new List<string>();
-
-        for (var page = 1; page <= first.Paging.Pages; page++)
-        {
-            var asked = page == 1 ? first : await AskAsync(tool, $$"""{"op":"body","symbols":["Demo.Long"],"full":true,"page":{{page}}}""");
-
-            Assert.True(asked.Text.Length <= CodebaseGraphTool.MostCharacters, $"{asked.Text.Length} characters");
-            numbered.AddRange(asked.Text.Split('\n').Where(one => Numbered().IsMatch(one)));
-        }
-
-        Assert.Equal(first.Paging.Total, numbered.Count);
-        Assert.All(numbered, one => Assert.Matches("^[0-9]+\t", one));
-        Assert.Matches("^[0-9]+\t}$", numbered[^1]);
-        Assert.EndsWith(new string('w', 120), numbered[^2], StringComparison.Ordinal);
-    }
-
-    /// <summary>An edit's text of any number of lines is written whole: an edit is bounded by no count of lines.</summary>
-    [Fact]
-    public async Task AnEditOfManyLines_IsWrittenWhole()
-    {
-        using var tree = await TreeAsync();
-        var lines = Enumerable.Range(0, 1000).Select(at => $"    // line {at}").ToList();
-        var text = string.Join('\n', ["    public static int Twice(int value)", "    {", .. lines, "        return value * 2;", "    }"]);
-        var input = new JsonObject { ["op"] = "edit", ["symbol"] = "Twice", ["hash"] = "aac0401c", ["text"] = text };
-
-        var answer = await Tool(tree, await QueriesAsync(tree)).RunAsync(input, CodebaseGraphTool.Operations(write: true, narrow: false), TestContext.Current.CancellationToken);
-
-        Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
-        Assert.Contains(string.Join('\n', lines), File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).ReplaceLineEndings("\n"), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>outline</c> gives a file's declarations - an open namespace by its lines in that file - a type's, or the
-    /// repository's projects, directories and namespaces.
-    /// </summary>
-    [Fact]
-    public async Task Outline_OfAFile_OfAType_AndOfTheRepository()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var file = (await AskAsync(tool, """{"op":"outline","path":"src/Shapes.cs"}""")).Text.Split('\n');
-        var type = (await AskAsync(tool, """{"op":"outline","symbol":"Circle"}""")).Text.Split('\n');
-        var repository = (await AskAsync(tool, """{"op":"outline"}""")).Text.Split('\n');
-        var missing = (await AskAsync(tool, """{"op":"outline","path":"src/None.cs"}""")).Text;
-
-        Assert.Equal("outline of src/Shapes.cs (6 declaration(s)):", file[0]);
-        Assert.Contains("namespace namespace Demo | src/Shapes.cs:1-", file[1], StringComparison.Ordinal);
-        Assert.Contains("type public sealed class Circle(double radius) : IShape | src/Shapes.cs:10-21", file[4], StringComparison.Ordinal);
-        Assert.Equal(3, type.Length);
-        Assert.StartsWith("  51b3dd member public double Area()", type[1], StringComparison.Ordinal);
-        Assert.StartsWith("  52fca0 member public double Diameter()", type[2], StringComparison.Ordinal);
-        Assert.Matches("^base at [0-9a-f]{40}: 7 file\\(s\\)$", repository[0]);
-        Assert.Contains("directory src/ (3 file(s))", repository);
-        Assert.Contains("namespace Demo (3 declaration(s))", repository);
-        Assert.Equal("the view holds no file or directory at 'src/None.cs'", missing);
-    }
-
-    /// <summary>An outline past the answer's character bound pages before its own bound of entries, at whole entries, and the pages hold the whole answer.</summary>
-    [Fact]
-    public async Task AnAnswerPastItsCharacterBound_PagesAtWholeEntries_BeforeItsOwnBound()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var first = (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs"}""")).Text.Split('\n');
-        var whole = new List<string>(first[2..]);
-
-        // The header, the caption and the entries the characters hold: fewer than the outline's own bound of entries.
-        Assert.Equal((213, true), (first.Length, first.Length < 2 + CodebaseGraphTool.OutlineLines));
-        Assert.Equal("page 1 of 3 · 444 results · ask again with page: 2 for the next", first[0]);
-        Assert.Equal("outline of src/Hub.cs (444 declaration(s)):", first[1]);
-
-        for (var page = 2; page <= 3; page++)
-        {
-            var asked = (await AskAsync(tool, $$"""{"op":"outline","path":"src/Hub.cs","page":{{page}}}""")).Text.Split('\n');
-            Assert.Matches($"^page {page} of 3( · 444 results · ask again with page: {page + 1} for the next| · the last)$", asked[0]);
-            Assert.Equal("outline of src/Hub.cs (444 declaration(s)):", asked[1]);
-            whole.AddRange(asked[2..]);
-        }
-
-        // The pages hold the whole answer once, whole entries, none cut and none twice.
-        Assert.Equal(444, whole.Count);
-        Assert.Distinct(whole);
-    }
-
-    /// <summary>
-    /// A page written as the schema's <c>integer</c> takes one - <c>2.0</c>, <c>2e0</c> - is the page <c>2</c> is: the tool
-    /// reads it by the one exact reader of a whole number's value, never refused as no integer where its schema took it,
-    /// and a person's <c>query-codebase-graph</c>, which the same check holds, alike. Red where the tool reads a page by an
-    /// int's own parse, which takes no point and no exponent.
-    /// </summary>
-    [Fact]
-    public async Task APageWrittenWithAPointOrAnExponent_IsThePageItsDigitsSay()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var second = (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2}""")).Text;
-
-        Assert.StartsWith("page 2 of 3 · 444 results · ask again with page: 3 for the next\n", second, StringComparison.Ordinal);
-        Assert.Equal(second, (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2.0}""")).Text);
-        Assert.Equal(second, (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2e0}""")).Text);
-        Assert.Null(CodebaseGraphTool.Misused(JsonNode.Parse("""{"op":"outline","page":20e-1}""")!.AsObject(), GraphOp.Outline));
-    }
-
-    /// <summary>
-    /// <c>body</c> reads a node's lines fresh, each numbered as <c>view_file</c> numbers them, a type's members' bodies left
-    /// out unless <c>full</c>; past its bound it stops, saying so.
-    /// </summary>
-    [Fact]
-    public async Task Body_ReadsTheLinesFresh_NumberedAsViewFile_MembersBodiesLeftOutUnlessFull()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var type = (await AskAsync(tool, """{"op":"body","symbols":["Circle"]}""")).Text;
-        var full = (await AskAsync(tool, """{"op":"body","symbols":["Circle"],"full":true}""")).Text;
-        var member = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text;
-        var bounded = (await AskAsync(tool, """{"op":"body","symbols":["Hub"],"full":true}""")).Text.Split('\n');
-
-        Assert.StartsWith("ed480a Demo.Circle src/Shapes.cs:10-21 #fd46243a\n10\tpublic sealed class Circle(double radius) : IShape\n11\t{\n12\t    public double Area()\n", type, StringComparison.Ordinal);
-        Assert.Contains("lines 13-15, a member's body, left out; full: true gives them", type, StringComparison.Ordinal);
-        Assert.DoesNotContain("3.14", type, StringComparison.Ordinal);
-        Assert.Contains("14\t        return 3.14 * radius * radius;", full, StringComparison.Ordinal);
-        Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:16-19 #aac0401c\n16\t    public static double Twice(IShape shape)\n17\t    {\n18\t        return Total([shape, shape]);\n19\t    }", member);
-
-        // The body's own bound holds a page: the page says the symbol goes on, and the rest is asked for with page.
-        Assert.Equal(3 + CodebaseGraphTool.BodyLines, bounded.Length);
-        Assert.Equal("page 1 of 4 · 2211 results · ask again with page: 2 for the next", bounded[0]);
-        Assert.Equal("… Demo.Hubs.Hub goes on", bounded[^1]);
-        Assert.Equal(CodebaseGraphTool.BodyLines, bounded.Count(Numbered().IsMatch));
-    }
-
-    /// <summary>
-    /// A node whose lines moved since the view was read is extracted again and served as it is now where the tool may
-    /// sync; where it may not - the verb - its lines are served with the hash they have now, and said changed.
-    /// </summary>
-    [Fact]
-    public async Task Body_OfANodeThatMovedSinceTheView_IsExtractedAgain_OrSaidChangedWhereNothingMaySync()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var syncing = Tool(tree, queries);
-        var reading = Tool(tree, queries, sync: false);
-
-        tree.Write("src/Geometry.cs", "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-
-        var said = (await AskAsync(reading, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n');
-        var served = (await AskAsync(syncing, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n');
-
-        Assert.Matches("^07ba9a Demo\\.Geometry\\.Twice src/Geometry\\.cs:16-19 #[0-9a-f]{8} \\(changed since the graph read it as #aac0401c\\)$", said[0]);
-        Assert.DoesNotContain("#aac0401c (", said[0], StringComparison.Ordinal);
-        Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:18-21 #aac0401c", served[0]);
-        Assert.Equal("20\t        return Total([shape, shape]);", served[3]);
-    }
-
-    /// <summary>
-    /// A body naming declarations of two files whose lines moved since the view was read has the graph check both files
-    /// again in one check - never a check a file, each of which costs a whole view - and serves each declaration as it is
-    /// now, from the view that check left. Red with each moved declaration's file checked again as it is met.
-    /// </summary>
-    [Fact]
-    public async Task ABodyOfDeclarationsInSeveralMovedFiles_ChecksThemAgainInOneCheck()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var checks = new List<IReadOnlyList<string>>();
-        var tool = Tool(tree, queries, checks: checks);
-        var diameter = ((GraphResolve.Found)queries.Resolve("Demo.Circle.Diameter")).Card;
-
-        tree.Write("src/Geometry.cs", "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-        tree.Write("src/Shapes.cs", "// moved\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Shapes.cs")));
-
-        var served = (await AskAsync(tool, """{"op":"body","symbols":["Twice","Diameter"]}""")).Text.Split('\n');
-
-        Assert.Equal([["src/Geometry.cs", "src/Shapes.cs"]], checks);
-        Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:18-21 #aac0401c", served[0]);
-        Assert.Equal("20\t        return Total([shape, shape]);", served[3]);
-        Assert.Equal($"{diameter.Handle} Demo.Circle.Diameter src/Shapes.cs:18-21 #{diameter.Hash}", served[5]);
-        Assert.Equal("20\t        return radius * 2;", served[8]);
-    }
-
-    /// <summary>
-    /// <c>edit</c> replaces a node's lines where the hash given is its hash now, in one write that keeps the file's
-    /// encoding, its line endings and whether it ends with a newline, extracts it again and answers the new card.
-    /// </summary>
-    [Fact]
-    public async Task Edit_WhereTheHashIsTheNodesNow_ReplacesItsLines_KeepingTheFilesEncodingEndingsAndFinalNewline()
-    {
-        using var tree = await TreeAsync();
-        tree.WriteBytes("src/Crlf.cs", [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("namespace Demo;\r\n\r\npublic static class Crlf\r\n{\r\n    public static int One()\r\n    {\r\n        return 1;\r\n    }\r\n}")]);
-        await tree.CommitAsync();
-        await tree.SyncAsync();
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries);
-        var one = ((GraphResolve.Found)queries.Resolve("Demo.Crlf.One")).Card;
-
-        var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"{{one.Handle}}","hash":"{{one.Hash}}","text":"    public static int One()\n    {\n        return 2;\n    }\n\n    public static int Two() => 2;"}""");
-        var bytes = File.ReadAllBytes(Path.Combine(tree.Tree, "src", "Crlf.cs"));
-        var text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
-
-        Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
-        Assert.Equal("src/Crlf.cs", answer.Path);
-        Assert.Equal([0xEF, 0xBB, 0xBF], bytes[..3]);
-        Assert.Equal("namespace Demo;\r\n\r\npublic static class Crlf\r\n{\r\n    public static int One()\r\n    {\r\n        return 2;\r\n    }\r\n\r\n    public static int Two() => 2;\r\n}", text);
-        Assert.Matches($"^edited 'Demo\\.Crlf\\.One' in 'src/Crlf\\.cs'; the file's later declarations moved 2 line\\(s\\) down\n{one.Handle} member public static int One\\(\\) \\| src/Crlf\\.cs:5-8 #[0-9a-f]{{8}}$", answer.Text);
-        Assert.NotEqual(one.Hash, ((GraphResolve.Found)tool.Queries.Resolve(one.Handle)).Card.Hash);
-        Assert.IsType<GraphResolve.Found>(tool.Queries.Resolve("Demo.Crlf.Two"));
-    }
-
-    /// <summary>
-    /// A file changed between a body and an edit of it: the edit's hash is not the node's now, so nothing is written and
-    /// the answer is the node's fresh card and hash.
-    /// </summary>
-    [Fact]
-    public async Task Edit_OfANodeThatChangedSinceItWasSeen_WritesNothing_AndAnswersItsFreshHash()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var seen = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n')[0];
-        var hash = seen[(seen.IndexOf('#', StringComparison.Ordinal) + 1)..];
-
-        var changed = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).Replace("Total([shape, shape])", "Total([shape])", StringComparison.Ordinal);
-        tree.Write("src/Geometry.cs", changed);
-
-        var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{hash}}","text":"    public static double Twice(IShape shape) => 0;"}""");
-
-        Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
-        Assert.Matches($"^'Demo\\.Geometry\\.Twice' changed since you saw it \\(#{hash}, now #[0-9a-f]{{8}}, lines 16-19\\): read it again and edit with the new hash\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:16-19 #[0-9a-f]{{8}} \\|", answer.Text);
-        Assert.Equal(changed, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-    }
-
-    /// <summary>
-    /// A node's hash is compared character for character as the graph spells it: one given in capitals is not its hash
-    /// now, so nothing is written and the answer is the node's hash as the graph spells it.
-    /// </summary>
-    [Fact]
-    public async Task Edit_GivenTheNodesHashInCapitals_WritesNothing_AndAnswersItsHashAsTheGraphSpellsIt()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var before = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
-
-        var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"#AAC0401C","text":"    public static double Twice(IShape shape) => 0;"}""");
-
-        Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
-        Assert.StartsWith("'Demo.Geometry.Twice' changed since you saw it (#AAC0401C, now #aac0401c, lines 16-19): read it again and edit with the new hash\n07ba9a member public static double Twice(IShape shape) | src/Geometry.cs:16-19 #aac0401c |", answer.Text, StringComparison.Ordinal);
-        Assert.Equal(before, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-    }
-
-    /// <summary>An edit of a file the step's policy refuses to write is refused by that rule, and nothing is written.</summary>
-    [Fact]
-    public async Task Edit_OfAFileThePolicyRefuses_IsRefusedByItsRule_AndWritesNothing()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var refusal = new AgentPolicyAnswer.Denied("Write(src/**)", AgentPolicySource.Config, "src/ is not written by this step");
-        var tool = Tool(tree, queries, mayWrite: path => path.StartsWith("src/", StringComparison.Ordinal) ? refusal : AgentPolicyAnswer.Allow);
-        var before = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
-        var twice = ((GraphResolve.Found)queries.Resolve("Twice")).Card;
-
-        var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{twice.Hash}}","text":"x"}""");
-
-        Assert.Equal(GraphToolOutcome.Refused, answer.Outcome);
-        Assert.Equal(refusal, answer.Denied);
-        Assert.Equal("src/Geometry.cs", answer.Path);
-        Assert.Equal(before, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-    }
-
-    /// <summary>
-    /// The graph tool reaches the tree's files as the runtime's file tools reach them (<see cref="ConfinedPaths"/>): a
-    /// directory of the tree that became a link out of it since the view was read is never read through by body nor
-    /// written through by edit - each refused by the rule that holds the path, saying where it leads - and what lies
-    /// outside is left as it was, though it holds what the tree's file held.
-    /// </summary>
-    [Fact]
-    public async Task ALinkOutOfTheTree_IsNeitherReadNorWrittenThrough()
-    {
-        const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
-        using var outside = new TempDirectory();
-        using var tree = await TreeAsync(("lib/Notes.cs", Notes));
-        var queries = await QueriesAsync(tree);
-        var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
-        outside.WriteFile("Notes.cs", Notes);
-        Directory.Delete(Path.Combine(tree.Tree, "lib"), recursive: true);
-        TestLinks.DirectoryLink(Path.Combine(tree.Tree, "lib"), outside.Path);
-
-        var read = await AskAsync(Tool(tree, queries, sync: false), """{"op":"body","symbols":["Notes.Count"]}""");
-        var written = await AskAsync(Tool(tree, queries), $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
-
-        Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
-        Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
-        Assert.Equal(Notes, File.ReadAllText(outside.Combine("Notes.cs")));
-    }
-
-    /// <summary>
-    /// The text search of an answer reads each file where the system names it, open, by another spelling of the tree's root - a
-    /// substituted or a mapped drive - as <c>body</c> reads one. Red where the open file's place is asked as a path is: the
-    /// answer gives no line, and says every file is one it may not read.
-    /// </summary>
-    [Fact]
-    public async Task ATextSearch_ReadsFilesTheSystemNamesByAnotherSpellingOfTheRoot()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var otherwise = new NamedOtherwise(tree.Harness.FileSystem, tree.Tree);
-        const string Asked = """{"op":"find","query":"foreach"}""";
-
-        var plain = await AskAsync(Tool(tree, queries), Asked);
-        var spelt = await AskAsync(
-            Tool(tree, queries, files: otherwise, places: CodebaseGraphService.PlacesOf(otherwise, tree.Harness.Platform, queries.Tree, tree.WorktreesRoot, policy: null)),
-            Asked);
-
-        Assert.Contains("text: lines that hold 'foreach' (whole word, same case)\n  src/Geometry.cs:8 ", plain.Text, StringComparison.Ordinal);
-        Assert.Equal(plain.Text, spelt.Text);
-    }
-
-    /// <summary>
-    /// A file of the tree that comes to lead, once its node is resolved, to a file in the tree the step's policy refuses is
-    /// neither served nor written: the place the open file stands at, and the place an edit lands at, are asked of the policy as
-    /// their paths were, as the runtime's own file tools ask them. Red where they are held to the tree's root alone: <c>body</c>
-    /// served the refused file's lines, and <c>edit</c> wrote over it.
-    /// </summary>
-    [Fact]
-    public async Task AFileThatComesToLeadToARefusedFileOfTheTree_IsNeitherServedNorWritten()
-    {
-        const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
-        using var tree = await TreeAsync(("lib/Notes.cs", Notes));
-        var queries = await QueriesAsync(tree);
-        var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
-        var lib = Path.Combine(tree.Tree, "lib");
-        var secret = Path.Combine(tree.Tree, "secret");
-        Directory.CreateDirectory(secret);
-        File.WriteAllText(Path.Combine(secret, "Notes.cs"), Notes);
-        var refusal = new AgentPolicyAnswer.Denied("Write(secret/**)", AgentPolicySource.Config, "secret/ is not written by this step");
-
-        // The directory held for the write is the refused one, as a swap of the two after the path was decided makes it.
-        var written = await AskAsync(
-            Tool(tree, queries, mayWrite: path => path.StartsWith("secret/", StringComparison.Ordinal) ? refusal : AgentPolicyAnswer.Allow, files: new HeldElsewhere(tree.Harness.FileSystem, lib, secret)),
-            $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
-
-        Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
-        Assert.Equal("Write(secret/**)", written.Denied!.Rule);
-        Assert.Equal(Notes, File.ReadAllText(Path.Combine(secret, "Notes.cs")));
-
-        var read = await AskAsync(
-            Tool(tree, queries, mayRead: path => !path.StartsWith("secret/", StringComparison.Ordinal), sync: false, files: new LinkedOnceLooked(tree.Harness.FileSystem, Path.Combine(lib, "Notes.cs"), secret)),
-            """{"op":"body","symbols":["Notes.Count"]}""");
-
-        Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
-        Assert.Contains("'secret/Notes.cs' is not read by this step", read.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Where no agent's policy is asked - a person's own view - a file that comes to lead to a credential slot of the tree is
-    /// neither served nor written: the place it stands open at, and the place an edit lands at, are ones no graph lists, told
-    /// by the tree as it resolves where the tree itself is reached through a link. Red where what no graph lists is not asked of
-    /// those places, or only of the tree as it is spelt.
-    /// </summary>
-    [Fact]
-    public async Task AFileThatComesToLeadToAPlaceNoGraphLists_IsNeitherServedNorWritten()
-    {
-        const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
-        using var tree = await TreeAsync(("lib/Notes.cs", Notes));
-        using var links = new TempDirectory();
-        var queries = await QueriesAsync(tree);
-        var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
-        var lib = Path.Combine(tree.Tree, "lib");
-        var slot = Path.Combine(tree.Tree, HarnessLayout.SecretSlots[0].Replace('/', Path.DirectorySeparatorChar), "host");
-        Directory.CreateDirectory(slot);
-        File.WriteAllText(Path.Combine(slot, "Notes.cs"), Notes);
-        var through = links.Combine("tree");
-        TestLinks.DirectoryLink(through, tree.Tree);
-        var places = CodebaseGraphService.PlacesOf(tree.Harness.FileSystem, tree.Harness.Platform, through, tree.WorktreesRoot, policy: null);
-
-        var written = await AskAsync(
-            Tool(tree, queries, files: new HeldElsewhere(tree.Harness.FileSystem, lib, slot), places: places),
-            $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
-
-        Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
-        Assert.Contains("is a place no graph lists", written.Denied!.Reason, StringComparison.Ordinal);
-        Assert.Equal(Notes, File.ReadAllText(Path.Combine(slot, "Notes.cs")));
-
-        var read = await AskAsync(
-            Tool(tree, queries, sync: false, files: new LinkedOnceLooked(tree.Harness.FileSystem, Path.Combine(lib, "Notes.cs"), slot), places: places),
-            """{"op":"body","symbols":["Notes.Count"]}""");
-
-        Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
-        Assert.Contains("is a place no graph lists", read.Text, StringComparison.Ordinal);
-    }
-
     /// <summary>A file system that holds <paramref name="held"/> where <paramref name="asked"/> is to be held: as one swapped for the other after its path was decided is.</summary>
     private sealed class HeldElsewhere(IFileSystem inner, string asked, string held) : PassThroughFileSystem(inner)
     {
@@ -908,892 +128,6 @@ public sealed partial class CodebaseGraphToolTests
 
             return standing;
         }
-    }
-
-    /// <summary>
-    /// The schema made for a step holds only the operations it is given - <c>edit</c> with <c>write</c>, <c>wholeFile</c>
-    /// with <c>narrow</c> - and the members they read, within the subset the runtime holds a call to; an operation the step
-    /// was not given is refused by the schema and by the tool.
-    /// </summary>
-    [Theory]
-    [InlineData(false, false, "find,node,related,outline,around,impact,body,sites", "data")]
-    [InlineData(true, false, "find,node,related,outline,around,impact,body,sites,edit", "data,hash,text")]
-    [InlineData(false, true, "find,node,related,outline,around,impact,body,sites,wholeFile", "data,reason")]
-    [InlineData(true, true, "find,node,related,outline,around,impact,body,sites,edit,wholeFile", "data,hash,text,reason")]
-    public async Task TheSchemaMadeForAStep_HoldsOnlyTheOperationsItIsGiven(bool write, bool narrow, string ops, string extra)
-    {
-        var given = CodebaseGraphTool.Operations(write, narrow);
-        var written = CodebaseGraphTool.Schema(given);
-        var schema = JsonNode.Parse(written)!;
-
-        // Written as every JSON an agent's call carries is: JSON's own escapes alone.
-        Assert.DoesNotContain("\\u", written, StringComparison.Ordinal);
-        Assert.Contains("a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of find, node, related and impact, the files to keep.", written, StringComparison.Ordinal);
-        var members = schema["properties"]!.AsObject().Select(member => member.Key).ToHashSet(StringComparer.Ordinal);
-
-        Assert.Empty(JsonSchemaSubset.SubsetProblems(schema));
-        Assert.Equal(ops, string.Join(',', schema["properties"]!["op"]!["enum"]!.AsArray().Select(op => op!.GetValue<string>())));
-        Assert.Superset(new HashSet<string>(["op", "query", "kind", "path", "symbol", "relation", "depth", "symbols", "full", "page"], StringComparer.Ordinal), members);
-        Assert.Equal(extra.Split(',', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal), members.Except(["op", "query", "kind", "path", "symbol", "relation", "depth", "symbols", "full", "page"]).Order(StringComparer.Ordinal));
-        Assert.Equal(write, JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"edit","symbol":"a","hash":"b","text":"c"}""")).Count == 0);
-        Assert.Equal(narrow, JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"wholeFile","path":"a","reason":"b"}""")).Count == 0);
-        Assert.Empty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"find","query":"x"}""")));
-
-        using var tree = await TreeAsync();
-        var refused = await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"edit","symbol":"Twice","hash":"b","text":"c"}""", given);
-
-        Assert.Equal(write ? GraphToolOutcome.Answered : GraphToolOutcome.Usage, refused.Outcome);
-        Assert.Equal(!write, refused.Text.StartsWith($"op 'edit' is not one this step may use: {ops.Replace(",", ", ", StringComparison.Ordinal)}", StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// An operation given a member it does not read, missing one it needs, or one out of its bounds is refused with a usage
-    /// line - a whole number that is none, below its least or past the most an int holds, which the tool reads it as, said
-    /// by the schema's own check in the words an agent's call meets, the number named as it was written, past its most never
-    /// as no integer; and said where an agent's call meets it, before a member the operation needs is missing, as the
-    /// schema's check holds the call before the operation's own needs are asked.
-    /// </summary>
-    [Theory]
-    [InlineData("""{}""", "op is required: one of find, node, related, outline, around, impact, body, sites, edit, wholeFile")]
-    [InlineData("""{"op":"teleport"}""", "op 'teleport' is not one this step may use: find, node, related, outline, around, impact, body, sites, edit, wholeFile")]
-    [InlineData("""{"op":"find"}""", "op 'find' needs query: the words to match, split at case changes, underscores, digits and dots as a name is.")]
-    [InlineData("""{"op":"node","symbol":"Total","query":"x"}""", "op 'node' does not read query: it reads symbol, path, page")]
-    [InlineData("""{"op":"related","symbol":"Total"}""", "op 'related' needs relation: which edge to follow: callers, what calls or makes it, a member a type declares, or a member it overrides or answers; callees, what it calls; derived, the types built on it; implementations, what implements it or answers it for a type; references, what names or makes it, or a member it overrides or answers; tests, the tests that exercise it, a member a type declares, or a member it overrides or answers; includedBy, what imports it or takes it in; styledBy, the rules that style it; styles, what a rule styles; bases, the types it is built on; overrides, what it overrides; overriddenBy, what overrides it; dispatchers, the interface members it answers; users, what reads or writes it, a member a type declares, or a member it overrides or answers; uses, what it reads or writes; readers, what reads the file; reads, the files it reads; parts, the other parts of its declaration; tested, what a test exercises.")]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":0}""", "$.depth: 0 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":-4}""", "$.depth: -4 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
-    [InlineData("""{"op":"find","query":"x","offset":1}""", "op 'find' does not read offset: an answer's further pages are asked by page, from 1")]
-    [InlineData("""{"op":"find","query":"x","limit":10}""", "op 'find' does not read limit: an answer's further pages are asked by page, from 1")]
-    [InlineData("""{"op":"outline","path":"a","symbol":"b"}""", "op 'outline' takes path or symbol, not both")]
-    [InlineData("""{"op":"body","symbols":[]}""", "op 'body' needs symbols: one or more handles, ids or names")]
-    [InlineData("""{"op":"edit","symbol":"Twice","hash":"x"}""", "op 'edit' needs text: the node's new lines.")]
-    [InlineData("""{"op":"wholeFile","path":"src/Geometry.cs"}""", "op 'wholeFile' needs reason: why the whole file is needed.")]
-    [InlineData("""{"op":"find","query":"x","page":0}""", "$.page: 0 is less than 1, the least it may be: which page of the answer to give, from 1; the first where it is left out.")]
-    [InlineData("""{"op":"find","query":"x","page":3000000000}""", "$.page: 3000000000 is more than 2147483647, the most it may be: which page of the answer to give, from 1; the first where it is left out.")]
-    [InlineData("""{"op":"find","query":"x","page":2147483647.0}""", null)]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":1e10}""", "$.depth: 1e10 is more than 2147483647, the most it may be: how many hops, from 1; 1 where it is left out.")]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":-3000000000}""", "$.depth: -3000000000 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
-    [InlineData("""{"op":"find","query":"x","page":2.5}""", "$.page: 2.5 is not an integer: which page of the answer to give, from 1; the first where it is left out.")]
-    [InlineData("""{"op":"find","page":0}""", "$.page: 0 is less than 1, the least it may be: which page of the answer to give, from 1; the first where it is left out.")]
-    [InlineData("""{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"x","page":2}""", "op 'edit' does not read page: what it answers is one page, said once it is done")]
-    [InlineData("""{"op":"wholeFile","path":"src/Geometry.cs","reason":"r","page":1}""", "op 'wholeFile' does not read page: what it answers is one page, said once it is done")]
-    [InlineData("""{"op":"find","query":"  "}""", "query is empty: the words to match, split at case changes, underscores, digits and dots as a name is.")]
-    [InlineData("""{"op":"node","symbol":""}""", "symbol is empty: a node: its handle, its id, a path:line, or a qualified or simple name.")]
-    [InlineData("""{"op":"outline","path":" "}""", "path is empty: a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of find, node, related and impact, the files to keep.")]
-    [InlineData("""{"op":"body","symbols":["Twice",""]}""", "op 'body' needs symbols: one or more handles, ids or names, none empty")]
-    [InlineData("""{"op":"body","symbols":["Twice"," "]}""", "op 'body' needs symbols: one or more handles, ids or names, none empty")]
-    public async Task AMisusedOperation_IsRefusedWithAUsageLine(string input, string? usage)
-    {
-        using var tree = await TreeAsync();
-
-        var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), input);
-
-        // A page at the most itself is no misuse: it is answered as any page past the last.
-        if (usage is null)
-        {
-            Assert.Null(CodebaseGraphTool.Misused(JsonNode.Parse(input)!.AsObject(), GraphOp.Find));
-            Assert.StartsWith("page 2147483647 of 'find x'", answer.Text, StringComparison.Ordinal);
-            return;
-        }
-
-        Assert.Equal((GraphToolOutcome.Usage, usage), (answer.Outcome, answer.Text));
-    }
-
-    /// <summary>
-    /// A whole number past its bounds by an exponent of any length - above the most or below the least - is said in the
-    /// bound's words as the call wrote it, in work linear in what it wrote: the usage check holds it to its bounds by the
-    /// schema's own check, never by making it into its digits, which an exponent of a thousand nines says more of than a
-    /// text holds. Red where the check writes the number's digits, or its places, before or beside the bounds.
-    /// </summary>
-    [Fact]
-    public void AWholeNumberPastItsBoundsByAnyExponent_IsSaidAsWritten_InWorkLinearInWhatItWrote()
-    {
-        foreach (var (sign, said) in new[] { (string.Empty, "is more than 2147483647, the most it may be"), ("-", "is less than 1, the least it may be") })
-        {
-            LinearWork.Holds(
-                size =>
-                {
-                    var written = $"{sign}1e{new string('9', size)}";
-                    var input = JsonNode.Parse($$"""{"op":"related","symbol":"Total","relation":"callers","depth":{{written}}}""")!.AsObject();
-                    return () => Assert.Equal($"$.depth: {written} {said}: how many hops, from 1; 1 where it is left out.", CodebaseGraphTool.Misused(input, GraphOp.Related));
-                },
-                1000,
-                $"the usage check of a depth of {sign}1e and an exponent of a size",
-                most: size => (20L * size) + 10_000);
-        }
-    }
-
-    /// <summary>
-    /// What the step's read rules refuse is left out of every answer and counted - a node, an edge, a candidate, a text
-    /// hit - and a body of a file it may not read is refused as <c>view_file</c> would be.
-    /// </summary>
-    [Fact]
-    public async Task WhatTheReadRulesRefuse_IsLeftOutOfEveryAnswer_AndCounted()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => !path.StartsWith("tests/", StringComparison.Ordinal));
-
-        var found = (await AskAsync(tool, """{"op":"find","query":"Total"}""")).Text;
-        var node = (await AskAsync(tool, """{"op":"node","symbol":"Total"}""")).Text;
-        var body = (await AskAsync(tool, """{"op":"body","symbols":["TotalAddsAreas"]}""")).Text;
-        var callers = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers"}""")).Text;
-        var outline = (await AskAsync(tool, """{"op":"outline","path":"tests/GeometryTests.cs"}""")).Text;
-        var type = (await AskAsync(tool, """{"op":"outline","symbol":"Demo.Tests.GeometryTests"}""")).Text;
-        var repository = (await AskAsync(tool, """{"op":"outline"}""")).Text.Split('\n');
-        var candidates = (await AskAsync(Tool(tree, await QueriesAsync(tree), mayRead: path => path != "src/Shapes.g.cs"), """{"op":"node","symbol":"Area"}""")).Text.Split('\n');
-        var directory = (await AskAsync(tool, """{"op":"outline","path":"tests"}""")).Text;
-        var around = (await AskAsync(tool, """{"op":"around","symbol":"Total"}""")).Text;
-        var impact = (await AskAsync(tool, """{"op":"impact","symbol":"Total"}""")).Text;
-
-        // A directory, a node's place and a change's reach hold nothing of a file the reads do not reach, and count it.
-        Assert.Equal("outline of tests/ (0 file(s)):\nno file under tests/ is one your reads reach\n1 file(s) left out: your reads do not reach them", directory);
-        Assert.Contains("\ncallers (1):\n  07ba9a member public static double Twice(IShape shape)", around, StringComparison.Ordinal);
-        Assert.Contains("\n1 node(s) left out: in files your reads do not reach", around, StringComparison.Ordinal);
-        Assert.Contains("\ncallers (1):\n  1: 07ba9a member public static double Twice(IShape shape)", impact, StringComparison.Ordinal);
-        Assert.Contains("\n1 node(s) left out: in files your reads do not reach", impact, StringComparison.Ordinal);
-        Assert.DoesNotContain("tests (", impact, StringComparison.Ordinal);
-        Assert.DoesNotContain("tests/", around + impact, StringComparison.Ordinal);
-
-        Assert.DoesNotContain("tests/", found, StringComparison.Ordinal);
-        Assert.EndsWith("\n1 node(s) left out: in files your reads do not reach", found, StringComparison.Ordinal);
-        Assert.DoesNotContain("tests/", node, StringComparison.Ordinal);
-        Assert.Contains("\n1 reference(s) in 1 file(s): src/ 1\n", node, StringComparison.Ordinal);
-        Assert.EndsWith("\n1 node(s) left out: in files your reads do not reach", node, StringComparison.Ordinal);
-        Assert.Equal("'TotalAddsAreas' is in a file your reads do not reach", body);
-        Assert.StartsWith("callers of 'Demo.Geometry.Total': 1 reference(s) in 1 file(s): src/ 1\nsrc/Geometry.cs\n  07ba9a Geometry.Twice\n    18 ", callers, StringComparison.Ordinal);
-        Assert.DoesNotContain("tests/", callers, StringComparison.Ordinal);
-        Assert.Contains("\n1 node(s) left out: in files your reads do not reach", callers, StringComparison.Ordinal);
-        Assert.Equal("'tests/GeometryTests.cs' is a file your reads do not reach", outline);
-        Assert.Equal("'Demo.Tests.GeometryTests' is in a file your reads do not reach", type);
-        Assert.Contains("directory src/ (3 file(s))", repository);
-        Assert.DoesNotContain(repository, line => line.Contains("tests", StringComparison.OrdinalIgnoreCase));
-        Assert.Equal("'Area' is not one name: 2 node(s) carry it - ask again by a handle", candidates[0]);
-        Assert.Equal("1 node(s) left out: in files your reads do not reach", candidates[^1]);
-        Assert.DoesNotContain(candidates, line => line.Contains("Shapes.g.cs", StringComparison.Ordinal));
-    }
-
-    /// <summary>
-    /// A file whose extract the graph no longer holds is named at the end of every answer of a view linked in the process, which lost its
-    /// declarations, where the step may read it, and only counted where it may not; the graph's lookups on the disk hold what the extract said, so
-    /// an answer of them is whole and names none.
-    /// </summary>
-    [Fact]
-    public async Task AFileWhoseExtractIsGone_IsNamedWhereTheStepMayReadIt_AndCountedWhereItMayNot()
-    {
-        using var tree = await TreeAsync();
-        File.Delete(tree.Run.GraphExtractFile(tree.Manifest().Files["src/Geometry.cs"].Extract!));
-
-        // Read by a process begun again: the one whose sync linked the base holds each extract of it.
-        using var read = (await tree.Restarted().ReadOnlyAsync())!;
-        var queries = new CodebaseGraphQueries(read, new GraphLookupsHeld(read));
-
-        var named = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
-        var counted = (await AskAsync(Tool(tree, queries, mayRead: path => path != "src/Geometry.cs", sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
-
-        Assert.Equal(["src/Geometry.cs"], queries.Unheld);
-        Assert.EndsWith("\n1 file(s) whose extract the graph no longer holds, its declarations in no answer: src/Geometry.cs", named, StringComparison.Ordinal);
-        Assert.EndsWith("\n1 file(s) whose extract the graph no longer holds, its declarations in no answer (1 file(s) of them where your reads do not reach)", counted, StringComparison.Ordinal);
-        Assert.DoesNotContain("Geometry.cs", counted, StringComparison.Ordinal);
-
-        // The edges to and from what the view no longer holds lead nowhere: a node whose callers are all there has none given.
-        var area = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"51b3dd"}""")).Text;
-        var callers = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"related","symbol":"51b3dd","relation":"callers"}""")).Text;
-
-        Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106\n", area, StringComparison.Ordinal);
-        Assert.DoesNotContain("reference(s)", area, StringComparison.Ordinal);
-        Assert.StartsWith("no node is callers of 'Demo.Circle.Area'", callers, StringComparison.Ordinal);
-
-        // A file whose extract is gone declares nothing an answer gives - not a part another file declares of a node it held.
-        var outline = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"outline","path":"src/Geometry.cs"}""")).Text;
-        var atLine = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"src/Geometry.cs:1"}""")).Text;
-
-        Assert.StartsWith("outline of src/Geometry.cs (0 declaration(s)):\nno declaration\n", outline, StringComparison.Ordinal);
-        Assert.Matches("^[0-9a-f]{6} file src/Geometry\\.cs \\| src/Geometry\\.cs:1-20\n", atLine);
-
-        var kept = new CodebaseGraphQueries(read);
-        var whole = (await AskAsync(Tool(tree, kept, sync: false), """{"op":"outline","path":"src/Geometry.cs"}""")).Text;
-
-        Assert.Contains("Twice", whole, StringComparison.Ordinal);
-        Assert.DoesNotContain("no longer holds", whole, StringComparison.Ordinal);
-        Assert.Empty(kept.Unheld);
-    }
-
-    /// <summary>Every file whose extract the graph no longer holds is named, however many there are: none is left out for a count.</summary>
-    [Fact]
-    public async Task EveryFileWhoseExtractIsGone_IsNamed_HoweverManyThereAre()
-    {
-        var gone = Enumerable.Range(0, 12).Select(at => ($"src/Gone{at:D2}.cs", $"namespace Demo.Gone;\n\npublic sealed class Gone{at:D2}\n{{\n}}\n")).ToArray();
-        using var tree = await TreeAsync(gone);
-
-        foreach (var (path, _) in gone)
-        {
-            File.Delete(tree.Run.GraphExtractFile(tree.Manifest().Files[path].Extract!));
-        }
-
-        // Read by a process begun again: the one whose sync linked the base holds each extract of it.
-        using var read = (await tree.Restarted().ReadOnlyAsync())!;
-        var queries = new CodebaseGraphQueries(read, new GraphLookupsHeld(read));
-        var named = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
-
-        Assert.Equal(gone.Select(file => file.Item1), queries.Unheld);
-        Assert.EndsWith($"\n12 file(s) whose extract the graph no longer holds, its declarations in no answer: {string.Join(", ", gone.Select(file => file.Item1))}", named, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A body reads its node's file whole whatever the file holds - one grown past what a view of the runtime holds whole is
-    /// served as any other - and a text search reads every file whatever it holds, a hit past what <c>search_files</c>
-    /// searches found as any other.
-    /// </summary>
-    [Fact]
-    public async Task ABodyAndATextSearch_ReadAFileWhateverItHolds()
-    {
-        const int Huge = 16 * 1024 * 1024;
-
-        using var tree = await TreeAsync(("docs/huge.txt", new string('z', Huge + 10) + "\nAn Okapi grazes here.\n"));
-        var tool = Tool(tree, await QueriesAsync(tree), sync: false);
-        File.AppendAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"), "//" + new string('y', Huge) + "\n");
-
-        var body = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text;
-        var hits = (await AskAsync(tool, """{"op":"find","query":"Okapi"}""")).Text;
-
-        Assert.DoesNotContain("past the", body, StringComparison.Ordinal);
-        Assert.Contains(" #aac0401c\n", body, StringComparison.Ordinal);
-        Assert.Contains("\n  docs/huge.txt:2 An Okapi grazes here.", hits, StringComparison.Ordinal);
-        Assert.DoesNotContain("passed over", hits, StringComparison.Ordinal);
-    }
-
-    /// <summary>A qualified name written with its language's own separators - <c>::</c>, <c>\</c> - names the node the model holds dotted.</summary>
-    [Theory]
-    [InlineData("Demo::Geometry::Twice")]
-    [InlineData("Demo\\Geometry\\Twice")]
-    [InlineData("\\Demo\\Geometry\\Twice")]
-    public async Task AQualifiedNameWithItsLanguagesSeparators_NamesTheNode(string symbol)
-    {
-        using var tree = await TreeAsync();
-
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var node = (await AskAsync(tool, new JsonObject { ["op"] = "node", ["symbol"] = symbol }.ToJsonString())).Text;
-        var missing = (await AskAsync(tool, new JsonObject { ["op"] = "node", ["symbol"] = symbol.Replace("Twice", "Okapi", StringComparison.Ordinal) }.ToJsonString())).Text;
-
-        Assert.StartsWith("07ba9a member public static double Twice(IShape shape)", node, StringComparison.Ordinal);
-        Assert.Contains("is not a node the view holds\ntext: lines that hold 'Okapi' (whole word, same case)\n  docs/zoo.txt:1 ", missing, StringComparison.Ordinal);
-    }
-
-    /// <summary>The outline of a type spread over files leaves out and counts the members of a file the step may not read.</summary>
-    [Fact]
-    public async Task Outline_OfATypeSpreadOverFiles_LeavesOutWhatTheReadRulesRefuse()
-    {
-        using var tree = await TreeAsync(
-            ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Sum()\n    {\n        return 1;\n    }\n}\n"),
-            ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return 2;\n    }\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => path != "src/Wide.B.cs");
-
-        var outline = (await AskAsync(tool, """{"op":"outline","symbol":"Demo.Wide"}""")).Text.Split('\n');
-
-        Assert.Equal(3, outline.Length);
-        Assert.Contains("member public int Sum() | src/Wide.A.cs:5-8", outline[1], StringComparison.Ordinal);
-        Assert.Equal("1 node(s) left out: in files your reads do not reach", outline[2]);
-    }
-
-    /// <summary><c>wholeFile</c> says the narrowing of reads is lifted for its file, with why.</summary>
-    [Fact]
-    public async Task WholeFile_SaysTheNarrowingIsLifted_WithWhy()
-    {
-        using var tree = await TreeAsync();
-
-        var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"wholeFile","path":"src/Geometry.cs","reason":"to follow the whole flow"}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Geometry.cs' for the rest of this step: to follow the whole flow"), (answer.Outcome, answer.Text));
-    }
-
-    /// <summary>
-    /// <c>pack</c> gives a page of the step's context pack as the pack laid it, whole, when it was made - page 1 the page a
-    /// step that pushes its pack holds in its first message - a page past the last refused with how many there are, and
-    /// the description says it gives the pack from page 1; <c>changes</c> gives a page of
-    /// the codebase changes the step was told, and says where it was told none; each needs its page, and neither is given
-    /// a step whose operations do not hold it.
-    /// </summary>
-    [Fact]
-    public async Task ThePackAndChangesOps_GiveTheirTextsPages_AndRefuseAPagePastTheLast()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var made = CodebaseContextPack.Make(queries, new ContextPackRequest("`Demo.Geometry.Total` and `Demo.Geometry.Twice`", _ => true) { Tokens = 150 });
-        var tool = Tool(tree, queries, pack: () => made.Paged);
-        var ops = CodebaseGraphTool.Operations(write: false, narrow: false, pack: true, changes: true);
-
-        var second = await AskAsync(tool, """{"op":"pack","page":2}""", ops);
-        var first = await AskAsync(tool, """{"op":"pack","page":1}""", ops);
-        var pages = CodebaseContextPackTests.Pages(made);
-        var past = await AskAsync(tool, $$"""{"op":"pack","page":{{pages.Count + 1}}}""", ops);
-        var unpaged = await AskAsync(tool, """{"op":"pack"}""", ops);
-        var untold = await AskAsync(tool, """{"op":"changes","page":1}""", ops);
-        var ungiven = await AskAsync(tool, """{"op":"pack","page":2}""", CodebaseGraphTool.Operations(write: false, narrow: false));
-
-        Assert.True(made.More, made.Text);
-        Assert.Equal((GraphToolOutcome.Answered, made.Page(2)!.Text), (second.Outcome, second.Text));
-        Assert.StartsWith("codebase graph: context pack page 2\n", second.Text, StringComparison.Ordinal);
-        Assert.Equal(made.Text, first.Text);
-        Assert.Equal((GraphToolOutcome.Usage, $"page {pages.Count + 1} of 'pack': it has {pages.Count} page{(pages.Count == 1 ? string.Empty : "s")} (1 to {pages.Count})"), (past.Outcome, past.Text));
-        Assert.Equal((GraphToolOutcome.Usage, "op 'pack' needs page: which page of the answer to give, from 1; the first where it is left out."), (unpaged.Outcome, unpaged.Text));
-        Assert.Equal((GraphToolOutcome.Usage, "this step was given no codebase changes to page"), (untold.Outcome, untold.Text));
-        Assert.Equal(GraphToolOutcome.Usage, ungiven.Outcome);
-        Assert.StartsWith("op 'pack' is not one this step may use: find, node, related, outline, around, impact, body", ungiven.Text, StringComparison.Ordinal);
-        Assert.Contains("pack - a page of your task's context pack - the part of the graph your task and the work before it reach - best first, from page 1 (where your first message holds a codebase part, that is page 1), its last line saying how to ask for the next", CodebaseGraphTool.Description(ops), StringComparison.Ordinal);
-        Assert.Contains("\"pack\"", CodebaseGraphTool.Schema(ops), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A <c>pack</c> answer's facts list the nodes of the page it gave - every line's node, each once, in the page's order -
-    /// and no node as asked, served or edited, for a line of a node is no use of it; its call line carries them, so the
-    /// step's figures can weigh the pages it pulled. A page past the last, a <c>changes</c> page and every other answer
-    /// list none, and their lines carry none. Red with the pack's answer given no facts, or its nodes said as asked. A pack's
-    /// page past the first is said as the one answer the pack is, by the key a kept answer of no inputs is under, as a
-    /// run's account counts it; its first page and a page past its last say none - and a <c>changes</c> page past the
-    /// first alike, under its own operation's name (red where its key is made of the call's input, its page with it, or
-    /// under another operation's name).
-    /// </summary>
-    [Fact]
-    public async Task APacksAnswer_ListsThePagesNodes_AsNoUseOfThem_AndNoOtherAnswerLists()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var made = CodebaseContextPack.Make(queries, new ContextPackRequest("`Demo.Geometry.Total` and `Demo.Geometry.Twice`", _ => true) { Tokens = 150 });
-        var told = new GraphTextPages([new GraphTextLine(null, "member Demo.Geometry.Total moved", made.Nodes[0])], 150, number => $"codebase changes page {number}", _ => null);
-        var tool = Tool(tree, queries, pack: () => made.Paged, changes: () => told);
-        var ops = CodebaseGraphTool.Operations(write: false, narrow: false, pack: true, changes: true);
-
-        var first = await AskAsync(tool, """{"op":"pack","page":1}""", ops);
-        var second = await AskAsync(tool, """{"op":"pack","page":2}""", ops);
-        var past = await AskAsync(tool, $$"""{"op":"pack","page":{{made.Pages!.Value + 1}}}""", ops);
-        var changes = await AskAsync(tool, """{"op":"changes","page":1}""", ops);
-        var find = await AskAsync(tool, """{"op":"find","query":"Total"}""", ops);
-        var many = new GraphTextPages(Enumerable.Range(0, 80).Select(at => new GraphTextLine(null, $"member Demo.Geometry.M{at} moved")), 150, number => $"codebase changes page {number}", _ => null);
-        var moreChanges = await AskAsync(Tool(tree, queries, pack: () => made.Paged, changes: () => many), """{"op":"changes","page":2}""", ops);
-
-        // Each page's nodes, read off its own lines: a line that lists no node aside, a node listed once.
-        List<string> NodesOn(int page) => [.. made.Page(page)!.Lines.Select(line => line.Id).OfType<string>().Distinct(StringComparer.Ordinal)];
-
-        Assert.True(made.More, made.Text);
-        Assert.Equal(GraphToolOutcome.Answered, second.Outcome);
-        Assert.Equal(made.Nodes, first.Facts.Listed);
-        Assert.Equal(NodesOn(2), second.Facts.Listed);
-        Assert.NotEmpty(second.Facts.Listed);
-        Assert.All(second.Facts.Listed, id => Assert.Contains($"{queries.Card(id).Handle} ", second.Text, StringComparison.Ordinal));
-
-        // A pack lists each node once: no page lists one another page did.
-        Assert.Empty(first.Facts.Listed.Intersect(second.Facts.Listed, StringComparer.Ordinal));
-
-        // Listed is no use: nothing asked, served or edited, on the answer or its line.
-        Assert.Equal(GraphToolFacts.None with { Listed = second.Facts.Listed }, second.Facts);
-        var line = GraphCallLine.Of("pack", second);
-        Assert.Equal(second.Facts.Listed, line.Listed);
-        Assert.Empty(line.Asked);
-        Assert.Empty(line.Served);
-        Assert.Empty(line.Edited);
-
-        // The pack's page past the first is a page of its one answer; its first page and a page past its last are none.
-        Assert.Equal((null, new DssHarness.Core.Agents.GraphPageAsk("pack", GraphPageStore.KeyOf("pack", new JsonObject()), 2), null), (first.PageOf, second.PageOf, past.PageOf));
-        Assert.True(many.Count > 1, many.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
-        Assert.Equal((GraphToolOutcome.Answered, null, new DssHarness.Core.Agents.GraphPageAsk("changes", GraphPageStore.KeyOf("changes", new JsonObject()), 2)), (moreChanges.Outcome, changes.PageOf, moreChanges.PageOf));
-
-        // None lists where no pack page was given: past the last, a changes page, any other answer.
-        Assert.Equal((GraphToolOutcome.Usage, GraphToolFacts.None), (past.Outcome, past.Facts));
-        Assert.Equal((GraphToolOutcome.Answered, GraphToolFacts.None), (changes.Outcome, changes.Facts));
-        Assert.Empty(find.Facts.Listed);
-        Assert.Null(GraphCallLine.Of("changes", changes).Listed);
-        Assert.Null(GraphCallLine.Of("find", find).Listed);
-    }
-
-    /// <summary>
-    /// <c>map</c> gives a page of the repository map the run keeps, from where the store kept it, from page 1 - the page a
-    /// step at map is pushed - each page after it the map's own; a page past the last refused with how many there are; a page the disk will not
-    /// give back said with why; a run given no map said; and the operation is not given a step whose operations do not
-    /// hold it - given wherever there is a map, one of a single page among them, and never where there is none. A map's
-    /// page past the first is said as the one answer the map is, under its own operation's name, as a run's account counts
-    /// it (red where its key is made of the call's input, its page with it, or under another operation's name); its first
-    /// page and a page past its last say none.
-    /// </summary>
-    [Fact]
-    public async Task TheMapOp_GivesTheRunsMapPages_AndRefusesAPagePastTheLast()
-    {
-        using var tree = await TreeAsync();
-        var layout = CodebaseGraphTree.RecordLess(new HarnessLayout(tree.Tree, tree.Tree), "run");
-        var store = tree.Harness.OrchestrationStore;
-        var (pages, meta) = CodebaseRepositoryMap.Make(await QueriesAsync(tree), "the pack of the shapes", 80);
-
-        Assert.True(pages.Count > 1, string.Join('\n', pages));
-
-        var (_, kept) = store.MapOnce(layout, reads: null, () => (pages, meta), TestContext.Current.CancellationToken);
-        var tool = Tool(tree, await QueriesAsync(tree), map: page => store.MapPage(layout, reads: null, kept, page));
-        var given = Tool(tree, await QueriesAsync(tree), map: null);
-        var ops = CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: kept);
-
-        var second = await AskAsync(tool, """{"op":"map","page":2}""", ops);
-        var first = await AskAsync(tool, """{"op":"map","page":1}""", ops);
-        var past = await AskAsync(tool, $$"""{"op":"map","page":{{pages.Count + 1}}}""", ops);
-        var none = await AskAsync(given, """{"op":"map","page":2}""", ops);
-        var ungiven = await AskAsync(tool, """{"op":"map","page":2}""", CodebaseGraphTool.Operations(write: false, narrow: false));
-        File.Delete(layout.GraphMapPageFileOf(reads: null, pages.Count));
-        var lost = await AskAsync(tool, $$"""{"op":"map","page":{{pages.Count}}}""", ops);
-
-        Assert.Equal(pages.Count, kept);
-        Assert.Equal((GraphToolOutcome.Answered, pages[1]), (second.Outcome, second.Text));
-        Assert.Equal(pages[0], first.Text);
-        Assert.Equal((null, new DssHarness.Core.Agents.GraphPageAsk("map", GraphPageStore.KeyOf("map", new JsonObject()), 2), null), (first.PageOf, second.PageOf, past.PageOf));
-        Assert.Equal((GraphToolOutcome.Usage, $"page {pages.Count + 1} of 'map': it has {pages.Count} pages (1 to {pages.Count})"), (past.Outcome, past.Text));
-        Assert.Equal((GraphToolOutcome.Usage, "this run was given no repository map to page"), (none.Outcome, none.Text));
-        Assert.Equal(GraphToolOutcome.Usage, lost.Outcome);
-        Assert.StartsWith($"the repository map's page {pages.Count} could not be read: ", lost.Text, StringComparison.Ordinal);
-        Assert.Equal(GraphToolOutcome.Usage, ungiven.Outcome);
-        Assert.StartsWith("op 'map' is not one this step may use: find, node, related, outline, around, impact, body", ungiven.Text, StringComparison.Ordinal);
-
-        // Offered wherever there is a map, one of a single page too - nothing given the tool is pushed its page 1 - and
-        // never where there is none.
-        Assert.Contains(GraphOp.Map, CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: 1));
-        Assert.DoesNotContain(GraphOp.Map, CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: 0));
-        Assert.Contains("map - a page of the repository map - the tree at a glance: its projects and top directories, then its most central declarations - from page 1, its last line saying where the rest is", CodebaseGraphTool.Description(ops), StringComparison.Ordinal);
-        Assert.Contains("\"map\"", CodebaseGraphTool.Schema(ops), StringComparison.Ordinal);
-    }
-
-    /// <summary>The description a step is given names only its operations, each with its page's bound, and the pages every answer holds.</summary>
-    [Fact]
-    public void TheDescriptionAStepIsGiven_NamesOnlyItsOperations()
-    {
-        var reading = CodebaseGraphTool.Description(CodebaseGraphTool.Operations(write: false, narrow: false));
-        var writing = CodebaseGraphTool.Description(CodebaseGraphTool.Operations(write: true, narrow: true));
-
-        Assert.Contains("find - which nodes have this name? those whose name holds the whole of it: the name itself, then one that begins with it, then one with it inside; where none does, those that hold every word of it - 20 a page", reading, StringComparison.Ordinal);
-        Assert.Contains("every answer of a read is pages of whole entries, a line wider than a page given in pieces marked …: one of more than one page starts with the line 'page k of n' and any page is asked for with page, from 1; an answer with no header holds all of it", reading, StringComparison.Ordinal);
-        Assert.DoesNotContain("offset", reading, StringComparison.Ordinal);
-        Assert.DoesNotContain("edit -", reading, StringComparison.Ordinal);
-        Assert.DoesNotContain("wholeFile -", reading, StringComparison.Ordinal);
-        Assert.Contains("edit - a node's lines replaced where the hash you give is its hash now; wholeFile", writing, StringComparison.Ordinal);
-        Assert.Contains("related - what does one relation reach from it? one hop off, what calls, uses, references, reads, includes or tests it is given at each line with its code, as node gives it; the rest, and further hops, by distance, 60 a page - path keeps one file's or directory's. node and related take a declaration outside the repository too, by its name - System.IO.Directory.EnumerateFiles, msvcrt.getwch", reading, StringComparison.Ordinal);
-        Assert.Contains("body - what are its lines? the lines of the nodes you name, read fresh and numbered, 600 lines a page", reading, StringComparison.Ordinal);
-
-        // Each navigation operation by the question it answers, and when it beats reading and searching files.
-        Assert.Contains("; outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations; with neither, the repository's; 400 a page; around - where does this node stand? what it is declared in - file, namespace, type - its siblings, its members, the declarations just before and after it, its callers and callees, 15 of each a page; impact - what does changing it reach? what calls or makes it at every distance - of a type, any member of it -, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, 60 of each a page - path keeps one file's or directory's; body - ", reading, StringComparison.Ordinal);
-        Assert.EndsWith(". Each link of a file its language's own resolver binds - its compiler or type checker - is a reference that resolver bound, never a name, and node's answer says what of a node it could not bind, with why: a doubt, which may reach what no link names. Where nothing is bound for what you ask and the graph is not sure, the answer adds text: lines that hold the name. Ask before reading or searching files: one call of outline, around or impact answers what takes many file reads and searches, and you then read only the lines it names.", reading, StringComparison.Ordinal);
-        Assert.EndsWith(" Ask before reading or searching files: one call of outline, around or impact answers what takes many file reads and searches, and you then read only the lines it names.", writing, StringComparison.Ordinal);
-        Assert.Contains("; sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, 60 places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with one line naming what the languages of its files do not see, 'help codebase-graph-languages' saying each. Every node is named", reading, StringComparison.Ordinal);
-        Assert.Contains("\"data\"", CodebaseGraphTool.Schema(CodebaseGraphTool.Operations(write: false, narrow: false)), StringComparison.Ordinal);
-        Assert.Contains("wholeFile - lifts the narrowing of reads for one file", writing, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A node that only moved since the view was read - lines put above it - is edited where it stands now: the hash the
-    /// agent saw is its hash still, and the file is checked again before it is written, so no other lines are touched.
-    /// </summary>
-    [Fact]
-    public async Task Edit_OfANodeThatOnlyMoved_IsWrittenWhereItStandsNow()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var moved = "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
-        tree.Write("src/Geometry.cs", moved);
-
-        var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"#aac0401c","text":"    public static double Twice(IShape shape) => 2 * Total([shape]);"}""");
-        var lines = CodeFileText.Lines(File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-
-        Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
-        Assert.Matches("^edited 'Demo\\.Geometry\\.Twice' in 'src/Geometry\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:18-18 #", answer.Text);
-        Assert.Equal(["// moved", "// down", "namespace Demo;"], lines.Take(3));
-        Assert.Equal("    public static double Twice(IShape shape) => 2 * Total([shape]);", lines[17]);
-        Assert.Equal("        return sum;", lines[14]);
-    }
-
-    /// <summary>A node that moved and changed is refused with its fresh span and hash, as the file stands now.</summary>
-    [Fact]
-    public async Task Edit_OfANodeThatMovedAndChanged_IsRefusedWithItsFreshSpan()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var changed = "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).Replace("Total([shape, shape])", "Total([shape])", StringComparison.Ordinal);
-        tree.Write("src/Geometry.cs", changed);
-
-        var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"x"}""");
-
-        Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
-        Assert.Matches("^'Demo\\.Geometry\\.Twice' changed since you saw it \\(#aac0401c, now #[0-9a-f]{8}, lines 18-21\\): read it again and edit with the new hash\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:18-21 #", answer.Text);
-        Assert.Equal(changed, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
-    }
-
-    /// <summary>
-    /// An edit whose new lines no longer declare its node says what they hold - and only what they hold, the declarations
-    /// after it moved up out of the range - or that they are none; and a tool that cannot check its view again edits nothing.
-    /// </summary>
-    [Fact]
-    public async Task Edit_ThatNoLongerDeclaresItsNode_SaysWhatTheNewLinesHold()
-    {
-        using var tree = await TreeAsync();
-        var queries = await QueriesAsync(tree);
-        var total = ((GraphResolve.Found)queries.Resolve("Total")).Card;
-        var unchecked_ = await AskAsync(Tool(tree, queries, sync: false), $$"""{"op":"edit","symbol":"Total","hash":"{{total.Hash}}","text":"x"}""");
-        var tool = Tool(tree, queries);
-
-        var renamed = await AskAsync(tool, $$"""{"op":"edit","symbol":"Total","hash":"{{total.Hash}}","text":"    public static double Sum(IShape[] shapes) => 0;"}""");
-        var twice = ((GraphResolve.Found)tool.Queries.Resolve("Twice")).Card;
-        var emptied = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{twice.Hash}}","text":""}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "edit is not run here: it needs the step's view, which this tool cannot check again"), (unchecked_.Outcome, unchecked_.Text));
-        // Twice still calls Total, which the new lines no longer declare: the file holds a call its compiler binds to nothing.
-        Assert.Matches("^edited 'Demo\\.Geometry\\.Total' in 'src/Geometry\\.cs'; the file's later declarations moved 9 line\\(s\\) up\nthe new lines no longer declare 'Demo\\.Geometry\\.Total'; they hold:\n  [0-9a-f]{6} member public static double Sum\\(IShape\\[\\] shapes\\) \\| src/Geometry\\.cs:5-5 #[0-9a-f]{8} \\| dynamic$", renamed.Text);
-        Assert.EndsWith("\nthe new lines are none: 'Demo.Geometry.Twice' is gone from 'src/Geometry.cs'", emptied.Text, StringComparison.Ordinal);
-        Assert.DoesNotContain("Twice", File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")), StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A whole file is no declaration: its body is served with its lines and no hash, never said changed nor checked again,
-    /// and one past the bytes a view of the runtime once held is read whole as any other: a body reads its file whatever it holds.
-    /// </summary>
-    [Fact]
-    public async Task Body_OfAWholeFile_HasNoHash_AndOnePastTheViewsBoundIsReadWhole()
-    {
-        using var tree = await TreeAsync(("big.txt", new string('a', 1023) + "\n"));
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries);
-        File.AppendAllText(Path.Combine(tree.Tree, "big.txt"), new string('b', 16 * 1024 * 1024) + "\n");
-
-        var zoo = (await AskAsync(tool, """{"op":"body","symbols":["docs/zoo.txt"]}""")).Text;
-        var large = (await AskAsync(tool, """{"op":"body","symbols":["big.txt"]}""")).Text;
-
-        Assert.Matches("^[0-9a-f]{6} docs/zoo\\.txt docs/zoo\\.txt:1-1\n1\tAn Okapi grazes here\\.$", zoo);
-        Assert.Same(queries, tool.Queries);
-        Assert.Matches("^[0-9a-f]{6} big\\.txt big\\.txt:1-1\n1\ta{1023}(\n|$)", large);
-        Assert.DoesNotContain("is not read", large, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A type spread over files is served by its own file's lines: a member another file declares leaves no gap in them, and
-    /// a <c>path:line</c> names what that file declares there.
-    /// </summary>
-    [Fact]
-    public async Task APartialType_IsServedAndFoundByEachFilesOwnLines()
-    {
-        using var tree = await TreeAsync(
-            ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    private int _one = 1;\n    private int _two = 2;\n    private int _three = 3;\n    private int _four = 4;\n    private int _five = 5;\n\n    public int Sum()\n    {\n        return _one;\n    }\n}\n"),
-            ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return _two;\n    }\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var body = (await AskAsync(tool, """{"op":"body","symbols":["Demo.Wide"]}""")).Text;
-        var other = (await AskAsync(tool, """{"op":"node","symbol":"src/Wide.B.cs:6"}""")).Text;
-
-        Assert.Contains("\n6\t    private int _two = 2;\n7\t    private int _three = 3;\n", body, StringComparison.Ordinal);
-        Assert.Contains("lines 12-14, a member's body, left out", body, StringComparison.Ordinal);
-        Assert.DoesNotContain("lines 6-8", body, StringComparison.Ordinal);
-        Assert.StartsWith("member public int Other() | src/Wide.B.cs:5-8 #", other[(other.IndexOf(' ', StringComparison.Ordinal) + 1)..], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A walk asked deeper than the graph goes ends where a hop reaches nothing new, and a cycle is walked once: a node it
-    /// reached is never reached again, whatever depth is asked.
-    /// </summary>
-    [Fact]
-    public async Task AWalk_ReachesEachNodeOnce_AndEndsWhereAHopReachesNothingNew_HoweverDeepAsked()
-    {
-        using var tree = await TreeAsync(("src/Ring.cs", "namespace Demo.Rings;\n\npublic static class Ring\n{\n    public static void A()\n    {\n        B();\n    }\n\n    public static void B()\n    {\n        C();\n    }\n\n    public static void C()\n    {\n        A();\n        B();\n    }\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var ring = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Rings.Ring.A","relation":"callees","depth":1000000}""")).Text.Split('\n');
-
-        Assert.Equal(2, ring.Length);
-        Assert.StartsWith("1: ", ring[0], StringComparison.Ordinal);
-        Assert.Contains(" void B()", ring[0], StringComparison.Ordinal);
-        Assert.StartsWith("2: ", ring[1], StringComparison.Ordinal);
-        Assert.Contains(" void C()", ring[1], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// <c>find</c> ranks a whole qualified name, then a simple name, then a prefix, and a name that is a whole qualified name and another's
-    /// simple name names the first; words no name holds whole are matched all of them, never one alone.
-    /// </summary>
-    [Fact]
-    public async Task Find_RanksAQualifiedName_ThenASimpleName_ThenAPrefix_ThenEveryWord()
-    {
-        using var tree = await TreeAsync(("src/Rank.cs", "public class Board\n{\n    public int Rank() => 1;\n}\n\npublic class Rank\n{\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var rank = (await AskAsync(tool, """{"op":"find","query":"Rank"}""")).Text.Split('\n');
-        var total = (await AskAsync(tool, """{"op":"find","query":"Total"}""")).Text.Split('\n');
-        var geometry = (await AskAsync(tool, """{"op":"find","query":"Geometry"}""")).Text.Split('\n');
-        var words = (await AskAsync(tool, """{"op":"find","query":"area circle"}""")).Text.Split('\n');
-        var named = (await AskAsync(tool, """{"op":"node","symbol":"Rank"}""")).Text;
-
-        Assert.Contains("type public class Rank | src/Rank.cs:6-8", rank[0], StringComparison.Ordinal);
-        Assert.Contains("member public int Rank() | src/Rank.cs:3-3", rank[1], StringComparison.Ordinal);
-        Assert.StartsWith("c9e2b2 member public static double Total(", total[0], StringComparison.Ordinal);
-        Assert.StartsWith("3ab07d member public void TotalAddsAreas()", total[1], StringComparison.Ordinal);
-        Assert.Contains("type public static class Geometry", geometry[0], StringComparison.Ordinal);
-        Assert.Contains("type public sealed class GeometryTests", geometry[1], StringComparison.Ordinal);
-        Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", Assert.Single(words), StringComparison.Ordinal);
-        Assert.Contains("type public class Rank | src/Rank.cs:6-8", named.Split('\n')[0], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A name that is there is answered with the names that hold the whole of it, its words in their order however the query parts them, and with no other:
-    /// neither a name of one of its words, nor a member of the type it names, nor one that holds its letters across its words. Red where any one word
-    /// matches: every node of a repository named for it is then an answer.
-    /// </summary>
-    [Theory]
-    [InlineData("CheckoutGraph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
-    [InlineData("checkoutgraph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
-    [InlineData("checkout graph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
-    [InlineData("checkout_graph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
-    [InlineData("graph checkout", "GraphCheckout")]
-    [InlineData("CheckoutGraph.Open", "Open")]
-    [InlineData("CheckoutGraph::Open", "Open")]
-    [InlineData("Graph12", "Graph12 Graph123")]
-    [InlineData("tests checkout", "CheckoutGraphTests")]
-    [InlineData("checkout okapi", null)]
-    public async Task Find_OfANameThatIsThere_GivesTheNamesThatHoldTheWholeOfIt(string query, string? names)
-    {
-        using var tree = await TreeAsync(("src/Carts.cs", string.Concat("CheckoutGraph GraphCheckout CheckoutGraphTests NoCheckoutGraphHere Checkout Graph Graph12 Graph123 PrecheckoutGraphs".Split(' ')
-            .Select(name => name == "CheckoutGraph" ? "public class CheckoutGraph\n{\n    public void Open()\n    {\n    }\n}\n" : $"\npublic class {name}\n{{\n}}\n"))));
-        var queries = await QueriesAsync(tree);
-
-        Assert.Equal(names?.Split(' ') ?? [], queries.Find(query, null, null, int.MaxValue, 0).Cards.Select(card => card.Name));
-    }
-
-    /// <summary>Two nodes <c>find</c> scores alike are told apart by how near the step's work each is, where the tool is given that, before their ids.</summary>
-    [Fact]
-    public async Task Find_BreaksATie_ByTheNearnessItIsGiven()
-    {
-        using var tree = await TreeAsync(("src/A.cs", "public class A\n{\n    public void Go()\n    {\n    }\n}\n"), ("src/B.cs", "public class B\n{\n    public void Go()\n    {\n    }\n}\n"));
-        var queries = await QueriesAsync(tree);
-
-        var plain = (await AskAsync(Tool(tree, queries), """{"op":"find","query":"Go"}""")).Text.Split('\n');
-        var near = (await AskAsync(Tool(tree, queries, near: new GraphNearness([], path => path == "src/B.cs", [], [], [])), """{"op":"find","query":"Go"}""")).Text.Split('\n');
-
-        Assert.Contains("| src/A.cs:3-5", plain[0], StringComparison.Ordinal);
-        Assert.Contains("| src/B.cs:3-5", near[0], StringComparison.Ordinal);
-        Assert.Contains("| src/A.cs:3-5", near[1], StringComparison.Ordinal);
-    }
-
-    /// <summary>A declaration spread over a prototype and a definition is spoken for by the one with a body, wherever the prototype sorts.</summary>
-    [Fact]
-    public async Task ADeclarationWithABody_SpeaksForItsPrototypes()
-    {
-        using var tree = await TreeAsync(("inc/f.h", "int f(int x);\n"), ("src/f.c", "#include \"f.h\"\n\nint f(int x)\n{\n    return x;\n}\n"), ("docs/three.txt", "a\nb\nc\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var f = (await AskAsync(tool, """{"op":"node","symbol":"f"}""")).Text;
-        var three = (await AskAsync(tool, """{"op":"node","symbol":"docs/three.txt"}""")).Text;
-
-        Assert.Contains(" | src/f.c:3-6 #", f.Split('\n')[0], StringComparison.Ordinal);
-        Assert.Contains(" | docs/three.txt:1-3", three, StringComparison.Ordinal);
-    }
-
-    /// <summary><c>find</c> splits a name at the last capital of a run a small letter follows: <c>IShape</c> is found by <c>shape</c>.</summary>
-    [Fact]
-    public async Task Find_SplitsANamesCapitalRuns_IntoWords()
-    {
-        using var tree = await TreeAsync(("src/Parse.cs", "namespace Demo;\n\npublic static class XMLParser\n{\n}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var shape = (await AskAsync(tool, """{"op":"find","query":"shape","kind":"type"}""")).Text.Split('\n');
-        var parser = (await AskAsync(tool, """{"op":"find","query":"xml parser"}""")).Text.Split('\n');
-
-        Assert.Contains("type public interface IShape | src/Shapes.cs:4-7", shape[0], StringComparison.Ordinal);
-        Assert.Contains("type public static class XMLParser | src/Parse.cs:3-5", parser[0], StringComparison.Ordinal);
-    }
-
-    /// <summary>A file named with backslashes, as a path typed on Windows is, is the file the view holds.</summary>
-    [Fact]
-    public async Task APathWithBackslashes_IsTheFileTheViewHolds()
-    {
-        using var tree = await TreeAsync();
-
-        var outline = (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"outline","path":"src\\Shapes.cs"}""")).Text;
-
-        Assert.StartsWith("outline of src/Shapes.cs (6 declaration(s)):", outline, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// Where the graph bound nothing for what was asked and is not sure - a node in a <c>dynamic</c> or generated file, one that names what
-    /// nothing declares, a name the view does not hold - the answer adds the lines that hold the name, 20 a page, and none where it gives an edge
-    /// or a body, saying how many more there were and what it
-    /// did not read, each line cut whole within its bound; a path or a <c>path:line</c> is searched for by no word.
-    /// </summary>
-    [Fact]
-    public async Task TheTextSearch_IsAddedWhereNothingIsBoundForWhatWasAsked_SayingWhatItLeftOut()
-    {
-        var many = string.Concat(Enumerable.Range(1, 6).Select(at => $"public sealed class G{at}\n{{\n    public void Go()\n    {{\n    }}\n}}\n\n"));
-        using var tree = await TreeAsync(
-            ("src/Loose.cs", "namespace Demo;\n\npublic static class Loose\n{\n    public static void Fly(dynamic bird)\n    {\n        bird.Flap();\n        Geometry.Twice(bird);\n    }\n\n    public static void Rest()\n    {\n    }\n}\n"),
-            ("src/Lost.cs", "namespace Demo;\n\npublic static class Lost\n{\n    public static void Wander()\n    {\n        Vanished();\n    }\n}\n"),
-            ("src/Many.cs", "namespace Demo.Many;\n\n" + many + "public static class Asker\n{\n    public static void Ask()\n    {\n        Go();\n    }\n}\n"),
-            ("docs/herd.txt", string.Concat(Enumerable.Range(1, 24).Select(at => $"Gnu number {at}.\n")) + "Gnu " + new string('x', 195) + "\U0001F600 and on\nA BGnu is no gnu.\nGnus are many.\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var dynamic = (await AskAsync(tool, """{"op":"node","symbol":"Fly"}""")).Text;
-        var external = (await AskAsync(tool, """{"op":"node","symbol":"Wander"}""")).Text;
-        var unresolved = (await AskAsync(tool, """{"op":"node","symbol":"Ask"}""")).Text;
-        var generated = (await AskAsync(tool, """{"op":"node","symbol":"Demo.Generated.Square"}""")).Text;
-        var candidateCaller = (await AskAsync(tool, """{"op":"node","symbol":"51b3dd"}""")).Text;
-        var dynamicCaller = (await AskAsync(tool, """{"op":"node","symbol":"Twice"}""")).Text;
-        var reachedDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callers"}""")).Text;
-        var fromDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Fly","relation":"callees"}""")).Text;
-        var fromCandidates = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers"}""")).Text;
-        var bodyDynamic = (await AskAsync(tool, """{"op":"body","symbols":["Fly"]}""")).Text;
-        var reachedByCandidates = (await AskAsync(tool, """{"op":"related","symbol":"51b3dd","relation":"callers"}""")).Text;
-        var reachedExternal = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callees"}""")).Text;
-        var sure = (await AskAsync(tool, """{"op":"node","symbol":"Circle"}""")).Text;
-        var sureRelated = (await AskAsync(tool, """{"op":"related","symbol":"Circle","relation":"implementations"}""")).Text;
-        var gone = (await AskAsync(tool, """{"op":"body","symbols":["Demo.Nope"]}""")).Text;
-        var goneRelated = (await AskAsync(tool, """{"op":"related","symbol":"Nope","relation":"callers"}""")).Text;
-        var noLine = (await AskAsync(tool, """{"op":"node","symbol":"src/Missing.cs:3"}""")).Text;
-        var noRootLine = (await AskAsync(tool, """{"op":"node","symbol":"Missing.cs:3"}""")).Text;
-
-        var restDynamic = (await AskAsync(tool, """{"op":"node","symbol":"Rest"}""")).Text;
-        var toDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Fly","relation":"callers"}""")).Text;
-
-        // Nothing is bound for what was asked, and its file holds a place its compiler could not bind.
-        Assert.Contains("\ntext: lines that hold 'Rest' (whole word, same case)\n  src/Loose.cs:11 public static void Rest()", restDynamic, StringComparison.Ordinal);
-        Assert.StartsWith("no node is callers of 'Demo.Loose.Fly'\ntext: lines that hold 'Fly' (whole word, same case)\n  src/Loose.cs:5 public static void Fly(dynamic bird)", toDynamic, StringComparison.Ordinal);
-        Assert.EndsWith(" | 0 caller(s), 1 callee(s), dynamic", dynamic.Split('\n')[0], StringComparison.Ordinal);
-        Assert.Contains("\ntext: lines that hold 'Wander' (whole word, same case)\n  src/Lost.cs:5 public static void Wander()", external, StringComparison.Ordinal);
-        Assert.Contains("\ntext: lines that hold 'Ask' (whole word, same case)\n  src/Many.cs:", unresolved, StringComparison.Ordinal);
-        Assert.Contains("\ntext: lines that hold 'Square' (whole word, same case)\n  src/Shapes.g.cs:4 public sealed class Square", generated, StringComparison.Ordinal);
-
-        // An edge is given, or a body: no line of text, whatever else of the node or of what it reaches the graph is not sure of.
-        Assert.All([dynamic, candidateCaller, dynamicCaller, reachedDynamic, fromDynamic, fromCandidates, bodyDynamic, reachedByCandidates, reachedExternal], answer => Assert.DoesNotContain("text:", answer, StringComparison.Ordinal));
-        Assert.StartsWith("callers of 'Demo.Circle.Area': 1 reference(s) in 1 file(s): src/ 1\nsrc/Geometry.cs\n  c9e2b2 Geometry.Total | through Demo.IShape.Area\n    10 sum += shape.Area();", reachedByCandidates, StringComparison.Ordinal);
-        Assert.StartsWith("1: c9e2b2 member public static double Total", reachedExternal, StringComparison.Ordinal);
-        Assert.DoesNotContain("text:", sure, StringComparison.Ordinal);
-        Assert.DoesNotContain("text:", sureRelated, StringComparison.Ordinal);
-        Assert.StartsWith("'Demo.Nope' is not a node the view holds\ntext: no line holds 'Nope' (whole word, same case)", gone, StringComparison.Ordinal);
-        Assert.StartsWith("'Nope' is not a node the view holds\ntext: no line holds 'Nope' (whole word, same case)", goneRelated, StringComparison.Ordinal);
-        Assert.Equal("'src/Missing.cs:3' is not a node the view holds", noLine);
-        Assert.Equal("'Missing.cs:3' is not a node the view holds", noRootLine);
-
-        // The text search's hits are all entries of the answer, paged at its own bound: nothing left out, and the files
-        // it did not read said at the answer's end.
-        var herd = (await AskAsync(tool, """{"op":"find","query":"Gnu"}""")).Text.Split('\n');
-        var herdLast = (await AskAsync(tool, """{"op":"find","query":"Gnu","page":2}""")).Text.Split('\n');
-
-        Assert.Equal(["page 1 of 2 · 25 results · ask again with page: 2 for the next", "no node matched", "text: lines that hold 'Gnu' (whole word, same case)"], herd[..3]);
-        Assert.Equal(CodebaseGraphTool.TextHits, herd.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
-        Assert.Equal("page 2 of 2 · the last", herdLast[0]);
-        Assert.Equal("no node matched", herdLast[1]);
-        Assert.Equal("text: lines that hold 'Gnu' (whole word, same case)", herdLast[2]);
-        Assert.Equal(5, herdLast.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
-        Assert.Equal(25, herd.Concat(herdLast).Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
-        Assert.StartsWith("  docs/herd.txt:", herdLast[^1], StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A node of a file its compiler binds, whose code names only what is declared outside the repository, is sure: an answer that gives nothing of
-    /// it says so and adds no text. Red where what a compiler bound outside counts as unsure.
-    /// </summary>
-    [Fact]
-    public async Task AnEmptyAnswerOfANodeThatNamesOnlyWhatIsOutside_AddsNoText()
-    {
-        using var tree = await TreeAsync(("src/Env.cs", "namespace Demo;\n\npublic static class Env\n{\n    public static string? Home() => System.Environment.GetEnvironmentVariable(\"HOME\");\n}\n"));
-
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var answer = (await AskAsync(tool, """{"op":"related","symbol":"Home","relation":"callers"}""")).Text;
-
-        Assert.True(answer == "no node is callers of 'Demo.Env.Home'", $"{answer}\n{(await AskAsync(tool, """{"op":"node","symbol":"Home"}""")).Text}");
-    }
-
-    /// <summary>
-    /// A hit's line is given whole, however long: one wider than a page in pieces, a page each, every character of it given
-    /// and a character of two halves never split.
-    /// </summary>
-    [Fact]
-    public async Task ATextHitsLine_IsGivenWhole_InPiecesWhereItIsWiderThanAPage()
-    {
-        var wide = "Gnu " + string.Concat(Enumerable.Repeat("x\U0001F600", 15000)) + " and on";
-        using var tree = await TreeAsync(("docs/long.txt", "Gnu " + new string('x', 195) + "\U0001F600 and on\n"), ("docs/wide.txt", wide + "\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = await AskAsync(tool, """{"op":"find","query":"Gnu"}""");
-        var lines = new List<string>();
-
-        for (var page = 1; page <= first.Paging!.Pages; page++)
-        {
-            lines.AddRange((await AskAsync(tool, $$"""{"op":"find","query":"Gnu","page":{{page}}}""")).Text.Split('\n'));
-        }
-
-        var pieces = lines.SkipWhile(line => !line.StartsWith("  docs/wide.txt:1 ", StringComparison.Ordinal))
-            .Where(line => line.StartsWith("  docs/wide.txt:1 ", StringComparison.Ordinal) || (line.StartsWith('…') && line != "… the line goes on"))
-            .ToList();
-
-        Assert.Contains("  docs/long.txt:1 Gnu " + new string('x', 195) + "\U0001F600 and on", lines);
-        Assert.True(first.Paging.Pages > 1, "a line wider than a page took one page");
-        Assert.True(pieces.Count > 1, "a line wider than a page was not given in pieces");
-        Assert.Equal(
-            "  docs/wide.txt:1 " + wide,
-            string.Concat(pieces.Select((piece, at) => piece[(at == 0 ? 0 : 1)..(at == pieces.Count - 1 ? piece.Length : piece.Length - 1)])));
-        Assert.All(pieces, piece => Assert.False(char.IsHighSurrogate(piece[^1]) || char.IsLowSurrogate(piece[0]), "a character of two halves was split"));
-    }
-
-    /// <summary>A type's body keeps each member's signature line where the member's body opens on it - K&amp;R, an arrow, a property.</summary>
-    [Fact]
-    public async Task Body_OfAType_KeepsEachMembersSignature_WhereItsBodyOpensOnIt()
-    {
-        using var tree = await TreeAsync(("src/Kr.cs", "namespace Demo;\n\npublic class Kr {\n    public int One() {\n        return 1;\n    }\n\n    public int Two() => 2;\n\n    public int Three { get; } = 3;\n}\n"));
-
-        var body = (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"body","symbols":["Demo.Kr"]}""")).Text;
-
-        Assert.Contains("\n4\t    public int One() {\n      … lines 5-6, a member's body, left out; full: true gives them\n7\t\n8\t    public int Two() => 2;\n9\t\n10\t    public int Three { get; } = 3;\n11\t}", body, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A node spread over files is edited in the part its hash names, as that file's outline gave it - found again in that
-    /// file where it moved, never another file's part, and never a part in a file the step may not read - and a backslashed
-    /// <c>path:line</c> or file names what the view holds.
-    /// </summary>
-    [Fact]
-    public async Task APartsHash_NamesThePartAnEditReplaces_AndABackslashedPathNamesItsFile()
-    {
-        using var tree = await TreeAsync(
-            ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Sum()\n    {\n        return 1;\n    }\n}\n"),
-            ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return 2;\n    }\n}\n"));
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries);
-        var a = File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.A.cs"));
-        var outline = (await AskAsync(tool, """{"op":"outline","path":"src/Wide.B.cs"}""")).Text;
-        var hash = Regex.Match(outline, "type public partial class Wide \\| src/Wide\\.B\\.cs:3-9 #(?<hash>[0-9a-f]{8})").Groups["hash"].Value;
-        var unread = await AskAsync(Tool(tree, queries, mayRead: path => path != "src/Wide.B.cs"), $$"""{"op":"edit","symbol":"Demo.Wide","hash":"{{hash}}","text":"x"}""");
-        tree.Write("src/Wide.B.cs", "// moved\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.B.cs")));
-
-        var edited = await AskAsync(tool, $$"""{"op":"edit","symbol":"Demo.Wide","hash":"{{hash}}","text":"public partial class Wide\n{\n    public int Other() => 3;\n}"}""");
-        var byLine = (await AskAsync(tool, """{"op":"node","symbol":"src\\Shapes.cs:14"}""")).Text;
-        var byFile = (await AskAsync(tool, """{"op":"body","symbols":["docs\\zoo.txt"]}""")).Text;
-
-        Assert.Equal(8, hash.Length);
-        Assert.Equal(GraphToolOutcome.Answered, unread.Outcome);
-        Assert.StartsWith("'Demo.Wide' changed since you saw it", unread.Text, StringComparison.Ordinal);
-        Assert.Equal(GraphToolOutcome.Wrote, edited.Outcome);
-        Assert.Matches("^edited 'Demo\\.Wide' in 'src/Wide\\.B\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n[0-9a-f]{6} type public partial class Wide \\| src/Wide\\.B\\.cs:4-7 #", edited.Text);
-        Assert.Equal("// moved\nnamespace Demo;\n\npublic partial class Wide\n{\n    public int Other() => 3;\n}\n", File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.B.cs")));
-        Assert.Equal(a, File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.A.cs")));
-        Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", byLine, StringComparison.Ordinal);
-        Assert.Matches("^[0-9a-f]{6} docs/zoo\\.txt docs/zoo\\.txt:1-1\n1\tAn Okapi grazes here\\.$", byFile);
-    }
-
-    /// <summary>
-    /// A member the schema does not take - of the wrong type, an array holding other than texts, a relation none of the
-    /// choices - is a usage error, said in the schema's own words, as an agent's call meets them: the problem the schema a
-    /// step is given says of the same call, with what the member is - one owner of a member's words at both doors.
-    /// </summary>
-    [Theory]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":"2"}""", "$.depth: \"2\" is not an integer: how many hops, from 1; 1 where it is left out.")]
-    [InlineData("""{"op":"edit","symbol":"Twice","hash":"x","text":5}""", "$.text: 5 is not a string: the node's new lines.")]
-    [InlineData("""{"op":"body","symbols":["Twice",3]}""", "$.symbols[1]: 3 is not a string: the nodes to read, one or more, each a handle, an id or a name.")]
-    [InlineData("""{"op":"body","symbols":["Twice"],"full":"yes"}""", "$.full: \"yes\" is not a boolean: whether a type's members' bodies are given too.")]
-    [InlineData("""{"op":"related","symbol":"Total","relation":"siblings"}""", "$.relation: \"siblings\" is not one of \"callers\", \"callees\", \"derived\", \"implementations\", \"references\", \"tests\", \"includedBy\", \"styledBy\", \"styles\", \"bases\", \"overrides\", \"overriddenBy\", \"dispatchers\", \"users\", \"uses\", \"readers\", \"reads\", \"parts\", \"tested\": which edge to follow: callers, what calls or makes it, a member a type declares, or a member it overrides or answers; callees, what it calls; derived, the types built on it; implementations, what implements it or answers it for a type; references, what names or makes it, or a member it overrides or answers; tests, the tests that exercise it, a member a type declares, or a member it overrides or answers; includedBy, what imports it or takes it in; styledBy, the rules that style it; styles, what a rule styles; bases, the types it is built on; overrides, what it overrides; overriddenBy, what overrides it; dispatchers, the interface members it answers; users, what reads or writes it, a member a type declares, or a member it overrides or answers; uses, what it reads or writes; readers, what reads the file; reads, the files it reads; parts, the other parts of its declaration; tested, what a test exercises.")]
-    public async Task AMemberOfTheWrongType_IsRefusedWithAUsageLine(string input, string usage)
-    {
-        using var tree = await TreeAsync();
-        var ops = CodebaseGraphTool.Operations(write: true, narrow: true);
-
-        var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), input, ops);
-        var door = JsonSchemaSubset.Problems(JsonNode.Parse(CodebaseGraphTool.Schema(ops))!, JsonNode.Parse(input));
-
-        Assert.Equal((GraphToolOutcome.Usage, usage), (answer.Outcome, answer.Text));
-        Assert.StartsWith($"{Assert.Single(door)}: ", usage, StringComparison.Ordinal);
     }
 
     /// <summary>A file of one class: <c>Leaf</c>, called by <c>Center</c> alone; <c>Center</c>, called by every <c>M</c>; each <c>M</c> calling <c>Center</c> and its own <c>C</c>.</summary>
@@ -1831,490 +165,6 @@ public sealed partial class CodebaseGraphToolTests
     }
 
     internal static async Task<CodebaseGraphQueries> QueriesAsync(CodebaseGraphTree tree) => new((await tree.CheckAsync(null, null)).Read);
-
-    /// <summary>
-    /// The first page of an answer keeps its whole result under the digest of the graph it was computed on: a later page of
-    /// the same graph reads what was kept, and a page asked after the view moved to another digest is made again on it and
-    /// says so.
-    /// </summary>
-    [Fact]
-    public async Task ASecondPage_ReadsTheKeptResult_AndAMovedGraphRecountsAndSaysSo()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        using var pages = new TempDirectory();
-        var store = new GraphPageStore(Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem);
-        var tool = Tool(tree, await QueriesAsync(tree), pages: store);
-
-        var first = await AskAsync(tool, """{"op":"find","query":"M"}""");
-
-        Assert.Equal(1, first.Paging!.Page);
-        Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-
-        var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
-
-        Assert.Equal("page 2 of 2 · the last", second[0]);
-        Assert.Equal(10, second.Length - 1);
-
-        // A view moved to another digest - a file changed and the graph checked again - makes the answer again and says so.
-        tree.Write("src/Hub.cs", HubFile(31));
-        await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Hub.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken);
-
-        var recounted = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
-
-        Assert.Equal("page 2 of 2 · the last · the graph changed since page 1: pages recounted", recounted[0]);
-        Assert.Equal(11, recounted.Length - 1);
-
-        // A page of the answer made again is itself kept, under the digest it was computed on: its next page reads it.
-        var third = (await AskAsync(tool, """{"op":"find","query":"M","page":1}""")).Text.Split('\n');
-        var afterRecount = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
-
-        Assert.Equal("page 1 of 2 · 31 results · ask again with page: 2 for the next", third[0]);
-        Assert.Equal("page 2 of 2 · the last", afterRecount[0]);
-        var counted = third[1..].Concat(afterRecount[1..]).ToList();
-        Assert.Equal(31, counted.Count);
-        Assert.Distinct(counted);
-    }
-
-    /// <summary>
-    /// A result of more than one page is masked by the run's secrets before it is paged and kept: no page of it, and
-    /// nothing the conversation's graph-pages keeps of it, holds the secret a file's lines hold - each marked as the mask
-    /// marks it - while a tool given no mask, a person's own view, serves the lines as the file writes them.
-    /// </summary>
-    [Fact]
-    public async Task AResultOfMoreThanOnePage_IsMaskedBeforeItIsPagedAndKept()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220).Replace("        Center();\n", "        Center(\"tok-0123456789\");\n", StringComparison.Ordinal)));
-        using var pages = new TempDirectory();
-        var directory = Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName);
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries, sync: false, pages: new GraphPageStore(directory, tree.Harness.FileSystem), mask: new Masking("0123456789"));
-        const string Ask = """{"op":"body","symbols":["Hub"],"full":true}""";
-
-        var first = await AskAsync(tool, Ask);
-        var served = new List<string> { first.Text };
-
-        for (var page = 2; page <= first.Paging!.Pages; page++)
-        {
-            served.Add((await AskAsync(tool, Ask.Replace("}", $",\"page\":{page}}}", StringComparison.Ordinal))).Text);
-        }
-
-        Assert.Equal(4, served.Count);
-        Assert.All(served, text => Assert.DoesNotContain("0123456789", text, StringComparison.Ordinal));
-        Assert.Contains("Center(\"tok-***\");", served[0], StringComparison.Ordinal);
-
-        string kept;
-
-        using (var reader = new StreamReader(new System.IO.Compression.GZipStream(File.OpenRead(Assert.Single(Directory.GetFiles(directory))), System.IO.Compression.CompressionMode.Decompress)))
-        {
-            kept = reader.ReadToEnd();
-        }
-
-        Assert.DoesNotContain("0123456789", kept, StringComparison.Ordinal);
-        Assert.Contains("tok-***", kept, StringComparison.Ordinal);
-        Assert.Contains("Center(\"tok-0123456789\");", (await AskAsync(Tool(tree, queries, sync: false), Ask)).Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>A resumed conversation reads page 2 of what was kept before the pause: the store's file answers a tool made again, serving the result page 1 read.</summary>
-    [Fact]
-    public async Task AResumedConversation_ReadsPageTwoOfWhatWasKept()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
-        using var pages = new TempDirectory();
-        var store = new GraphPageStore(Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem);
-        var queries = await QueriesAsync(tree);
-        var first = await AskAsync(Tool(tree, queries, sync: false, pages: store), """{"op":"body","symbols":["Hub"],"full":true}""");
-
-        // The file changes after page 1, with the view still the one page 1 read: a kept page 2 serves the result page 1
-        // read - the lines as they were - where a tool with no store reads the file as it now is.
-        tree.Write("src/Hub.cs", HubFile(220).Replace("        Center();\n", "        Changed();\n", StringComparison.Ordinal));
-        var second = (await AskAsync(Tool(tree, queries, sync: false, pages: store), """{"op":"body","symbols":["Hub"],"full":true,"page":2}""")).Text;
-        var fresh = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"body","symbols":["Hub"],"full":true,"page":2}""")).Text;
-
-        Assert.Equal($"page 1 of 4 · {first.Paging!.Total} results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-        Assert.Equal($"page 2 of 4 · {first.Paging.Total} results · ask again with page: 3 for the next", second.Split('\n')[0]);
-        Assert.DoesNotContain("Changed();", second, StringComparison.Ordinal);
-        Assert.Contains("        Changed();", fresh, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A XAML view and the C# type its <c>x:Class</c> names are walked as one: the node operation answers the other part
-    /// among its groups, a type's outline takes in both parts' declarations, and a body asked of one part reads the
-    /// other's lines too.
-    /// </summary>
-    [Fact]
-    public async Task AXamlViewAndItsXClassType_AreWalkedAsOne()
-    {
-        using var tree = await TreeAsync(
-            ("Views/Cart.xaml", """
-                <UserControl x:Class="Shop.Cart"
-                    xmlns="http://schemas.microsoft.com/winfx/2009/xaml"
-                    xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml">
-                  <Button x:Name="Checkout" />
-                </UserControl>
-                """),
-            ("Views/Cart.xaml.cs", """
-                namespace Shop
-                {
-                    public partial class Cart
-                    {
-                        public void Checkout()
-                        {
-                        }
-                    }
-                }
-                """));
-        var queries = await QueriesAsync(tree);
-
-        Assert.Equal(["xml:Shop.Cart", "csharp:/Demo/Shop.Cart"], queries.OneDeclaration("xml:Shop.Cart"));
-        Assert.Equal("csharp:/Demo/Shop.Cart", Assert.Single(queries.Edges("xml:Shop.Cart").Parts).Card.Id);
-        Assert.Contains(queries.OutlineType("xml:Shop.Cart"), card => card.Name == "Checkout");
-        Assert.Equal(2, queries.At("xml:Shop.Cart").Count);
-    }
-
-    /// <summary>
-    /// A write is no paged read: <c>edit</c> and <c>wholeFile</c> take no <c>page</c>, refused before anything is written
-    /// or lifted; an edit's answer is one page, kept nowhere, that leaves the file it wrote viewed as it wrote it.
-    /// </summary>
-    [Fact]
-    public async Task AWrite_TakesNoPage_AndItsAnswerIsOnePage_KeptNowhere()
-    {
-        using var tree = await TreeAsync();
-        using var pages = new TempDirectory();
-        var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, tree.Harness.FileSystem));
-        var geometry = Path.Combine(tree.Tree, "src", "Geometry.cs");
-        var before = File.ReadAllText(geometry);
-        const string Edit = """{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"    public static double Twice(IShape shape) => 0;"}""";
-
-        var paged = await AskAsync(tool, Edit.Replace("}", ""","page":2}""", StringComparison.Ordinal));
-        var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"src/Geometry.cs","reason":"r","page":2}""");
-
-        Assert.Equal((GraphToolOutcome.Usage, "op 'edit' does not read page: what it answers is one page, said once it is done"), (paged.Outcome, paged.Text));
-        Assert.Equal(before, File.ReadAllText(geometry));
-        Assert.Equal((GraphToolOutcome.Usage, "op 'wholeFile' does not read page: what it answers is one page, said once it is done"), (lifted.Outcome, lifted.Text));
-        Assert.Null(lifted.Escape);
-        Assert.False(tool.Lifted("src/Geometry.cs"));
-
-        var edited = await AskAsync(tool, Edit);
-
-        Assert.Equal(GraphToolOutcome.Wrote, edited.Outcome);
-        Assert.Matches("^edited 'Demo\\.Geometry\\.Twice' in 'src/Geometry\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:16-16 #[0-9a-f]{8}$", edited.Text);
-        Assert.Equal([new GraphFileRead("src/Geometry.cs", FileContentHash.Of(File.ReadAllBytes(geometry)))], edited.Viewed);
-        Assert.False(Directory.Exists(directory), "an edit's answer was kept");
-    }
-
-    /// <summary>
-    /// A page counts as viewed the files whose lines it served, and no other, each as its lines were read: a body whose
-    /// first symbol fills page 1 leaves that symbol's file alone viewed there, and a later page read from what page 1 kept,
-    /// after a file of it changed, leaves the file viewed as page 1 read it.
-    /// </summary>
-    [Fact]
-    public async Task APageCountsAsViewed_TheFilesWhoseLinesItServed_AsTheyWereRead()
-    {
-        using var tree = await TreeAsync(("src/Big.cs", LongClass("Big", 700)));
-        using var pages = new TempDirectory();
-        var tool = Tool(tree, await QueriesAsync(tree), sync: false, pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
-        var geometry = Path.Combine(tree.Tree, "src", "Geometry.cs");
-        var big = FileContentHash.Of(File.ReadAllBytes(Path.Combine(tree.Tree, "src", "Big.cs")));
-        var seen = FileContentHash.Of(File.ReadAllBytes(geometry));
-        const string Ask = """{"op":"body","symbols":["Demo.Big","Twice"],"full":true}""";
-
-        var first = await AskAsync(tool, Ask);
-
-        Assert.Equal(2, first.Paging!.Pages);
-        Assert.Equal([new GraphFileRead("src/Big.cs", big)], first.Viewed);
-        Assert.Equal(["csharp:/Demo/Demo.Big"], first.Facts.Served);
-
-        // A formatter rewrites the file after page 1: page 2 serves the lines page 1's result holds, and leaves the file
-        // viewed as they were read, so an edit made from them meets the file as it is and is refused.
-        File.WriteAllText(geometry, "// formatted\n" + File.ReadAllText(geometry));
-        var second = await AskAsync(tool, Ask.Replace("}", ""","page":2}""", StringComparison.Ordinal));
-
-        Assert.Equal("page 2 of 2 · the last", second.Text.Split('\n')[0]);
-        Assert.Equal([new GraphFileRead("src/Big.cs", big), new GraphFileRead("src/Geometry.cs", seen)], second.Viewed);
-        Assert.Equal(["csharp:/Demo/Demo.Big", "csharp:/Demo/Demo.Geometry.Twice(IShape)"], second.Facts.Served);
-    }
-
-    /// <summary>
-    /// An entry wider than a page - a line of a minified bundle in a body - is given in pieces, every page within the
-    /// characters an answer holds, the pieces read in order giving the line whole.
-    /// </summary>
-    [Fact]
-    public async Task ABodyLineWiderThanAPage_IsGivenInPieces_EveryPageWithinTheBound()
-    {
-        var wide = new string('x', 60_000);
-        using var tree = await TreeAsync(("src/Wide.cs", $"namespace Demo;\n\npublic static class Wide\n{{\n    // {wide}\n}}\n"));
-        var tool = Tool(tree, await QueriesAsync(tree));
-        const string Ask = """{"op":"body","symbols":["Demo.Wide"],"full":true}""";
-
-        var first = await AskAsync(tool, Ask);
-        var pages = new List<GraphToolAnswer> { first };
-
-        for (var page = 2; page <= first.Paging!.Pages; page++)
-        {
-            pages.Add(await AskAsync(tool, Ask.Replace("}", $$""","page":{{page}}}""", StringComparison.Ordinal)));
-        }
-
-        Assert.Equal(4, first.Paging.Pages);
-        Assert.All(pages, page => Assert.True(page.Text.Length <= CodebaseGraphTool.MostCharacters, $"{page.Text.Length} characters"));
-
-        var pieces = pages.SelectMany(page => page.Paging!.Entries).Where(entry => entry.Text.Contains("xxx", StringComparison.Ordinal)).Select(entry => entry.Text).ToList();
-
-        Assert.Equal($"5\t    // {wide}", string.Concat(pieces.Select((piece, at) => piece[(at == 0 ? 0 : 1)..(at == pieces.Count - 1 ? piece.Length : piece.Length - 1)])));
-        Assert.Equal(first.Paging.Total, pages.SelectMany(page => page.Paging!.Entries).Sum(entry => entry.Lines));
-    }
-
-    /// <summary>
-    /// The graph an agent's view answers from moves with the agent's own writes: a page asked after the step wrote a file
-    /// of its view, and the view was synced, is made again on the view as it stands and says so - where the base's digest
-    /// alone, which the view's own writes never move, would serve the result of the view as it was.
-    /// </summary>
-    [Fact]
-    public async Task AStepsOwnWrite_RecountsALaterPage_AndSaysSo()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        var worktree = await tree.WorktreeAsync("ann");
-        await tree.SyncViewAsync("ann", worktree);
-        using var pages = new TempDirectory();
-        var tool = Tool(tree, new CodebaseGraphQueries((await tree.CheckAsync("ann", worktree)).Read), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
-        var before = tool.Queries.Graph;
-
-        Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n')[0]);
-
-        CodebaseGraphTree.WriteIn(worktree, "src/Hub.cs", HubFile(30) + "// a note the step wrote\n");
-        await tool.RefreshAsync(async token => new CodebaseGraphQueries((await tree.CheckAsync("ann", worktree, "src/Hub.cs")).Read), TestContext.Current.CancellationToken);
-
-        var second = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
-
-        Assert.NotEqual(before, tool.Queries.Graph);
-        Assert.Equal("page 2 of 2 · the last · the graph changed since page 1: pages recounted", second.Text.Split('\n')[0]);
-    }
-
-    /// <summary>
-    /// A body whose node moved since the view was read extracts its file again and is served from the view that check
-    /// left: its result is kept under that view's digest, the one the tool answers from now, so its later page reads what
-    /// page 1 kept and says nothing was recounted - where the digest of the view the body began on would say the graph
-    /// changed on every later page.
-    /// </summary>
-    [Fact]
-    public async Task ABodyThatExtractsAMovedNodeAgain_KeepsItsResultUnderTheViewItEndedOn()
-    {
-        using var tree = await TreeAsync(("src/Big.cs", LongClass("Big", 700)));
-        using var pages = new TempDirectory();
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
-        var before = tool.Queries.Graph;
-        const string Ask = """{"op":"body","symbols":["Demo.Big"],"full":true}""";
-
-        // The file changes outside the runtime's writes: Big moves a line down, and the body checks the file again.
-        tree.Write("src/Big.cs", "// a line before\n" + LongClass("Big", 700));
-
-        var first = await AskAsync(tool, Ask);
-        var second = await AskAsync(tool, Ask.Replace("}", ""","page":2}""", StringComparison.Ordinal));
-
-        Assert.NotEqual(before, tool.Queries.Graph);
-        Assert.Equal("page 1 of 2 · 703 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-        Assert.Equal("page 2 of 2 · the last", second.Text.Split('\n')[0]);
-        Assert.Equal(703, first.Paging!.Entries.Sum(entry => entry.Lines) + second.Paging!.Entries.Sum(entry => entry.Lines));
-    }
-
-    /// <summary>
-    /// What a page says of a name is one line, whatever the name holds: a model's symbol with a stray line break is said
-    /// printable, never thrown at the pages - and a data key whose name held one, named on one line where its reader made
-    /// it, is served whole, its block's head as its node's name says it.
-    /// </summary>
-    [Fact]
-    public async Task ANameThatHeldALineBreak_IsSaidOnOneLine_AndItsBodyIsServed()
-    {
-        using var tree = await TreeAsync(("i18n/en.json", "{\n  \"Are you sure?\\nThis cannot be undone.\": \"Sure?\"\n}\n"));
-        var queries = await QueriesAsync(tree);
-        var tool = Tool(tree, queries);
-
-        var stray = await AskAsync(tool, """{"op":"body","symbols":["Zebu\n"]}""");
-
-        Assert.Matches("^'\"Zebu\\\\n\"' is not a node the view holds\ntext: no line holds 'Zebu' \\(whole word, same case\\)$", stray.Text);
-        Assert.Equal(GraphToolOutcome.Answered, stray.Outcome);
-
-        var key = Assert.Single(queries.OutlineFile("i18n/en.json")!);
-        var body = await AskAsync(tool, $$"""{"op":"body","symbols":["{{key.Handle}}"]}""");
-
-        Assert.Equal("[\"Are you sure?\\nThis cannot be undone.\"]", key.Qualified);
-        Assert.Equal(
-            $"{key.Handle} [\"Are you sure?\\nThis cannot be undone.\"] i18n/en.json:2-2 #{key.Hash}\n2\t  \"Are you sure?\\nThis cannot be undone.\": \"Sure?\"",
-            body.Text);
-    }
-
-    /// <summary>
-    /// A later page of an ask nothing was kept for cannot be shown to be of page 1's result: it is counted on the graph as
-    /// it stands and says so. An ask spelled another way - a name for a handle, a depth left to its default - is the same
-    /// ask, and reads what page 1 kept.
-    /// </summary>
-    [Fact]
-    public async Task ALaterPageWithNothingKept_SaysSo_AndAnAskSpelledAnotherWayReadsWhatWasKept()
-    {
-        using var tree = await TreeAsync(("src/Kin.cs", KinFile(220)));
-        using var pages = new TempDirectory();
-        var queries = await QueriesAsync(tree);
-        var stem = ((GraphResolve.Found)queries.Resolve("Demo.Kin.Stem")).Card;
-        var tool = Tool(tree, queries, pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
-
-        var unkept = await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":2}""");
-
-        Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next · page 1 of this ask is not kept: pages counted on the graph as it stands", unkept.Text.Split('\n')[0]);
-
-        var first = await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived"}""");
-        var second = await AskAsync(tool, $$"""{"op":"related","symbol":"{{stem.Handle}}","relation":"derived","depth":1,"page":2}""");
-
-        Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-        Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next", second.Text.Split('\n')[0]);
-        Assert.Equal(unkept.Text.Split('\n')[1..], second.Text.Split('\n')[1..]);
-    }
-
-    /// <summary>
-    /// What is kept is bounded: an answer of one page is never kept, for it has no later page, and page 1 computes its
-    /// answer without reading the store - a kept file of the same ask is never opened for it.
-    /// </summary>
-    [Fact]
-    public async Task AnAnswerOfOnePage_IsNeverKept_AndPageOneNeverReadsTheStore()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        using var pages = new TempDirectory();
-        var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
-        var reads = new ReadsUnder(tree.Harness.FileSystem, directory);
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, reads));
-
-        Assert.Single((await AskAsync(tool, """{"op":"find","query":"Twice"}""")).Text.Split('\n'));
-        Assert.False(Directory.Exists(directory), "an answer of one page was kept");
-
-        await AskAsync(tool, """{"op":"find","query":"M"}""");
-        Assert.Single(Directory.EnumerateFiles(directory));
-
-        var again = await AskAsync(Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, reads)), """{"op":"find","query":"M"}""");
-
-        Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", again.Text.Split('\n')[0]);
-        Assert.Equal(0, reads.Count);
-    }
-
-    /// <summary>A result kept is laid out into pages once: a later page asked again is given from that layout, never filled again.</summary>
-    [Fact]
-    public async Task AKeptResult_IsLaidOutOnce_EveryLaterPageGivenFromThatLayout()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        using var pages = new TempDirectory();
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
-
-        await AskAsync(tool, """{"op":"find","query":"M"}""");
-        var second = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
-        var again = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
-
-        Assert.Equal(second.Text, again.Text);
-        Assert.Same(second.Paging!.Sections[0].Entries, again.Paging!.Sections[0].Entries);
-    }
-
-    /// <summary>
-    /// A result whose file cannot be written - its directory is a file - is said on the page that computed it, never
-    /// thrown: the page is given, saying a resumed conversation counts its later pages again, and the result is held in
-    /// memory for the conversation's process, so a later page of this conversation reads it.
-    /// </summary>
-    [Fact]
-    public async Task AResultWhoseFileCannotBeWritten_IsSaidOnItsPage_AndHeldInMemory()
-    {
-        using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
-        using var pages = new TempDirectory();
-        var blocked = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
-        File.WriteAllText(blocked, "not a directory");
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(blocked, tree.Harness.FileSystem));
-
-        var first = (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n')[0];
-        var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n')[0];
-
-        Assert.StartsWith("page 1 of 2 · 30 results · ask again with page: 2 for the next · its result could not be written (", first, StringComparison.Ordinal);
-        Assert.EndsWith("): a resumed conversation counts its later pages again, and says so", first, StringComparison.Ordinal);
-        Assert.Equal("page 2 of 2 · the last", second);
-    }
-
-    /// <summary>
-    /// A later page whose kept result cannot be read - the system denies the read of its file, in words that name the file's
-    /// path - is counted on the graph as it stands, saying why page 1 is not kept by what failed the read, never in the
-    /// system's words: no agent is told a path of its conversation's records through the store's failure. Red where the
-    /// store says why a kept file does not read in the system's words (KeptAnswers.ReadIn, KeptAnswers.FailureSaid).
-    /// </summary>
-    [Fact]
-    public async Task ALaterPageWhoseKeptFileIsDeniedItsRead_SaysWhyByWhatFailedIt_NeverByTheKeptFilesPath()
-    {
-        using var tree = await TreeAsync(("src/Kin.cs", KinFile(220)));
-        using var pages = new TempDirectory();
-        var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
-        var queries = await QueriesAsync(tree);
-
-        var first = await AskAsync(Tool(tree, queries, pages: new GraphPageStore(directory, tree.Harness.FileSystem)), """{"op":"related","symbol":"Stem","relation":"derived"}""");
-        var denied = new ReadsDeniedUnder(tree.Harness.FileSystem, directory);
-        var second = await AskAsync(Tool(tree, queries, pages: new GraphPageStore(directory, denied)), """{"op":"related","symbol":"Stem","relation":"derived","page":2}""");
-
-        Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-        Assert.Equal(1, denied.Denied);
-        Assert.Equal(
-            "page 2 of 4 · 220 results · ask again with page: 3 for the next · page 1 of this ask is not kept (its file does not read: the system denied reading it): pages counted on the graph as it stands",
-            second.Text.Split('\n')[0]);
-        Assert.DoesNotContain(pages.Path, second.Text, StringComparison.Ordinal);
-    }
-
-    /// <summary>
-    /// A body's text search pages as every text search does: its hits a section of their own, <see cref="CodebaseGraphTool.TextHits"/>
-    /// a page, never at the body's own bound of lines.
-    /// </summary>
-    [Fact]
-    public async Task ABodysTextSearch_PagesAtTheTextFallbacksBound()
-    {
-        using var tree = await TreeAsync(("docs/herd.txt", string.Concat(Enumerable.Range(1, 25).Select(at => $"Gnu {at} grazes here.\n"))));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = (await AskAsync(tool, """{"op":"body","symbols":["Gnu"]}""")).Text.Split('\n');
-        var second = (await AskAsync(tool, """{"op":"body","symbols":["Gnu"],"page":2}""")).Text.Split('\n');
-
-        Assert.Equal("page 1 of 2 · 25 results · ask again with page: 2 for the next", first[0]);
-        Assert.Equal([CodebaseGraphTool.TextHits, 5], new[] { first, second }.Select(page => page.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal))));
-        Assert.Equal("page 2 of 2 · the last", second[0]);
-    }
-
-    /// <summary>
-    /// An answer of one sentence is held to the page asked as every answer is: page 1 is the sentence, a page past it is
-    /// refused with the answer's range.
-    /// </summary>
-    [Fact]
-    public async Task AnAnswerOfOneSentence_IsHeldToThePageAsked()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        var first = await AskAsync(tool, """{"op":"outline","path":"src/None.cs","page":1}""");
-        var past = await AskAsync(tool, """{"op":"outline","path":"src/None.cs","page":2}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "the view holds no file or directory at 'src/None.cs'"), (first.Outcome, first.Text));
-        Assert.Equal((GraphToolOutcome.Usage, "page 2 of 'outline src/None.cs': it has 1 page (1 to 1)"), (past.Outcome, past.Text));
-    }
-
-    /// <summary>
-    /// The work an answer is made of is done by the page that computes it alone: a later page read from what page 1 kept
-    /// searches no file again - the text search for a name the view does not hold among it.
-    /// </summary>
-    [Fact]
-    public async Task ALaterPageReadFromWhatWasKept_SearchesNoFileAgain()
-    {
-        using var tree = await TreeAsync(("docs/okapi.txt", string.Concat(Enumerable.Range(1, 50).Select(at => $"Okapi {at} grazes here.\n"))));
-        using var pages = new TempDirectory();
-        var okapi = Path.Combine(tree.Tree, "docs", "okapi.txt");
-        var reads = new ReadsUnder(tree.Harness.FileSystem, okapi);
-        var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem), files: reads);
-
-        var first = await AskAsync(tool, """{"op":"node","symbol":"Okapi"}""");
-        var searched = reads.Count;
-        var second = await AskAsync(tool, """{"op":"node","symbol":"Okapi","page":2}""");
-
-        Assert.Equal("page 1 of 3 · 51 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
-        Assert.Equal("page 2 of 3 · 51 results · ask again with page: 3 for the next", second.Text.Split('\n')[0]);
-        Assert.True(searched > 0, "page 1 searched no file");
-        Assert.Equal(searched, reads.Count);
-    }
 
     /// <summary>
     /// A file system that denies each read of a kept result under one directory, the system's words naming its path, as a
@@ -2406,280 +256,6 @@ public sealed partial class CodebaseGraphToolTests
             map);
     }
 
-    /// <summary>
-    /// The narrowing of whole reads (<c>graphReads: narrow</c>): a file the view holds as parsed over
-    /// <see cref="CodebaseGraphTool.NarrowLines"/> lines is narrowed - answered with its outline, the line said first saying
-    /// how to read its lines - a shorter one or one the view does not parse passes, a file the graph is not sure of passes
-    /// as an escape <c>lowConfidence</c>, and a <c>wholeFile</c> lifts the narrowing for its file for the rest of the step.
-    /// </summary>
-    [Fact]
-    public async Task AWholeReadOfAParsedFileOverNarrowLines_IsNarrowed_UnlessTheGraphIsUnsureOrAWholeFileLiftedIt()
-    {
-        var big = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the big file")]) + "\n";
-        var small = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 20).Select(at => $"// line {at} of the small file")]) + "\n";
-        var generated = "// <auto-generated/>\n" + string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the generated file")]) + "\n";
-        using var tree = await TreeAsync(("src/Big.cs", big), ("src/Small.cs", small), ("src/Generated.g.cs", generated));
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        Assert.True(tool.WholeRead("src/Big.cs", 224).Narrowed);
-        Assert.Equal(
-            "'src/Big.cs' is 224 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
-            tool.WholeRead("src/Big.cs", 224).Text);
-        Assert.False(tool.WholeRead("src/Small.cs", 23).Narrowed);
-        Assert.Null(tool.WholeRead("src/Small.cs", 23).Escape);
-        Assert.False(tool.WholeRead("docs/zoo.txt", 2).Narrowed);
-
-        // A file the graph is not sure of - here generated code, its declarations kept and marked - is let by as an
-        // escape lowConfidence, with why.
-        var unsure = tool.WholeRead("src/Generated.g.cs", 224);
-        Assert.False(unsure.Narrowed);
-        Assert.Equal(GraphEscapeLine.LowConfidence, unsure.Escape);
-        Assert.Equal("the graph holds it as generated code", unsure.Text);
-
-        // A wholeFile lifts the narrowing for its file for the rest of the step, and only for it.
-        Assert.Contains("the narrowing of reads is lifted for 'src/Big.cs'", (await AskAsync(tool, """{"op":"wholeFile","path":"src/Big.cs","reason":"the move needs it whole"}""")).Text, StringComparison.Ordinal);
-        Assert.True(tool.Lifted("src/Big.cs"));
-        Assert.False(tool.Lifted("src/Small.cs"));
-        Assert.False(tool.WholeRead("src/Big.cs", 224).Narrowed);
-    }
-
-    /// <summary>
-    /// <c>wholeFile</c> lifts the narrowing of a file the view holds as parsed, its escape told from the view's own count of
-    /// the file's lines and bytes; a path the view holds no parsed file at - none there, a file it lists but parses not, one
-    /// outside the tree, one written absolute, one that is binary - is a misuse answered to the model, and so is a file the
-    /// step's reads do not reach: nothing lifted, and no escape told.
-    /// </summary>
-    [Fact]
-    public async Task WholeFile_LiftsAFileTheViewParsed_ToldFromTheView_AndAnyOtherPathIsAMisuseAnswered()
-    {
-        using var tree = await TreeAsync(("assets/blob.cs", "\0\u0001\u0002\0binary\0"));
-        var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => path != "tests/GeometryTests.cs");
-
-        var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"src/Geometry.cs","reason":"to follow the whole flow"}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Geometry.cs' for the rest of this step: to follow the whole flow"), (lifted.Outcome, lifted.Text));
-        Assert.Equal(
-            new GraphEscapeLine("src/Geometry.cs", 20, EstimatedTokens.OfBytes(new FileInfo(Path.Combine(tree.Tree, "src", "Geometry.cs")).Length), GraphEscapeLine.Stated, "to follow the whole flow"),
-            lifted.Escape);
-        Assert.True(tool.Lifted("src/Geometry.cs"));
-
-        foreach (var path in new[] { "src/Missing.cs", "docs/zoo.txt", "../outside.cs", Path.Combine(tree.Tree, "src", "Shapes.cs"), "assets/blob.cs" })
-        {
-            var refused = await AskAsync(tool, new JsonObject { ["op"] = "wholeFile", ["path"] = path, ["reason"] = "why" }.ToJsonString());
-
-            Assert.Equal(
-                (GraphToolOutcome.Usage, $"the view holds no file it parsed at '{path}': wholeFile lifts the narrowing of a file the graph parsed, and no whole read of any other is narrowed"),
-                (refused.Outcome, refused.Text));
-            Assert.Null(refused.Escape);
-        }
-
-        var unreached = await AskAsync(tool, """{"op":"wholeFile","path":"tests/GeometryTests.cs","reason":"why"}""");
-
-        Assert.Equal((GraphToolOutcome.Usage, "'tests/GeometryTests.cs' is a file your reads do not reach"), (unreached.Outcome, unreached.Text));
-        Assert.Null(unreached.Escape);
-        Assert.False(tool.Lifted("tests/GeometryTests.cs"));
-        Assert.False(tool.Lifted("src/Shapes.cs"));
-    }
-
-    /// <summary>
-    /// Where the tree's file system finds a name in any case, a path in another case is the file the view holds: a whole read
-    /// of it is narrowed as the file's own, said by the path the view holds it at, and a <c>wholeFile</c> in yet another case
-    /// lifts it for every spelling.
-    /// </summary>
-    [Fact]
-    public async Task WhereTheTreeFindsANameInAnyCase_ThePathInAnotherCase_IsTheFileTheViewHolds()
-    {
-        using var tree = await TreeAsync(("src/Big.cs", BigFile));
-
-        Assert.SkipUnless(PathCase.In(tree.Harness.FileSystem, tree.Tree).Equals("a", "A"), "Only a file system that finds a name in any case holds one file under two spellings.");
-
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var narrowed = tool.WholeRead("SRC/big.cs", 222);
-
-        Assert.True(narrowed.Narrowed);
-        Assert.Equal("src/Big.cs", narrowed.Path);
-        Assert.StartsWith("'src/Big.cs' is 222 lines and in the codebase graph", narrowed.Text, StringComparison.Ordinal);
-
-        var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"Src/BIG.cs","reason":"the move needs it whole"}""");
-
-        Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Big.cs' for the rest of this step: the move needs it whole"), (lifted.Outcome, lifted.Text));
-        Assert.True(tool.Lifted("src/big.CS"));
-        Assert.False(tool.WholeRead("SRC/big.cs", 222).Narrowed);
-        Assert.False(tool.WholeRead("src/Big.cs", 222).Narrowed);
-    }
-
-    /// <summary>
-    /// Where the tree's file system tells names apart by their case, a path in another case names no file the view holds:
-    /// a whole read of it is never narrowed, and a <c>wholeFile</c> of it is a misuse.
-    /// </summary>
-    [Fact]
-    public async Task WhereTheTreeTellsCasesApart_ThePathInAnotherCase_NamesNoFileTheViewHolds()
-    {
-        using var tree = await TreeAsync(("src/Big.cs", BigFile));
-
-        Assert.SkipWhen(PathCase.In(tree.Harness.FileSystem, tree.Tree).Equals("a", "A"), "A file system that finds a name in any case holds one file under two spellings.");
-
-        var tool = Tool(tree, await QueriesAsync(tree));
-
-        Assert.False(tool.WholeRead("SRC/big.cs", 222).Narrowed);
-        Assert.Equal(GraphToolOutcome.Usage, (await AskAsync(tool, """{"op":"wholeFile","path":"SRC/big.cs","reason":"why"}""")).Outcome);
-        Assert.True(tool.WholeRead("src/Big.cs", 222).Narrowed);
-    }
-
-    /// <summary>
-    /// The sync after a write or a command makes the tool answer from the view it left: a file a write made is found by the
-    /// next call, as is one a command made, synced whole - and a write outside the tree syncs nothing, and tells the run
-    /// nothing.
-    /// </summary>
-    [Fact]
-    public async Task TheSyncAfterAWriteOrACommand_MakesTheToolAnswerFromTheViewItLeft()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var comparison = tree.Harness.Platform.PathComparison;
-        const string Added = "namespace Demo;\n\npublic static class Added\n{\n    public static int One()\n    {\n        return 1;\n    }\n}\n";
-
-        tree.Write("src/Added.cs", Added);
-
-        Assert.StartsWith("no node matched\n", (await AskAsync(tool, """{"op":"find","query":"Added"}""")).Text, StringComparison.Ordinal);
-
-        var given = tool.Queries;
-        var written = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), comparison, tool, TestContext.Current.CancellationToken);
-
-        Assert.NotSame(given, tool.Queries);
-        Assert.Null(written);
-        Assert.Contains(" public static class Added | src/Added.cs:3-9 #", (await AskAsync(tool, """{"op":"find","query":"Added"}""")).Text, StringComparison.Ordinal);
-
-        tree.Write("src/Made.cs", Added.Replace("Added", "Made", StringComparison.Ordinal));
-
-        var afterWrite = tool.Queries;
-        var made = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Command(DssHarness.Core.Agents.AgentLegCalls.RunRunnerToolName), comparison, tool, TestContext.Current.CancellationToken);
-
-        Assert.NotSame(afterWrite, tool.Queries);
-        Assert.Null(made);
-        Assert.Contains(" public static class Made | src/Made.cs:3-9 #", (await AskAsync(tool, """{"op":"find","query":"Made"}""")).Text, StringComparison.Ordinal);
-
-        var afterCommand = tool.Queries;
-        var elsewhere = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(Path.GetDirectoryName(tree.Tree)!, "elsewhere.cs")), comparison, tool, TestContext.Current.CancellationToken);
-
-        Assert.Same(afterCommand, tool.Queries);
-        Assert.Null(elsewhere);
-    }
-
-    /// <summary>
-    /// A sync after a write or a command that cannot be made stops nothing - the write stands, and the tool answers from the
-    /// view as it was - and is said: a line of the graph's sync log saying why and what the view owes - each path the write
-    /// named, or the whole tree after a runner that writes it - and what the run is told of it, naming each place, with what
-    /// failed alone, never that nothing was changed. Where that line cannot be written either, the run is told that too, and why.
-    /// </summary>
-    [Fact]
-    public async Task ASyncAfterAWriteThatCannotBeMade_IsKeptInTheSyncLog_AndToldTheRun_NamingWhatTheViewOwes()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var comparison = tree.Harness.Platform.PathComparison;
-        var before = tool.Queries;
-        var failing = Substitute.For<ICodebaseGraphService>();
-        failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(new IOException("the disk is full"));
-        failing.SyncAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<CancellationToken>()).ThrowsAsync(new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.CommandFailed, "git could not list the tree. Nothing was changed.") { Cause = "git could not list the tree." });
-        var runner = DssHarness.Core.Agents.AgentLegCalls.RunRunnerToolName;
-
-        var wrote = await AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs"), Path.Combine(tree.Tree, "src", "Other.cs")), comparison, tool, TestContext.Current.CancellationToken);
-        var ran = await AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Command(runner), comparison, tool, TestContext.Current.CancellationToken);
-
-        Assert.Equal(
-            "the codebase graph's view 'base' owes a sync: create_file wrote 'src/Added.cs', 'src/Other.cs', and the view was not synced after it: the disk is full. The write stands; every answer of the tests changes affect over the view takes each of those places as changed until a sync of it takes that place - by its path, or whole - or a check of it looks at the file there.",
-            wrote);
-        Assert.Equal(
-            $"the codebase graph's view 'base' owes a sync: {runner} may have written anywhere in the tree, and the view was not synced after it: git could not list the tree. The write stands; every answer of the tests changes affect over the view takes every test to be run until a whole sync of it goes through.",
-            ran);
-        Assert.Same(before, tool.Queries);
-        Assert.Equal(
-            [
-                ("base", "graph#1", "create_file wrote 'src/Added.cs', 'src/Other.cs', and the view was not synced after it: the disk is full", "src/Added.cs src/Other.cs", (bool?)null),
-                ("base", "graph#1", $"{runner} may have written anywhere in the tree, and the view was not synced after it: git could not list the tree", string.Empty, (bool?)null),
-            ],
-            tree.Store.ReadGraphSyncs(tree.Run).TakeLast(2).Select(line => (line.View, line.Why, line.Failed, string.Join(" ", line.Owed!), line.Whole)));
-
-        // A sync log that will not take the line: the run is told that no answer holds the places in doubt, and why.
-        var held = new OrchestrationStore(new Held(tree.Harness.FileSystem, tree.Run.GraphSyncFile), tree.Output);
-        var lines = tree.SyncLines().Count;
-
-        var unwritten = await AfterWrites.SyncGraphAsync(failing, held, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), comparison, tool, TestContext.Current.CancellationToken);
-
-        Assert.Equal(
-            $"the codebase graph's view 'base' owes a sync: create_file wrote 'src/Added.cs', and the view was not synced after it: the disk is full. The write stands; the line of the graph's sync log that says so was not written, so no answer of the tests changes affect takes it as changed: {Held.Why}.",
-            unwritten);
-        Assert.Same(before, tool.Queries);
-        Assert.Equal(lines, tree.SyncLines().Count);
-    }
-
-    /// <summary>
-    /// A sync after a write that failed, whose line of the sync log leads past a place the walk could not see past, raises
-    /// that place - never a line that could not be written, told the run as one it goes on past with nothing in doubt.
-    /// </summary>
-    [Fact]
-    public async Task AFailedSyncsLineUntoldPastAPlace_IsRaised_NeverALineThatCouldNotBeWritten()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var failing = Substitute.For<ICodebaseGraphService>();
-        failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(new IOException("the disk is full"));
-        var files = new UntoldOn(tree.Harness.FileSystem, nameof(IFileSystem.OpenForAppend), tree.Run.GraphSyncFile);
-        var store = new OrchestrationStore(files, tree.Output);
-
-        var raised = await Assert.ThrowsAsync<UntoldPathException>(
-            () => AfterWrites.SyncGraphAsync(failing, store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken));
-
-        Assert.Same(Assert.Single(files.Raised), raised);
-    }
-
-    /// <summary>
-    /// A sync after a write that meets a place the walk could not see past is raised as the walk raised it, naming the place
-    /// - never a sync that failed, kept in the log and told the run as one the run goes on past.
-    /// </summary>
-    [Fact]
-    public async Task ASyncAfterAWriteThatMeetsAPlaceItCannotSeePast_IsRaised_NeverASyncThatFailed()
-    {
-        using var tree = await TreeAsync();
-        var tool = Tool(tree, await QueriesAsync(tree));
-        var untold = new UntoldPathException(Path.Combine(tree.Tree, "src", "Added.cs"), Path.Combine(tree.Tree, "src"), UntoldPast.Why);
-        var failing = Substitute.For<ICodebaseGraphService>();
-        failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(untold);
-        var lines = tree.SyncLines().Count;
-
-        var raised = await Assert.ThrowsAsync<UntoldPathException>(() => AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken));
-
-        Assert.Same(untold, raised);
-        Assert.Equal(lines, tree.SyncLines().Count);
-    }
-
-    /// <summary>
-    /// A file whose uses are nearly all unsure - a name two classes declare members of, read off a value the file does not
-    /// type, a doubt of each - is not unsure: a use is recall, never a reason to search, so an unsure use counts nowhere the
-    /// file's unsureness is read from. Python's, whose reader binds such a use by its name alone: C#'s compiler binds every
-    /// use it reads, so no C# use is left in doubt.
-    /// </summary>
-    [Fact]
-    public async Task AFileOfMostlyCandidateUses_IsNotUnsure()
-    {
-        using var tree = await TreeAsync(
-            ("app/twin.py", "class Left:\n    def one(self):\n        return 1\n\n\nclass Right:\n    def one(self):\n        return 2\n\n\ndef take(reader):\n    return reader.one\n"));
-        var queries = await QueriesAsync(tree);
-
-        var take = ((GraphResolve.Found)queries.Resolve("twin.take")).Card;
-
-        // A bare use of `one` off a value the file does not type: a use of both, a doubt.
-        Assert.Equal(
-            [("python:app.twin.Left.one", CodeConfidences.Doubted), ("python:app.twin.Right.one", CodeConfidences.Doubted)],
-            queries.Edges(take.Id).Uses.Select(edge => (edge.Card.Id, edge.Confidence)).OrderBy(edge => edge.Id, StringComparer.Ordinal));
-        Assert.Null(queries.UnsureOfFile("app/twin.py"));
-
-        var node = await AskAsync(Tool(tree, queries), """{"op":"node","symbol":"twin.take"}""");
-
-        Assert.DoesNotContain("text:", node.Text, StringComparison.Ordinal);
-    }
-
     /// <summary>A C# file of 222 lines, past the narrowing's bound.</summary>
     private static readonly string BigFile = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the big file")]) + "\n";
 
@@ -2691,4 +267,2444 @@ public sealed partial class CodebaseGraphToolTests
 
     [GeneratedRegex(@"^[0-9]+\t")]
     private static partial Regex Numbered();
+
+    /// <summary>What is found, told of a node, outlined and read of a body.</summary>
+    public sealed class Lookups
+    {
+        /// <summary>
+        /// <c>find</c> gives the nodes a name matches first - by id where they tie - and generated code after every other,
+        /// whatever its score; the same view and query answer alike, by a tool made again over the view.
+        /// </summary>
+        [Fact]
+        public async Task Find_GivesTheNamedNodesFirst_GeneratedCodeLast_AndAnswersAlikeEveryTime()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var answer = await AskAsync(tool, """{"op":"find","query":"Area"}""");
+            var lines = answer.Text.Split('\n');
+
+            // The generated Area is called by nothing: the one call of an Area binds to the interface's member, as C# binds it.
+            Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
+            Assert.Equal(
+                [
+                    "51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106 | 1 caller(s), 0 callee(s)",
+                    "bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)",
+                    "473c7a member public double Area() | src/Shapes.g.cs:6-9 #f393c58e | generated",
+                ],
+                lines);
+            Assert.DoesNotContain("text:", answer.Text, StringComparison.Ordinal);
+            Assert.Equal(answer.Text, (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"find","query":"Area"}""")).Text);
+        }
+
+        /// <summary><c>find</c> answers in pages of whole entries at its bound: the first page with no <c>page</c>, the header naming the pages and the exact total, the last saying it is the last.</summary>
+        [Fact]
+        public async Task Find_AnswersInPagesOfWholeEntries_WithTheHeaderNamingThePagesAndTheTotal()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(50)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n');
+            var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
+            var last = (await AskAsync(tool, """{"op":"find","query":"M","page":3}""")).Text.Split('\n');
+            var past = await AskAsync(tool, """{"op":"find","query":"M","page":4}""");
+
+            Assert.Equal(1 + CodebaseGraphTool.FindLines, first.Length);
+            Assert.Equal("page 1 of 3 · 50 results · ask again with page: 2 for the next", first[0]);
+            Assert.Equal(1 + CodebaseGraphTool.FindLines, second.Length);
+            Assert.Equal("page 2 of 3 · 50 results · ask again with page: 3 for the next", second[0]);
+            Assert.Equal("page 3 of 3 · the last", last[0]);
+            Assert.Equal(1 + 50 - 2 * CodebaseGraphTool.FindLines, last.Length);
+
+            // The pages hold the whole answer once: every entry appears on exactly one page, none cut, none repeated.
+            var whole = first[1..].Concat(second[1..]).Concat(last[1..]).ToList();
+
+            Assert.Equal(50, whole.Count);
+            Assert.Distinct(whole);
+            Assert.Equal("page 4 of 'find M': it has 3 pages (1 to 3)", past.Text);
+            Assert.Equal(GraphToolOutcome.Usage, past.Outcome);
+        }
+
+        /// <summary>
+        /// Where <c>find</c> matches no node it adds the lines that hold the query as a whole word, searched as
+        /// <c>search_files</c> searches - never in the tool's own state - and where the graph is sure it adds none.
+        /// </summary>
+        [Fact]
+        public async Task Find_ThatMatchesNoNode_AddsTheLinesThatHoldTheName_AndNoneWhereTheGraphIsSure()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var unmatched = await AskAsync(tool, """{"op":"find","query":"Okapi"}""");
+            var sure = await AskAsync(tool, """{"op":"find","query":"Twice"}""");
+
+            Assert.Matches("^no node matched\ntext: lines that hold 'Okapi' \\(whole word, same case\\)\n  docs/zoo\\.txt:1 An Okapi grazes here\\.$", unmatched.Text);
+            Assert.Single(sure.Text.Split('\n'));
+            Assert.DoesNotContain("text:", sure.Text, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// <c>node</c> gives the node's card and its edges by kind, each with how sure it is where it is not exact, and no line of text
+        /// beside them, though it calls what is declared outside the repository, which its compiler bound.
+        /// </summary>
+        [Fact]
+        public async Task Node_GivesTheCardAndItsEdgesByKind_AndNoTextWhereItsCompilerBoundThem()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var answer = (await AskAsync(tool, """{"op":"node","symbol":"Total"}""")).Text;
+
+            // Its one call of an Area binds to the interface's member, exact, as C# binds it: one callee, no doubt.
+            Assert.StartsWith("c9e2b2 member public static double Total(IShape[] shapes) | src/Geometry.cs:5-14 #7294fa2d | 2 caller(s), 1 callee(s)\n", answer, StringComparison.Ordinal);
+            Assert.Contains(
+                "\n2 reference(s) in 2 file(s): src/ 1, tests/ 1\n"
+                    + "src/Geometry.cs\n  07ba9a Geometry.Twice\n    18 return Total([shape, shape]);\n"
+                    + "tests/GeometryTests.cs\n  3ab07d GeometryTests.TotalAddsAreas\n    8 Assert.Equal(0, Demo.Geometry.Total([]));\ncallees (1):\n",
+                answer,
+                StringComparison.Ordinal);
+            Assert.Contains("callees (1):\n  bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)\n", answer, StringComparison.Ordinal);
+            Assert.Contains("references (1):\n  a61b70 type public interface IShape | src/Shapes.cs:4-7", answer, StringComparison.Ordinal);
+            Assert.DoesNotContain("text:", answer, StringComparison.Ordinal);
+            Assert.DoesNotContain(HarnessLayout.OrchestratorsDirectoryName, answer, StringComparison.Ordinal);
+            Assert.DoesNotContain("bases (", answer, StringComparison.Ordinal);
+        }
+
+        /// <summary>A name two or more nodes carry is answered with each of them, none picked; a handle names one.</summary>
+        [Fact]
+        public async Task ANameTwoNodesCarry_IsAnsweredWithItsCandidates_AndAHandleNamesOne()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var byName = (await AskAsync(tool, """{"op":"node","symbol":"Area"}""")).Text.Split('\n');
+            var byHandle = (await AskAsync(tool, """{"op":"node","symbol":"bfc162"}""")).Text;
+            var byLine = (await AskAsync(tool, """{"op":"node","symbol":"src/Shapes.cs:14"}""")).Text;
+
+            Assert.Equal("'Area' is not one name: 3 node(s) carry it - ask again by a handle", byName[0]);
+            Assert.Equal(4, byName.Length);
+            Assert.Contains(" | src/Shapes.cs:12-15 ", byName[1], StringComparison.Ordinal);
+            Assert.Contains(" | src/Shapes.g.cs:", byName[2], StringComparison.Ordinal);
+            Assert.Contains(" | src/Shapes.cs:6-6 ", byName[3], StringComparison.Ordinal);
+            Assert.StartsWith("bfc162 member double Area() | src/Shapes.cs:6-6", byHandle, StringComparison.Ordinal);
+            Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", byLine, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Every line that names a node carries <c>path:start-end #hash</c>, and reading that range of the file gives the lines
+        /// whose digest the hash begins: an agent reads exactly a node's lines with the reader it has.
+        /// </summary>
+        [Fact]
+        public async Task EveryLineNamingANode_CarriesARangeAndAHash_ThatTheRangeReadBackGives()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var answers = new StringBuilder();
+
+            foreach (var ask in new[]
+            {
+                """{"op":"find","query":"Area"}""",
+                """{"op":"find","query":"Geometry"}""",
+                """{"op":"node","symbol":"Total"}""",
+                """{"op":"related","symbol":"Twice","relation":"callees","depth":2}""",
+                """{"op":"outline","path":"src/Shapes.cs"}""",
+                """{"op":"outline","path":"src/Geometry.cs"}""",
+                """{"op":"outline","path":"tests/GeometryTests.cs"}""",
+                """{"op":"outline","symbol":"Circle"}""",
+                """{"op":"body","symbols":["Total","Circle"]}""",
+            })
+            {
+                answers.Append((await AskAsync(tool, ask)).Text).Append('\n');
+            }
+
+            var ranges = Range().Matches(answers.ToString());
+
+            Assert.True(ranges.Count > 20, $"only {ranges.Count} ranges were named");
+
+            foreach (Match range in ranges)
+            {
+                var lines = CodeFileText.Lines(File.ReadAllText(Path.Combine(tree.Tree, range.Groups["path"].Value)));
+                var start = int.Parse(range.Groups["start"].Value, System.Globalization.CultureInfo.InvariantCulture);
+                var end = int.Parse(range.Groups["end"].Value, System.Globalization.CultureInfo.InvariantCulture);
+
+                Assert.Equal(range.Groups["hash"].Value, CodeGraphIds.Digest(lines, start, end)[..8]);
+            }
+        }
+
+        /// <summary><c>related</c> gives the nodes one relation reaches, each with how many hops away it is.</summary>
+        [Fact]
+        public async Task Related_GivesTheNodesTheRelationReaches_ByDistance()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var callers = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers","depth":2}""")).Text.Split('\n');
+            var callees = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callees","depth":2}""")).Text.Split('\n');
+
+            Assert.StartsWith("1: 07ba9a member public static double Twice(IShape shape)", callers[0], StringComparison.Ordinal);
+            Assert.StartsWith("1: 3ab07d member public void TotalAddsAreas()", callers[1], StringComparison.Ordinal);
+            Assert.Equal(2, callers.Length);
+            Assert.StartsWith("1: c9e2b2 member public static double Total(IShape[] shapes)", callees[0], StringComparison.Ordinal);
+
+            // Total's call of an Area binds to the interface's member alone, as C# binds it: one node two hops away.
+            Assert.Equal(["2: bfc162 member double Area() | src/Shapes.cs:6-6 #704ac59f | 1 caller(s), 0 callee(s)"], callees.Where(line => line.StartsWith("2: ", StringComparison.Ordinal)));
+        }
+
+        /// <summary>
+        /// A node with more edges of the kind walked than any other is gone through as any node is, every node it reaches
+        /// given; a walk and a node's kinds page at their own bounds, every page naming what it holds of.
+        /// </summary>
+        [Fact]
+        public async Task AHub_IsGoneThroughAsAnyNode_AndEachAnswerPagesAtItsOwnBound()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)), ("src/Kin.cs", KinFile(220)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var throughHub = (await AskAsync(tool, """{"op":"related","symbol":"Leaf","relation":"callers","depth":3}""")).Text.Split('\n');
+            var throughHubLast = (await AskAsync(tool, """{"op":"related","symbol":"Leaf","relation":"callers","depth":3,"page":4}""")).Text.Split('\n');
+            var firstPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived"}""")).Text.Split('\n');
+            var secondPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":2}""")).Text.Split('\n');
+            var lastPage = (await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":4}""")).Text.Split('\n');
+            var node = (await AskAsync(tool, """{"op":"node","symbol":"Stem"}""")).Text.Split('\n');
+            var nodeSecond = (await AskAsync(tool, """{"op":"node","symbol":"Stem","page":2}""")).Text.Split('\n');
+
+            // The hub and its 220 callers, a hop past it: nothing is left out for how many edges a node has.
+            Assert.Equal("page 1 of 4 · 221 results · ask again with page: 2 for the next", throughHub[0]);
+            Assert.StartsWith("1: ", throughHub[1], StringComparison.Ordinal);
+            Assert.Contains(" void Center()", throughHub[1], StringComparison.Ordinal);
+            Assert.All(throughHub[2..], line => Assert.StartsWith("2: ", line, StringComparison.Ordinal));
+            Assert.Equal(["page 4 of 4 · the last", .. Enumerable.Repeat("2: ", 221 - (3 * CodebaseGraphTool.RelatedLines))], throughHubLast.Select(line => line.StartsWith("2: ", StringComparison.Ordinal) ? "2: " : line));
+            Assert.Equal(1 + CodebaseGraphTool.RelatedLines, firstPage.Length);
+            Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", firstPage[0]);
+            Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next", secondPage[0]);
+            Assert.Equal("page 4 of 4 · the last", lastPage[0]);
+            Assert.Equal(1 + 220 - 3 * CodebaseGraphTool.RelatedLines, lastPage.Length);
+
+            // The whole walk is read across its pages, whole entries, every one once: as many as the walk holds, none twice.
+            var walked = firstPage[1..].Concat(secondPage[1..]).Concat((await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":3}""")).Text.Split('\n')[1..]).Concat(lastPage[1..]).ToList();
+            Assert.Equal(220, walked.Count);
+            Assert.Distinct(walked);
+
+            // A node's edges page at the node bound a kind, the caption said on every page that holds entries of the kind.
+            Assert.Equal("page 1 of 15 · 220 results · ask again with page: 2 for the next", node[0]);
+            Assert.Matches("^[0-9a-f]{6} type public class Stem \\| src/Kin\\.cs:3-5 #", node[1]);
+            Assert.Equal("derived (220):", node[2]);
+            Assert.All(node[3..], line => Assert.Matches("^  [0-9a-f]{6} type public class K[0-9]+ : Stem \\| src/Kin\\.cs:", line));
+            Assert.Equal(CodebaseGraphTool.NodeLinesAKind, node[3..].Length);
+            Assert.Equal("page 2 of 15 · 220 results · ask again with page: 3 for the next", nodeSecond[0]);
+            Assert.Equal(node[1], nodeSecond[1]);
+            Assert.Equal("derived (220):", nodeSecond[2]);
+            Assert.Equal(CodebaseGraphTool.NodeLinesAKind, nodeSecond[3..].Length);
+
+            // What calls the hub is given at its lines, in one block of its file: every one of them, on one page where they fit it.
+            var callers = (await AskAsync(tool, """{"op":"related","symbol":"Center","relation":"callers"}""")).Text.Split('\n');
+
+            Assert.Equal(["callers of 'Demo.Hubs.Hub.Center': 220 reference(s) in 1 file(s): src/ 220", "src/Hub.cs"], callers[..2]);
+            Assert.Equal(2 + (2 * 220), callers.Length);
+            Assert.Matches("^  [0-9a-f]{6} Hub\\.M0$", callers[2]);
+            Assert.Equal("    16 Center();", callers[3]);
+        }
+
+        /// <summary>
+        /// <c>find</c> keeps the one kind and the one file it is given - a file named with backslashes as the view holds it -
+        /// and a page past the last of a one-page answer is refused with its range.
+        /// </summary>
+        [Fact]
+        public async Task Find_KeepsItsKindAndItsFile_AndRefusesAPagePastTheLastOfAOnePageAnswer()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var inFile = (await AskAsync(tool, """{"op":"find","query":"Area","path":"src\\Shapes.cs"}""")).Text.Split('\n');
+            var ofKind = (await AskAsync(tool, """{"op":"find","query":"Circle","kind":"member"}""")).Text.Split('\n');
+            var past = (await AskAsync(tool, """{"op":"find","query":"Area","path":"src/Shapes.cs","page":2}""")).Text;
+
+            Assert.Equal(["51b3dd", "bfc162"], inFile.Select(line => line[..6]));
+            Assert.All(inFile, line => Assert.Contains(" | src/Shapes.cs:", line, StringComparison.Ordinal));
+            Assert.All(ofKind, line => Assert.Contains(" member ", line, StringComparison.Ordinal));
+            Assert.Equal("page 2 of 'find Area': it has 1 page (1 to 1)", past);
+        }
+
+        /// <summary>
+        /// A <c>find</c> narrowed to a file or a directory gives each node as a file there declares it, though another file's part speaks for it, and
+        /// searches no file outside it by text. Red where a node is kept by the one part its card is made of, or the text search takes the whole tree.
+        /// </summary>
+        [Fact]
+        public async Task Find_NarrowedToAPath_GivesThePartThere_AndSearchesNoOtherFile()
+        {
+            using var tree = await TreeAsync(
+                ("src/one/Spread.cs", "namespace Demo;\n\npublic partial class Spread\n{\n    // A Gnu grazes.\n}\n"),
+                ("src/two/Spread.cs", "namespace Demo;\n\npublic partial class Spread\n{\n    // A Gnu runs.\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            foreach (var path in new[] { "src/two/Spread.cs", "src/two" })
+            {
+                var node = (await AskAsync(tool, $$"""{"op":"find","query":"Spread","kind":"type","path":"{{path}}"}""")).Text;
+                var text = (await AskAsync(tool, $$"""{"op":"find","query":"Gnu","path":"{{path}}"}""")).Text;
+
+                Assert.Contains(" | src/two/Spread.cs:3-6 #", node, StringComparison.Ordinal);
+                Assert.DoesNotContain("src/one/", node, StringComparison.Ordinal);
+                Assert.Contains("\ntext: lines that hold 'Gnu' (whole word, same case)\n  src/two/Spread.cs:5 // A Gnu runs.", text, StringComparison.Ordinal);
+                Assert.DoesNotContain("src/one/", text, StringComparison.Ordinal);
+            }
+
+            Assert.Equal("the view holds no file at 'src/three', nor one under it", (await AskAsync(tool, """{"op":"find","query":"Spread","path":"src/three"}""")).Text);
+        }
+
+        /// <summary><c>outline</c> holds its bound of declarations a page, the header on its pages, and the whole outline is read across them.</summary>
+        [Fact]
+        public async Task Outline_HoldsItsBoundAPage_AndIsReadWholeAcrossItsPages()
+        {
+            using var tree = await TreeAsync(("a.cs", "class C\n{\n" + string.Concat(Enumerable.Range(0, CodebaseGraphTool.OutlineLines + 5).Select(at => $"int a{at};\n")) + "}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = (await AskAsync(tool, """{"op":"outline","path":"a.cs"}""")).Text.Split('\n');
+            var second = (await AskAsync(tool, """{"op":"outline","path":"a.cs","page":2}""")).Text.Split('\n');
+
+            Assert.Equal(2 + CodebaseGraphTool.OutlineLines, first.Length);
+            Assert.Equal("page 1 of 2 · 406 results · ask again with page: 2 for the next", first[0]);
+            Assert.Equal("outline of a.cs (406 declaration(s)):", first[1]);
+            Assert.Equal("page 2 of 2 · the last", second[0]);
+            Assert.Equal("outline of a.cs (406 declaration(s)):", second[1]);
+            Assert.Equal(2 + 6, second.Length);
+
+            // The pages hold the whole outline once: every declaration on exactly one page, none twice.
+            var outlined = first[2..].Concat(second[2..]).ToList();
+            Assert.Equal(406, outlined.Count);
+            Assert.Distinct(outlined);
+        }
+
+        /// <summary>
+        /// <c>styledBy</c> follows a node's uses of a style rule alone - the classes and ids a page is told by - and
+        /// <c>styles</c> the uses into a rule alone: a member's reads of a field, and the uses of a field, are neither.
+        /// </summary>
+        [Fact]
+        public async Task StyledByAndStyles_FollowTheUsesOfARuleAlone()
+        {
+            using var tree = await TreeAsync(
+                ("web/site.css", ".btn { color: red; }\n#cart { margin: 0; }\n"),
+                ("web/index.html", "<html>\n<body>\n<button class=\"btn\">Go</button>\n<div id=\"cart\"></div>\n</body>\n</html>\n"),
+                ("src/Reader.cs", "class Reader\n{\n    int count;\n    void Take() { count++; }\n}\n"));
+            var queries = await QueriesAsync(tree);
+            var read = Assert.Single(tree.Symbols().Edges, edge => edge.Kind == CodeEdgeKinds.Uses && edge.To.EndsWith("Reader.count", StringComparison.Ordinal));
+
+            string[] Reached(string id, string relation) => [.. queries.Related(id, relation, 1).Select(reached => reached.Card.Id)];
+
+            // The page's body is told by the class, the element of the id by the id; each rule styles what names it.
+            Assert.Equal(["css:web/site.css#.btn"], Reached("html:web/index.html#body", GraphRelations.StyledBy));
+            Assert.Equal(["css:web/site.css##cart"], Reached("html:web/index.html#cart", GraphRelations.StyledBy));
+            Assert.Equal(["html:web/index.html#body"], Reached("css:web/site.css#.btn", GraphRelations.Styles));
+            Assert.Equal(["html:web/index.html#cart"], Reached("css:web/site.css##cart", GraphRelations.Styles));
+
+            // A method's read of a field is no rule that styles it, and the field no rule that styles the method.
+            Assert.Empty(Reached(read.From, GraphRelations.StyledBy));
+            Assert.Empty(Reached(read.To, GraphRelations.Styles));
+        }
+
+        /// <summary>
+        /// What the graph does not hold of a file is said where an answer gives the file, before what it holds: an outline of
+        /// a data file that stopped reading says the line and why, and a node of one of its keys says so of its file.
+        /// </summary>
+        [Fact]
+        public async Task AnAnswerAboutAFile_SaysWhatTheGraphDoesNotHoldOfIt()
+        {
+            using var tree = await TreeAsync(("config/broken.yml", "first: 1\nsecond: @x\n"));
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries);
+            var stopped = Assert.Single(queries.Unread("config/broken.yml"));
+
+            Assert.StartsWith("line 2: the file stops reading as YAML here (", stopped, StringComparison.Ordinal);
+            Assert.Equal(["outline of config/broken.yml (1 declaration(s)):", stopped], (await AskAsync(tool, """{"op":"outline","path":"config/broken.yml"}""")).Text.Split('\n')[..2]);
+            Assert.Contains(stopped, (await AskAsync(tool, """{"op":"node","symbol":"first"}""")).Text.Split('\n'));
+            Assert.Empty(queries.Unread("src/Shapes.cs"));
+        }
+
+        /// <summary>
+        /// A node its file no longer holds is said gone - its body not served from lines that are not its own, its edit not
+        /// written - and a whole file is no declaration an edit replaces.
+        /// </summary>
+        [Fact]
+        public async Task ANodeGoneFromItsFile_IsSaidGone_AndAWholeFileIsNoEdit()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var reading = Tool(tree, queries, sync: false);
+            var syncing = Tool(tree, queries);
+            var twice = ((GraphResolve.Found)queries.Resolve("Twice")).Card;
+            var file = await AskAsync(syncing, """{"op":"edit","symbol":"docs/zoo.txt","hash":"x","text":"y"}""");
+            tree.Write("src/Geometry.cs", "namespace Demo;\n");
+
+            var shrunk = (await AskAsync(reading, """{"op":"body","symbols":["Twice"]}""")).Text;
+            var gone = (await AskAsync(syncing, """{"op":"body","symbols":["Twice"]}""")).Text;
+            var edit = await AskAsync(Tool(tree, queries), $$"""{"op":"edit","symbol":"Twice","hash":"#{{twice.Hash}}","text":"y"}""");
+            var goneHash = await AskAsync(Tool(tree, queries), """{"op":"edit","symbol":"Twice","hash":"gone","text":"y"}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "'docs/zoo.txt' is a whole file, and no declaration an edit replaces: edit a declaration in it"), (file.Outcome, file.Text));
+            Assert.Equal("'Demo.Geometry.Twice' is not at src/Geometry.cs:16-19 now: the file holds 1 line(s); find it again", shrunk);
+            Assert.Equal("'Demo.Geometry.Twice' is no longer declared in 'src/Geometry.cs'", gone);
+            Assert.Equal((GraphToolOutcome.Answered, "'Demo.Geometry.Twice' is no longer declared in 'src/Geometry.cs': find it again"), (edit.Outcome, edit.Text));
+            Assert.Equal((GraphToolOutcome.Answered, edit.Text), (goneHash.Outcome, goneHash.Text));
+            Assert.Equal("namespace Demo;\n", File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+        }
+
+        /// <summary>An answer past its character bound even within its bound of lines - a body of long lines - pages at whole entries, and nothing is cut: the pages hold all of it.</summary>
+        [Fact]
+        public async Task ABodyPastItsCharacterBound_PagesAtWholeEntries_AndNothingIsCut()
+        {
+            var line = "    // " + new string('w', 120) + "\n";
+            using var tree = await TreeAsync(("src/Long.cs", "namespace Demo;\n\npublic static class Long\n{\n" + string.Concat(Enumerable.Repeat(line, 300)) + "}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = await AskAsync(tool, """{"op":"body","symbols":["Demo.Long"],"full":true}""");
+
+            Assert.Equal(2, first.Paging!.Pages);
+            Assert.True(first.Text.Length <= CodebaseGraphTool.MostCharacters, $"{first.Text.Length} characters");
+            Assert.Equal("… Demo.Long goes on", first.Text.Split('\n')[^1]);
+
+            var numbered = new List<string>();
+
+            for (var page = 1; page <= first.Paging.Pages; page++)
+            {
+                var asked = page == 1 ? first : await AskAsync(tool, $$"""{"op":"body","symbols":["Demo.Long"],"full":true,"page":{{page}}}""");
+
+                Assert.True(asked.Text.Length <= CodebaseGraphTool.MostCharacters, $"{asked.Text.Length} characters");
+                numbered.AddRange(asked.Text.Split('\n').Where(one => Numbered().IsMatch(one)));
+            }
+
+            Assert.Equal(first.Paging.Total, numbered.Count);
+            Assert.All(numbered, one => Assert.Matches("^[0-9]+\t", one));
+            Assert.Matches("^[0-9]+\t}$", numbered[^1]);
+            Assert.EndsWith(new string('w', 120), numbered[^2], StringComparison.Ordinal);
+        }
+
+        /// <summary>An edit's text of any number of lines is written whole: an edit is bounded by no count of lines.</summary>
+        [Fact]
+        public async Task AnEditOfManyLines_IsWrittenWhole()
+        {
+            using var tree = await TreeAsync();
+            var lines = Enumerable.Range(0, 1000).Select(at => $"    // line {at}").ToList();
+            var text = string.Join('\n', ["    public static int Twice(int value)", "    {", .. lines, "        return value * 2;", "    }"]);
+            var input = new JsonObject { ["op"] = "edit", ["symbol"] = "Twice", ["hash"] = "aac0401c", ["text"] = text };
+
+            var answer = await Tool(tree, await QueriesAsync(tree)).RunAsync(input, CodebaseGraphTool.Operations(write: true, narrow: false), TestContext.Current.CancellationToken);
+
+            Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
+            Assert.Contains(string.Join('\n', lines), File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).ReplaceLineEndings("\n"), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// <c>outline</c> gives a file's declarations - an open namespace by its lines in that file - a type's, or the
+        /// repository's projects, directories and namespaces.
+        /// </summary>
+        [Fact]
+        public async Task Outline_OfAFile_OfAType_AndOfTheRepository()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var file = (await AskAsync(tool, """{"op":"outline","path":"src/Shapes.cs"}""")).Text.Split('\n');
+            var type = (await AskAsync(tool, """{"op":"outline","symbol":"Circle"}""")).Text.Split('\n');
+            var repository = (await AskAsync(tool, """{"op":"outline"}""")).Text.Split('\n');
+            var missing = (await AskAsync(tool, """{"op":"outline","path":"src/None.cs"}""")).Text;
+
+            Assert.Equal("outline of src/Shapes.cs (6 declaration(s)):", file[0]);
+            Assert.Contains("namespace namespace Demo | src/Shapes.cs:1-", file[1], StringComparison.Ordinal);
+            Assert.Contains("type public sealed class Circle(double radius) : IShape | src/Shapes.cs:10-21", file[4], StringComparison.Ordinal);
+            Assert.Equal(3, type.Length);
+            Assert.StartsWith("  51b3dd member public double Area()", type[1], StringComparison.Ordinal);
+            Assert.StartsWith("  52fca0 member public double Diameter()", type[2], StringComparison.Ordinal);
+            Assert.Matches("^base at [0-9a-f]{40}: 7 file\\(s\\)$", repository[0]);
+            Assert.Contains("directory src/ (3 file(s))", repository);
+            Assert.Contains("namespace Demo (3 declaration(s))", repository);
+            Assert.Equal("the view holds no file or directory at 'src/None.cs'", missing);
+        }
+
+        /// <summary>An outline past the answer's character bound pages before its own bound of entries, at whole entries, and the pages hold the whole answer.</summary>
+        [Fact]
+        public async Task AnAnswerPastItsCharacterBound_PagesAtWholeEntries_BeforeItsOwnBound()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var first = (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs"}""")).Text.Split('\n');
+            var whole = new List<string>(first[2..]);
+
+            // The header, the caption and the entries the characters hold: fewer than the outline's own bound of entries.
+            Assert.Equal((213, true), (first.Length, first.Length < 2 + CodebaseGraphTool.OutlineLines));
+            Assert.Equal("page 1 of 3 · 444 results · ask again with page: 2 for the next", first[0]);
+            Assert.Equal("outline of src/Hub.cs (444 declaration(s)):", first[1]);
+
+            for (var page = 2; page <= 3; page++)
+            {
+                var asked = (await AskAsync(tool, $$"""{"op":"outline","path":"src/Hub.cs","page":{{page}}}""")).Text.Split('\n');
+                Assert.Matches($"^page {page} of 3( · 444 results · ask again with page: {page + 1} for the next| · the last)$", asked[0]);
+                Assert.Equal("outline of src/Hub.cs (444 declaration(s)):", asked[1]);
+                whole.AddRange(asked[2..]);
+            }
+
+            // The pages hold the whole answer once, whole entries, none cut and none twice.
+            Assert.Equal(444, whole.Count);
+            Assert.Distinct(whole);
+        }
+
+        /// <summary>
+        /// A page written as the schema's <c>integer</c> takes one - <c>2.0</c>, <c>2e0</c> - is the page <c>2</c> is: the tool
+        /// reads it by the one exact reader of a whole number's value, never refused as no integer where its schema took it,
+        /// and a person's <c>query-codebase-graph</c>, which the same check holds, alike. Red where the tool reads a page by an
+        /// int's own parse, which takes no point and no exponent.
+        /// </summary>
+        [Fact]
+        public async Task APageWrittenWithAPointOrAnExponent_IsThePageItsDigitsSay()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var second = (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2}""")).Text;
+
+            Assert.StartsWith("page 2 of 3 · 444 results · ask again with page: 3 for the next\n", second, StringComparison.Ordinal);
+            Assert.Equal(second, (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2.0}""")).Text);
+            Assert.Equal(second, (await AskAsync(tool, """{"op":"outline","path":"src/Hub.cs","page":2e0}""")).Text);
+            Assert.Null(CodebaseGraphTool.Misused(JsonNode.Parse("""{"op":"outline","page":20e-1}""")!.AsObject(), GraphOp.Outline));
+        }
+
+        /// <summary>
+        /// <c>body</c> reads a node's lines fresh, each numbered as <c>view_file</c> numbers them, a type's members' bodies left
+        /// out unless <c>full</c>; past its bound it stops, saying so.
+        /// </summary>
+        [Fact]
+        public async Task Body_ReadsTheLinesFresh_NumberedAsViewFile_MembersBodiesLeftOutUnlessFull()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var type = (await AskAsync(tool, """{"op":"body","symbols":["Circle"]}""")).Text;
+            var full = (await AskAsync(tool, """{"op":"body","symbols":["Circle"],"full":true}""")).Text;
+            var member = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text;
+            var bounded = (await AskAsync(tool, """{"op":"body","symbols":["Hub"],"full":true}""")).Text.Split('\n');
+
+            Assert.StartsWith("ed480a Demo.Circle src/Shapes.cs:10-21 #fd46243a\n10\tpublic sealed class Circle(double radius) : IShape\n11\t{\n12\t    public double Area()\n", type, StringComparison.Ordinal);
+            Assert.Contains("lines 13-15, a member's body, left out; full: true gives them", type, StringComparison.Ordinal);
+            Assert.DoesNotContain("3.14", type, StringComparison.Ordinal);
+            Assert.Contains("14\t        return 3.14 * radius * radius;", full, StringComparison.Ordinal);
+            Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:16-19 #aac0401c\n16\t    public static double Twice(IShape shape)\n17\t    {\n18\t        return Total([shape, shape]);\n19\t    }", member);
+
+            // The body's own bound holds a page: the page says the symbol goes on, and the rest is asked for with page.
+            Assert.Equal(3 + CodebaseGraphTool.BodyLines, bounded.Length);
+            Assert.Equal("page 1 of 4 · 2211 results · ask again with page: 2 for the next", bounded[0]);
+            Assert.Equal("… Demo.Hubs.Hub goes on", bounded[^1]);
+            Assert.Equal(CodebaseGraphTool.BodyLines, bounded.Count(Numbered().IsMatch));
+        }
+
+        /// <summary>
+        /// A node whose lines moved since the view was read is extracted again and served as it is now where the tool may
+        /// sync; where it may not - the verb - its lines are served with the hash they have now, and said changed.
+        /// </summary>
+        [Fact]
+        public async Task Body_OfANodeThatMovedSinceTheView_IsExtractedAgain_OrSaidChangedWhereNothingMaySync()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var syncing = Tool(tree, queries);
+            var reading = Tool(tree, queries, sync: false);
+
+            tree.Write("src/Geometry.cs", "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+
+            var said = (await AskAsync(reading, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n');
+            var served = (await AskAsync(syncing, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n');
+
+            Assert.Matches("^07ba9a Demo\\.Geometry\\.Twice src/Geometry\\.cs:16-19 #[0-9a-f]{8} \\(changed since the graph read it as #aac0401c\\)$", said[0]);
+            Assert.DoesNotContain("#aac0401c (", said[0], StringComparison.Ordinal);
+            Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:18-21 #aac0401c", served[0]);
+            Assert.Equal("20\t        return Total([shape, shape]);", served[3]);
+        }
+
+        /// <summary>
+        /// A body naming declarations of two files whose lines moved since the view was read has the graph check both files
+        /// again in one check - never a check a file, each of which costs a whole view - and serves each declaration as it is
+        /// now, from the view that check left. Red with each moved declaration's file checked again as it is met.
+        /// </summary>
+        [Fact]
+        public async Task ABodyOfDeclarationsInSeveralMovedFiles_ChecksThemAgainInOneCheck()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var checks = new List<IReadOnlyList<string>>();
+            var tool = Tool(tree, queries, checks: checks);
+            var diameter = ((GraphResolve.Found)queries.Resolve("Demo.Circle.Diameter")).Card;
+
+            tree.Write("src/Geometry.cs", "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+            tree.Write("src/Shapes.cs", "// moved\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Shapes.cs")));
+
+            var served = (await AskAsync(tool, """{"op":"body","symbols":["Twice","Diameter"]}""")).Text.Split('\n');
+
+            Assert.Equal([["src/Geometry.cs", "src/Shapes.cs"]], checks);
+            Assert.Equal("07ba9a Demo.Geometry.Twice src/Geometry.cs:18-21 #aac0401c", served[0]);
+            Assert.Equal("20\t        return Total([shape, shape]);", served[3]);
+            Assert.Equal($"{diameter.Handle} Demo.Circle.Diameter src/Shapes.cs:18-21 #{diameter.Hash}", served[5]);
+            Assert.Equal("20\t        return radius * 2;", served[8]);
+        }
+    }
+
+    /// <summary>A node edited, what the rules refuse, and a call that is misused.</summary>
+    public sealed class EditsAndRules
+    {
+        /// <summary>
+        /// <c>edit</c> replaces a node's lines where the hash given is its hash now, in one write that keeps the file's
+        /// encoding, its line endings and whether it ends with a newline, extracts it again and answers the new card.
+        /// </summary>
+        [Fact]
+        public async Task Edit_WhereTheHashIsTheNodesNow_ReplacesItsLines_KeepingTheFilesEncodingEndingsAndFinalNewline()
+        {
+            using var tree = await TreeAsync();
+            tree.WriteBytes("src/Crlf.cs", [0xEF, 0xBB, 0xBF, .. Encoding.UTF8.GetBytes("namespace Demo;\r\n\r\npublic static class Crlf\r\n{\r\n    public static int One()\r\n    {\r\n        return 1;\r\n    }\r\n}")]);
+            await tree.CommitAsync();
+            await tree.SyncAsync();
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries);
+            var one = ((GraphResolve.Found)queries.Resolve("Demo.Crlf.One")).Card;
+
+            var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"{{one.Handle}}","hash":"{{one.Hash}}","text":"    public static int One()\n    {\n        return 2;\n    }\n\n    public static int Two() => 2;"}""");
+            var bytes = File.ReadAllBytes(Path.Combine(tree.Tree, "src", "Crlf.cs"));
+            var text = Encoding.UTF8.GetString(bytes, 3, bytes.Length - 3);
+
+            Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
+            Assert.Equal("src/Crlf.cs", answer.Path);
+            Assert.Equal([0xEF, 0xBB, 0xBF], bytes[..3]);
+            Assert.Equal("namespace Demo;\r\n\r\npublic static class Crlf\r\n{\r\n    public static int One()\r\n    {\r\n        return 2;\r\n    }\r\n\r\n    public static int Two() => 2;\r\n}", text);
+            Assert.Matches($"^edited 'Demo\\.Crlf\\.One' in 'src/Crlf\\.cs'; the file's later declarations moved 2 line\\(s\\) down\n{one.Handle} member public static int One\\(\\) \\| src/Crlf\\.cs:5-8 #[0-9a-f]{{8}}$", answer.Text);
+            Assert.NotEqual(one.Hash, ((GraphResolve.Found)tool.Queries.Resolve(one.Handle)).Card.Hash);
+            Assert.IsType<GraphResolve.Found>(tool.Queries.Resolve("Demo.Crlf.Two"));
+        }
+
+        /// <summary>
+        /// A file changed between a body and an edit of it: the edit's hash is not the node's now, so nothing is written and
+        /// the answer is the node's fresh card and hash.
+        /// </summary>
+        [Fact]
+        public async Task Edit_OfANodeThatChangedSinceItWasSeen_WritesNothing_AndAnswersItsFreshHash()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var seen = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text.Split('\n')[0];
+            var hash = seen[(seen.IndexOf('#', StringComparison.Ordinal) + 1)..];
+
+            var changed = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).Replace("Total([shape, shape])", "Total([shape])", StringComparison.Ordinal);
+            tree.Write("src/Geometry.cs", changed);
+
+            var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{hash}}","text":"    public static double Twice(IShape shape) => 0;"}""");
+
+            Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
+            Assert.Matches($"^'Demo\\.Geometry\\.Twice' changed since you saw it \\(#{hash}, now #[0-9a-f]{{8}}, lines 16-19\\): read it again and edit with the new hash\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:16-19 #[0-9a-f]{{8}} \\|", answer.Text);
+            Assert.Equal(changed, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+        }
+
+        /// <summary>
+        /// A node's hash is compared character for character as the graph spells it: one given in capitals is not its hash
+        /// now, so nothing is written and the answer is the node's hash as the graph spells it.
+        /// </summary>
+        [Fact]
+        public async Task Edit_GivenTheNodesHashInCapitals_WritesNothing_AndAnswersItsHashAsTheGraphSpellsIt()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var before = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
+
+            var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"#AAC0401C","text":"    public static double Twice(IShape shape) => 0;"}""");
+
+            Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
+            Assert.StartsWith("'Demo.Geometry.Twice' changed since you saw it (#AAC0401C, now #aac0401c, lines 16-19): read it again and edit with the new hash\n07ba9a member public static double Twice(IShape shape) | src/Geometry.cs:16-19 #aac0401c |", answer.Text, StringComparison.Ordinal);
+            Assert.Equal(before, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+        }
+
+        /// <summary>An edit of a file the step's policy refuses to write is refused by that rule, and nothing is written.</summary>
+        [Fact]
+        public async Task Edit_OfAFileThePolicyRefuses_IsRefusedByItsRule_AndWritesNothing()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var refusal = new AgentPolicyAnswer.Denied("Write(src/**)", AgentPolicySource.Config, "src/ is not written by this step");
+            var tool = Tool(tree, queries, mayWrite: path => path.StartsWith("src/", StringComparison.Ordinal) ? refusal : AgentPolicyAnswer.Allow);
+            var before = File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
+            var twice = ((GraphResolve.Found)queries.Resolve("Twice")).Card;
+
+            var answer = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{twice.Hash}}","text":"x"}""");
+
+            Assert.Equal(GraphToolOutcome.Refused, answer.Outcome);
+            Assert.Equal(refusal, answer.Denied);
+            Assert.Equal("src/Geometry.cs", answer.Path);
+            Assert.Equal(before, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+        }
+
+        /// <summary>
+        /// The graph tool reaches the tree's files as the runtime's file tools reach them (<see cref="ConfinedPaths"/>): a
+        /// directory of the tree that became a link out of it since the view was read is never read through by body nor
+        /// written through by edit - each refused by the rule that holds the path, saying where it leads - and what lies
+        /// outside is left as it was, though it holds what the tree's file held.
+        /// </summary>
+        [Fact]
+        public async Task ALinkOutOfTheTree_IsNeitherReadNorWrittenThrough()
+        {
+            const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
+            using var outside = new TempDirectory();
+            using var tree = await TreeAsync(("lib/Notes.cs", Notes));
+            var queries = await QueriesAsync(tree);
+            var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
+            outside.WriteFile("Notes.cs", Notes);
+            Directory.Delete(Path.Combine(tree.Tree, "lib"), recursive: true);
+            TestLinks.DirectoryLink(Path.Combine(tree.Tree, "lib"), outside.Path);
+
+            var read = await AskAsync(Tool(tree, queries, sync: false), """{"op":"body","symbols":["Notes.Count"]}""");
+            var written = await AskAsync(Tool(tree, queries), $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
+
+            Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
+            Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
+            Assert.Equal(Notes, File.ReadAllText(outside.Combine("Notes.cs")));
+        }
+
+        /// <summary>
+        /// The text search of an answer reads each file where the system names it, open, by another spelling of the tree's root - a
+        /// substituted or a mapped drive - as <c>body</c> reads one. Red where the open file's place is asked as a path is: the
+        /// answer gives no line, and says every file is one it may not read.
+        /// </summary>
+        [Fact]
+        public async Task ATextSearch_ReadsFilesTheSystemNamesByAnotherSpellingOfTheRoot()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var otherwise = new NamedOtherwise(tree.Harness.FileSystem, tree.Tree);
+            const string Asked = """{"op":"find","query":"foreach"}""";
+
+            var plain = await AskAsync(Tool(tree, queries), Asked);
+            var spelt = await AskAsync(
+                Tool(tree, queries, files: otherwise, places: CodebaseGraphService.PlacesOf(otherwise, tree.Harness.Platform, queries.Tree, tree.WorktreesRoot, policy: null)),
+                Asked);
+
+            Assert.Contains("text: lines that hold 'foreach' (whole word, same case)\n  src/Geometry.cs:8 ", plain.Text, StringComparison.Ordinal);
+            Assert.Equal(plain.Text, spelt.Text);
+        }
+
+        /// <summary>
+        /// A file of the tree that comes to lead, once its node is resolved, to a file in the tree the step's policy refuses is
+        /// neither served nor written: the place the open file stands at, and the place an edit lands at, are asked of the policy as
+        /// their paths were, as the runtime's own file tools ask them. Red where they are held to the tree's root alone: <c>body</c>
+        /// served the refused file's lines, and <c>edit</c> wrote over it.
+        /// </summary>
+        [Fact]
+        public async Task AFileThatComesToLeadToARefusedFileOfTheTree_IsNeitherServedNorWritten()
+        {
+            const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
+            using var tree = await TreeAsync(("lib/Notes.cs", Notes));
+            var queries = await QueriesAsync(tree);
+            var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
+            var lib = Path.Combine(tree.Tree, "lib");
+            var secret = Path.Combine(tree.Tree, "secret");
+            Directory.CreateDirectory(secret);
+            File.WriteAllText(Path.Combine(secret, "Notes.cs"), Notes);
+            var refusal = new AgentPolicyAnswer.Denied("Write(secret/**)", AgentPolicySource.Config, "secret/ is not written by this step");
+
+            // The directory held for the write is the refused one, as a swap of the two after the path was decided makes it.
+            var written = await AskAsync(
+                Tool(tree, queries, mayWrite: path => path.StartsWith("secret/", StringComparison.Ordinal) ? refusal : AgentPolicyAnswer.Allow, files: new HeldElsewhere(tree.Harness.FileSystem, lib, secret)),
+                $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
+
+            Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
+            Assert.Equal("Write(secret/**)", written.Denied!.Rule);
+            Assert.Equal(Notes, File.ReadAllText(Path.Combine(secret, "Notes.cs")));
+
+            var read = await AskAsync(
+                Tool(tree, queries, mayRead: path => !path.StartsWith("secret/", StringComparison.Ordinal), sync: false, files: new LinkedOnceLooked(tree.Harness.FileSystem, Path.Combine(lib, "Notes.cs"), secret)),
+                """{"op":"body","symbols":["Notes.Count"]}""");
+
+            Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
+            Assert.Contains("'secret/Notes.cs' is not read by this step", read.Text, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Where no agent's policy is asked - a person's own view - a file that comes to lead to a credential slot of the tree is
+        /// neither served nor written: the place it stands open at, and the place an edit lands at, are ones no graph lists, told
+        /// by the tree as it resolves where the tree itself is reached through a link. Red where what no graph lists is not asked of
+        /// those places, or only of the tree as it is spelt.
+        /// </summary>
+        [Fact]
+        public async Task AFileThatComesToLeadToAPlaceNoGraphLists_IsNeitherServedNorWritten()
+        {
+            const string Notes = "namespace Demo;\n\npublic static class Notes\n{\n    public static int Count()\n    {\n        return 1;\n    }\n}\n";
+            using var tree = await TreeAsync(("lib/Notes.cs", Notes));
+            using var links = new TempDirectory();
+            var queries = await QueriesAsync(tree);
+            var count = ((GraphResolve.Found)queries.Resolve("Notes.Count")).Card;
+            var lib = Path.Combine(tree.Tree, "lib");
+            var slot = Path.Combine(tree.Tree, HarnessLayout.SecretSlots[0].Replace('/', Path.DirectorySeparatorChar), "host");
+            Directory.CreateDirectory(slot);
+            File.WriteAllText(Path.Combine(slot, "Notes.cs"), Notes);
+            var through = links.Combine("tree");
+            TestLinks.DirectoryLink(through, tree.Tree);
+            var places = CodebaseGraphService.PlacesOf(tree.Harness.FileSystem, tree.Harness.Platform, through, tree.WorktreesRoot, policy: null);
+
+            var written = await AskAsync(
+                Tool(tree, queries, files: new HeldElsewhere(tree.Harness.FileSystem, lib, slot), places: places),
+                $$"""{"op":"edit","symbol":"Notes.Count","hash":"{{count.Hash}}","text":"    public static int Count() => 2;"}""");
+
+            Assert.Equal(GraphToolOutcome.Refused, written.Outcome);
+            Assert.Contains("is a place no graph lists", written.Denied!.Reason, StringComparison.Ordinal);
+            Assert.Equal(Notes, File.ReadAllText(Path.Combine(slot, "Notes.cs")));
+
+            var read = await AskAsync(
+                Tool(tree, queries, sync: false, files: new LinkedOnceLooked(tree.Harness.FileSystem, Path.Combine(lib, "Notes.cs"), slot), places: places),
+                """{"op":"body","symbols":["Notes.Count"]}""");
+
+            Assert.DoesNotContain("return 1;", read.Text, StringComparison.Ordinal);
+            Assert.Contains("is a place no graph lists", read.Text, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// The schema made for a step holds only the operations it is given - <c>edit</c> with <c>write</c>, <c>wholeFile</c>
+        /// with <c>narrow</c> - and the members they read, within the subset the runtime holds a call to; an operation the step
+        /// was not given is refused by the schema and by the tool.
+        /// </summary>
+        [Theory]
+        [InlineData(false, false, "find,node,related,outline,around,impact,body,sites", "data")]
+        [InlineData(true, false, "find,node,related,outline,around,impact,body,sites,edit", "data,hash,text")]
+        [InlineData(false, true, "find,node,related,outline,around,impact,body,sites,wholeFile", "data,reason")]
+        [InlineData(true, true, "find,node,related,outline,around,impact,body,sites,edit,wholeFile", "data,hash,text,reason")]
+        public async Task TheSchemaMadeForAStep_HoldsOnlyTheOperationsItIsGiven(bool write, bool narrow, string ops, string extra)
+        {
+            var given = CodebaseGraphTool.Operations(write, narrow);
+            var written = CodebaseGraphTool.Schema(given);
+            var schema = JsonNode.Parse(written)!;
+
+            // Written as every JSON an agent's call carries is: JSON's own escapes alone.
+            Assert.DoesNotContain("\\u", written, StringComparison.Ordinal);
+            Assert.Contains("a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of find, node, related and impact, the files to keep.", written, StringComparison.Ordinal);
+            var members = schema["properties"]!.AsObject().Select(member => member.Key).ToHashSet(StringComparer.Ordinal);
+
+            Assert.Empty(JsonSchemaSubset.SubsetProblems(schema));
+            Assert.Equal(ops, string.Join(',', schema["properties"]!["op"]!["enum"]!.AsArray().Select(op => op!.GetValue<string>())));
+            Assert.Superset(new HashSet<string>(["op", "query", "kind", "path", "symbol", "relation", "depth", "symbols", "full", "page"], StringComparer.Ordinal), members);
+            Assert.Equal(extra.Split(',', StringSplitOptions.RemoveEmptyEntries).Order(StringComparer.Ordinal), members.Except(["op", "query", "kind", "path", "symbol", "relation", "depth", "symbols", "full", "page"]).Order(StringComparer.Ordinal));
+            Assert.Equal(write, JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"edit","symbol":"a","hash":"b","text":"c"}""")).Count == 0);
+            Assert.Equal(narrow, JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"wholeFile","path":"a","reason":"b"}""")).Count == 0);
+            Assert.Empty(JsonSchemaSubset.Problems(schema, JsonNode.Parse("""{"op":"find","query":"x"}""")));
+
+            using var tree = await TreeAsync();
+            var refused = await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"edit","symbol":"Twice","hash":"b","text":"c"}""", given);
+
+            Assert.Equal(write ? GraphToolOutcome.Answered : GraphToolOutcome.Usage, refused.Outcome);
+            Assert.Equal(!write, refused.Text.StartsWith($"op 'edit' is not one this step may use: {ops.Replace(",", ", ", StringComparison.Ordinal)}", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// An operation given a member it does not read, missing one it needs, or one out of its bounds is refused with a usage
+        /// line - a whole number that is none, below its least or past the most an int holds, which the tool reads it as, said
+        /// by the schema's own check in the words an agent's call meets, the number named as it was written, past its most never
+        /// as no integer; and said where an agent's call meets it, before a member the operation needs is missing, as the
+        /// schema's check holds the call before the operation's own needs are asked.
+        /// </summary>
+        [Theory]
+        [InlineData("""{}""", "op is required: one of find, node, related, outline, around, impact, body, sites, edit, wholeFile")]
+        [InlineData("""{"op":"teleport"}""", "op 'teleport' is not one this step may use: find, node, related, outline, around, impact, body, sites, edit, wholeFile")]
+        [InlineData("""{"op":"find"}""", "op 'find' needs query: the words to match, split at case changes, underscores, digits and dots as a name is.")]
+        [InlineData("""{"op":"node","symbol":"Total","query":"x"}""", "op 'node' does not read query: it reads symbol, path, page")]
+        [InlineData("""{"op":"related","symbol":"Total"}""", "op 'related' needs relation: which edge to follow: callers, what calls or makes it, a member a type declares, or a member it overrides or answers; callees, what it calls; derived, the types built on it; implementations, what implements it or answers it for a type; references, what names or makes it, or a member it overrides or answers; tests, the tests that exercise it, a member a type declares, or a member it overrides or answers; includedBy, what imports it or takes it in; styledBy, the rules that style it; styles, what a rule styles; bases, the types it is built on; overrides, what it overrides; overriddenBy, what overrides it; dispatchers, the interface members it answers; users, what reads or writes it, a member a type declares, or a member it overrides or answers; uses, what it reads or writes; readers, what reads the file; reads, the files it reads; parts, the other parts of its declaration; tested, what a test exercises.")]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":0}""", "$.depth: 0 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":-4}""", "$.depth: -4 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
+        [InlineData("""{"op":"find","query":"x","offset":1}""", "op 'find' does not read offset: an answer's further pages are asked by page, from 1")]
+        [InlineData("""{"op":"find","query":"x","limit":10}""", "op 'find' does not read limit: an answer's further pages are asked by page, from 1")]
+        [InlineData("""{"op":"outline","path":"a","symbol":"b"}""", "op 'outline' takes path or symbol, not both")]
+        [InlineData("""{"op":"body","symbols":[]}""", "op 'body' needs symbols: one or more handles, ids or names")]
+        [InlineData("""{"op":"edit","symbol":"Twice","hash":"x"}""", "op 'edit' needs text: the node's new lines.")]
+        [InlineData("""{"op":"wholeFile","path":"src/Geometry.cs"}""", "op 'wholeFile' needs reason: why the whole file is needed.")]
+        [InlineData("""{"op":"find","query":"x","page":0}""", "$.page: 0 is less than 1, the least it may be: which page of the answer to give, from 1; the first where it is left out.")]
+        [InlineData("""{"op":"find","query":"x","page":3000000000}""", "$.page: 3000000000 is more than 2147483647, the most it may be: which page of the answer to give, from 1; the first where it is left out.")]
+        [InlineData("""{"op":"find","query":"x","page":2147483647.0}""", null)]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":1e10}""", "$.depth: 1e10 is more than 2147483647, the most it may be: how many hops, from 1; 1 where it is left out.")]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":-3000000000}""", "$.depth: -3000000000 is less than 1, the least it may be: how many hops, from 1; 1 where it is left out.")]
+        [InlineData("""{"op":"find","query":"x","page":2.5}""", "$.page: 2.5 is not an integer: which page of the answer to give, from 1; the first where it is left out.")]
+        [InlineData("""{"op":"find","page":0}""", "$.page: 0 is less than 1, the least it may be: which page of the answer to give, from 1; the first where it is left out.")]
+        [InlineData("""{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"x","page":2}""", "op 'edit' does not read page: what it answers is one page, said once it is done")]
+        [InlineData("""{"op":"wholeFile","path":"src/Geometry.cs","reason":"r","page":1}""", "op 'wholeFile' does not read page: what it answers is one page, said once it is done")]
+        [InlineData("""{"op":"find","query":"  "}""", "query is empty: the words to match, split at case changes, underscores, digits and dots as a name is.")]
+        [InlineData("""{"op":"node","symbol":""}""", "symbol is empty: a node: its handle, its id, a path:line, or a qualified or simple name.")]
+        [InlineData("""{"op":"outline","path":" "}""", "path is empty: a file's path, or, but for wholeFile, a directory's, relative to the tree with forward separators: of find, node, related and impact, the files to keep.")]
+        [InlineData("""{"op":"body","symbols":["Twice",""]}""", "op 'body' needs symbols: one or more handles, ids or names, none empty")]
+        [InlineData("""{"op":"body","symbols":["Twice"," "]}""", "op 'body' needs symbols: one or more handles, ids or names, none empty")]
+        public async Task AMisusedOperation_IsRefusedWithAUsageLine(string input, string? usage)
+        {
+            using var tree = await TreeAsync();
+
+            var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), input);
+
+            // A page at the most itself is no misuse: it is answered as any page past the last.
+            if (usage is null)
+            {
+                Assert.Null(CodebaseGraphTool.Misused(JsonNode.Parse(input)!.AsObject(), GraphOp.Find));
+                Assert.StartsWith("page 2147483647 of 'find x'", answer.Text, StringComparison.Ordinal);
+                return;
+            }
+
+            Assert.Equal((GraphToolOutcome.Usage, usage), (answer.Outcome, answer.Text));
+        }
+
+        /// <summary>
+        /// A whole number past its bounds by an exponent of any length - above the most or below the least - is said in the
+        /// bound's words as the call wrote it, in work linear in what it wrote: the usage check holds it to its bounds by the
+        /// schema's own check, never by making it into its digits, which an exponent of a thousand nines says more of than a
+        /// text holds. Red where the check writes the number's digits, or its places, before or beside the bounds.
+        /// </summary>
+        [Fact]
+        public void AWholeNumberPastItsBoundsByAnyExponent_IsSaidAsWritten_InWorkLinearInWhatItWrote()
+        {
+            foreach (var (sign, said) in new[] { (string.Empty, "is more than 2147483647, the most it may be"), ("-", "is less than 1, the least it may be") })
+            {
+                LinearWork.Holds(
+                    size =>
+                    {
+                        var written = $"{sign}1e{new string('9', size)}";
+                        var input = JsonNode.Parse($$"""{"op":"related","symbol":"Total","relation":"callers","depth":{{written}}}""")!.AsObject();
+                        return () => Assert.Equal($"$.depth: {written} {said}: how many hops, from 1; 1 where it is left out.", CodebaseGraphTool.Misused(input, GraphOp.Related));
+                    },
+                    1000,
+                    $"the usage check of a depth of {sign}1e and an exponent of a size",
+                    most: size => (20L * size) + 10_000);
+            }
+        }
+
+        /// <summary>
+        /// What the step's read rules refuse is left out of every answer and counted - a node, an edge, a candidate, a text
+        /// hit - and a body of a file it may not read is refused as <c>view_file</c> would be.
+        /// </summary>
+        [Fact]
+        public async Task WhatTheReadRulesRefuse_IsLeftOutOfEveryAnswer_AndCounted()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => !path.StartsWith("tests/", StringComparison.Ordinal));
+
+            var found = (await AskAsync(tool, """{"op":"find","query":"Total"}""")).Text;
+            var node = (await AskAsync(tool, """{"op":"node","symbol":"Total"}""")).Text;
+            var body = (await AskAsync(tool, """{"op":"body","symbols":["TotalAddsAreas"]}""")).Text;
+            var callers = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers"}""")).Text;
+            var outline = (await AskAsync(tool, """{"op":"outline","path":"tests/GeometryTests.cs"}""")).Text;
+            var type = (await AskAsync(tool, """{"op":"outline","symbol":"Demo.Tests.GeometryTests"}""")).Text;
+            var repository = (await AskAsync(tool, """{"op":"outline"}""")).Text.Split('\n');
+            var candidates = (await AskAsync(Tool(tree, await QueriesAsync(tree), mayRead: path => path != "src/Shapes.g.cs"), """{"op":"node","symbol":"Area"}""")).Text.Split('\n');
+            var directory = (await AskAsync(tool, """{"op":"outline","path":"tests"}""")).Text;
+            var around = (await AskAsync(tool, """{"op":"around","symbol":"Total"}""")).Text;
+            var impact = (await AskAsync(tool, """{"op":"impact","symbol":"Total"}""")).Text;
+
+            // A directory, a node's place and a change's reach hold nothing of a file the reads do not reach, and count it.
+            Assert.Equal("outline of tests/ (0 file(s)):\nno file under tests/ is one your reads reach\n1 file(s) left out: your reads do not reach them", directory);
+            Assert.Contains("\ncallers (1):\n  07ba9a member public static double Twice(IShape shape)", around, StringComparison.Ordinal);
+            Assert.Contains("\n1 node(s) left out: in files your reads do not reach", around, StringComparison.Ordinal);
+            Assert.Contains("\ncallers (1):\n  1: 07ba9a member public static double Twice(IShape shape)", impact, StringComparison.Ordinal);
+            Assert.Contains("\n1 node(s) left out: in files your reads do not reach", impact, StringComparison.Ordinal);
+            Assert.DoesNotContain("tests (", impact, StringComparison.Ordinal);
+            Assert.DoesNotContain("tests/", around + impact, StringComparison.Ordinal);
+
+            Assert.DoesNotContain("tests/", found, StringComparison.Ordinal);
+            Assert.EndsWith("\n1 node(s) left out: in files your reads do not reach", found, StringComparison.Ordinal);
+            Assert.DoesNotContain("tests/", node, StringComparison.Ordinal);
+            Assert.Contains("\n1 reference(s) in 1 file(s): src/ 1\n", node, StringComparison.Ordinal);
+            Assert.EndsWith("\n1 node(s) left out: in files your reads do not reach", node, StringComparison.Ordinal);
+            Assert.Equal("'TotalAddsAreas' is in a file your reads do not reach", body);
+            Assert.StartsWith("callers of 'Demo.Geometry.Total': 1 reference(s) in 1 file(s): src/ 1\nsrc/Geometry.cs\n  07ba9a Geometry.Twice\n    18 ", callers, StringComparison.Ordinal);
+            Assert.DoesNotContain("tests/", callers, StringComparison.Ordinal);
+            Assert.Contains("\n1 node(s) left out: in files your reads do not reach", callers, StringComparison.Ordinal);
+            Assert.Equal("'tests/GeometryTests.cs' is a file your reads do not reach", outline);
+            Assert.Equal("'Demo.Tests.GeometryTests' is in a file your reads do not reach", type);
+            Assert.Contains("directory src/ (3 file(s))", repository);
+            Assert.DoesNotContain(repository, line => line.Contains("tests", StringComparison.OrdinalIgnoreCase));
+            Assert.Equal("'Area' is not one name: 2 node(s) carry it - ask again by a handle", candidates[0]);
+            Assert.Equal("1 node(s) left out: in files your reads do not reach", candidates[^1]);
+            Assert.DoesNotContain(candidates, line => line.Contains("Shapes.g.cs", StringComparison.Ordinal));
+        }
+
+        /// <summary>
+        /// A file whose extract the graph no longer holds is named at the end of every answer of a view linked in the process, which lost its
+        /// declarations, where the step may read it, and only counted where it may not; the graph's lookups on the disk hold what the extract said, so
+        /// an answer of them is whole and names none.
+        /// </summary>
+        [Fact]
+        public async Task AFileWhoseExtractIsGone_IsNamedWhereTheStepMayReadIt_AndCountedWhereItMayNot()
+        {
+            using var tree = await TreeAsync();
+            File.Delete(tree.Run.GraphExtractFile(tree.Manifest().Files["src/Geometry.cs"].Extract!));
+
+            // Read by a process begun again: the one whose sync linked the base holds each extract of it.
+            using var read = (await tree.Restarted().ReadOnlyAsync())!;
+            var queries = new CodebaseGraphQueries(read, new GraphLookupsHeld(read));
+
+            var named = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
+            var counted = (await AskAsync(Tool(tree, queries, mayRead: path => path != "src/Geometry.cs", sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
+
+            Assert.Equal(["src/Geometry.cs"], queries.Unheld);
+            Assert.EndsWith("\n1 file(s) whose extract the graph no longer holds, its declarations in no answer: src/Geometry.cs", named, StringComparison.Ordinal);
+            Assert.EndsWith("\n1 file(s) whose extract the graph no longer holds, its declarations in no answer (1 file(s) of them where your reads do not reach)", counted, StringComparison.Ordinal);
+            Assert.DoesNotContain("Geometry.cs", counted, StringComparison.Ordinal);
+
+            // The edges to and from what the view no longer holds lead nowhere: a node whose callers are all there has none given.
+            var area = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"51b3dd"}""")).Text;
+            var callers = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"related","symbol":"51b3dd","relation":"callers"}""")).Text;
+
+            Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15 #2a3dc106\n", area, StringComparison.Ordinal);
+            Assert.DoesNotContain("reference(s)", area, StringComparison.Ordinal);
+            Assert.StartsWith("no node is callers of 'Demo.Circle.Area'", callers, StringComparison.Ordinal);
+
+            // A file whose extract is gone declares nothing an answer gives - not a part another file declares of a node it held.
+            var outline = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"outline","path":"src/Geometry.cs"}""")).Text;
+            var atLine = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"src/Geometry.cs:1"}""")).Text;
+
+            Assert.StartsWith("outline of src/Geometry.cs (0 declaration(s)):\nno declaration\n", outline, StringComparison.Ordinal);
+            Assert.Matches("^[0-9a-f]{6} file src/Geometry\\.cs \\| src/Geometry\\.cs:1-20\n", atLine);
+
+            var kept = new CodebaseGraphQueries(read);
+            var whole = (await AskAsync(Tool(tree, kept, sync: false), """{"op":"outline","path":"src/Geometry.cs"}""")).Text;
+
+            Assert.Contains("Twice", whole, StringComparison.Ordinal);
+            Assert.DoesNotContain("no longer holds", whole, StringComparison.Ordinal);
+            Assert.Empty(kept.Unheld);
+        }
+
+        /// <summary>Every file whose extract the graph no longer holds is named, however many there are: none is left out for a count.</summary>
+        [Fact]
+        public async Task EveryFileWhoseExtractIsGone_IsNamed_HoweverManyThereAre()
+        {
+            var gone = Enumerable.Range(0, 12).Select(at => ($"src/Gone{at:D2}.cs", $"namespace Demo.Gone;\n\npublic sealed class Gone{at:D2}\n{{\n}}\n")).ToArray();
+            using var tree = await TreeAsync(gone);
+
+            foreach (var (path, _) in gone)
+            {
+                File.Delete(tree.Run.GraphExtractFile(tree.Manifest().Files[path].Extract!));
+            }
+
+            // Read by a process begun again: the one whose sync linked the base holds each extract of it.
+            using var read = (await tree.Restarted().ReadOnlyAsync())!;
+            var queries = new CodebaseGraphQueries(read, new GraphLookupsHeld(read));
+            var named = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"node","symbol":"Circle"}""")).Text;
+
+            Assert.Equal(gone.Select(file => file.Item1), queries.Unheld);
+            Assert.EndsWith($"\n12 file(s) whose extract the graph no longer holds, its declarations in no answer: {string.Join(", ", gone.Select(file => file.Item1))}", named, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A body reads its node's file whole whatever the file holds - one grown past what a view of the runtime holds whole is
+        /// served as any other - and a text search reads every file whatever it holds, a hit past what <c>search_files</c>
+        /// searches found as any other.
+        /// </summary>
+        [Fact]
+        public async Task ABodyAndATextSearch_ReadAFileWhateverItHolds()
+        {
+            const int Huge = 16 * 1024 * 1024;
+
+            using var tree = await TreeAsync(("docs/huge.txt", new string('z', Huge + 10) + "\nAn Okapi grazes here.\n"));
+            var tool = Tool(tree, await QueriesAsync(tree), sync: false);
+            File.AppendAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"), "//" + new string('y', Huge) + "\n");
+
+            var body = (await AskAsync(tool, """{"op":"body","symbols":["Twice"]}""")).Text;
+            var hits = (await AskAsync(tool, """{"op":"find","query":"Okapi"}""")).Text;
+
+            Assert.DoesNotContain("past the", body, StringComparison.Ordinal);
+            Assert.Contains(" #aac0401c\n", body, StringComparison.Ordinal);
+            Assert.Contains("\n  docs/huge.txt:2 An Okapi grazes here.", hits, StringComparison.Ordinal);
+            Assert.DoesNotContain("passed over", hits, StringComparison.Ordinal);
+        }
+
+        /// <summary>A qualified name written with its language's own separators - <c>::</c>, <c>\</c> - names the node the model holds dotted.</summary>
+        [Theory]
+        [InlineData("Demo::Geometry::Twice")]
+        [InlineData("Demo\\Geometry\\Twice")]
+        [InlineData("\\Demo\\Geometry\\Twice")]
+        public async Task AQualifiedNameWithItsLanguagesSeparators_NamesTheNode(string symbol)
+        {
+            using var tree = await TreeAsync();
+
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var node = (await AskAsync(tool, new JsonObject { ["op"] = "node", ["symbol"] = symbol }.ToJsonString())).Text;
+            var missing = (await AskAsync(tool, new JsonObject { ["op"] = "node", ["symbol"] = symbol.Replace("Twice", "Okapi", StringComparison.Ordinal) }.ToJsonString())).Text;
+
+            Assert.StartsWith("07ba9a member public static double Twice(IShape shape)", node, StringComparison.Ordinal);
+            Assert.Contains("is not a node the view holds\ntext: lines that hold 'Okapi' (whole word, same case)\n  docs/zoo.txt:1 ", missing, StringComparison.Ordinal);
+        }
+
+        /// <summary>The outline of a type spread over files leaves out and counts the members of a file the step may not read.</summary>
+        [Fact]
+        public async Task Outline_OfATypeSpreadOverFiles_LeavesOutWhatTheReadRulesRefuse()
+        {
+            using var tree = await TreeAsync(
+                ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Sum()\n    {\n        return 1;\n    }\n}\n"),
+                ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return 2;\n    }\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => path != "src/Wide.B.cs");
+
+            var outline = (await AskAsync(tool, """{"op":"outline","symbol":"Demo.Wide"}""")).Text.Split('\n');
+
+            Assert.Equal(3, outline.Length);
+            Assert.Contains("member public int Sum() | src/Wide.A.cs:5-8", outline[1], StringComparison.Ordinal);
+            Assert.Equal("1 node(s) left out: in files your reads do not reach", outline[2]);
+        }
+
+        /// <summary><c>wholeFile</c> says the narrowing of reads is lifted for its file, with why.</summary>
+        [Fact]
+        public async Task WholeFile_SaysTheNarrowingIsLifted_WithWhy()
+        {
+            using var tree = await TreeAsync();
+
+            var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"wholeFile","path":"src/Geometry.cs","reason":"to follow the whole flow"}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Geometry.cs' for the rest of this step: to follow the whole flow"), (answer.Outcome, answer.Text));
+        }
+
+        /// <summary>
+        /// <c>pack</c> gives a page of the step's context pack as the pack laid it, whole, when it was made - page 1 the page a
+        /// step that pushes its pack holds in its first message - a page past the last refused with how many there are, and
+        /// the description says it gives the pack from page 1; <c>changes</c> gives a page of
+        /// the codebase changes the step was told, and says where it was told none; each needs its page, and neither is given
+        /// a step whose operations do not hold it.
+        /// </summary>
+        [Fact]
+        public async Task ThePackAndChangesOps_GiveTheirTextsPages_AndRefuseAPagePastTheLast()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var made = CodebaseContextPack.Make(queries, new ContextPackRequest("`Demo.Geometry.Total` and `Demo.Geometry.Twice`", _ => true) { Tokens = 150 });
+            var tool = Tool(tree, queries, pack: () => made.Paged);
+            var ops = CodebaseGraphTool.Operations(write: false, narrow: false, pack: true, changes: true);
+
+            var second = await AskAsync(tool, """{"op":"pack","page":2}""", ops);
+            var first = await AskAsync(tool, """{"op":"pack","page":1}""", ops);
+            var pages = CodebaseContextPackTests.Pages(made);
+            var past = await AskAsync(tool, $$"""{"op":"pack","page":{{pages.Count + 1}}}""", ops);
+            var unpaged = await AskAsync(tool, """{"op":"pack"}""", ops);
+            var untold = await AskAsync(tool, """{"op":"changes","page":1}""", ops);
+            var ungiven = await AskAsync(tool, """{"op":"pack","page":2}""", CodebaseGraphTool.Operations(write: false, narrow: false));
+
+            Assert.True(made.More, made.Text);
+            Assert.Equal((GraphToolOutcome.Answered, made.Page(2)!.Text), (second.Outcome, second.Text));
+            Assert.StartsWith("codebase graph: context pack page 2\n", second.Text, StringComparison.Ordinal);
+            Assert.Equal(made.Text, first.Text);
+            Assert.Equal((GraphToolOutcome.Usage, $"page {pages.Count + 1} of 'pack': it has {pages.Count} page{(pages.Count == 1 ? string.Empty : "s")} (1 to {pages.Count})"), (past.Outcome, past.Text));
+            Assert.Equal((GraphToolOutcome.Usage, "op 'pack' needs page: which page of the answer to give, from 1; the first where it is left out."), (unpaged.Outcome, unpaged.Text));
+            Assert.Equal((GraphToolOutcome.Usage, "this step was given no codebase changes to page"), (untold.Outcome, untold.Text));
+            Assert.Equal(GraphToolOutcome.Usage, ungiven.Outcome);
+            Assert.StartsWith("op 'pack' is not one this step may use: find, node, related, outline, around, impact, body", ungiven.Text, StringComparison.Ordinal);
+            Assert.Contains("pack - a page of your task's context pack - the part of the graph your task and the work before it reach - best first, from page 1 (where your first message holds a codebase part, that is page 1), its last line saying how to ask for the next", CodebaseGraphTool.Description(ops), StringComparison.Ordinal);
+            Assert.Contains("\"pack\"", CodebaseGraphTool.Schema(ops), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A <c>pack</c> answer's facts list the nodes of the page it gave - every line's node, each once, in the page's order -
+        /// and no node as asked, served or edited, for a line of a node is no use of it; its call line carries them, so the
+        /// step's figures can weigh the pages it pulled. A page past the last, a <c>changes</c> page and every other answer
+        /// list none, and their lines carry none. Red with the pack's answer given no facts, or its nodes said as asked. A pack's
+        /// page past the first is said as the one answer the pack is, by the key a kept answer of no inputs is under, as a
+        /// run's account counts it; its first page and a page past its last say none - and a <c>changes</c> page past the
+        /// first alike, under its own operation's name (red where its key is made of the call's input, its page with it, or
+        /// under another operation's name).
+        /// </summary>
+        [Fact]
+        public async Task APacksAnswer_ListsThePagesNodes_AsNoUseOfThem_AndNoOtherAnswerLists()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var made = CodebaseContextPack.Make(queries, new ContextPackRequest("`Demo.Geometry.Total` and `Demo.Geometry.Twice`", _ => true) { Tokens = 150 });
+            var told = new GraphTextPages([new GraphTextLine(null, "member Demo.Geometry.Total moved", made.Nodes[0])], 150, number => $"codebase changes page {number}", _ => null);
+            var tool = Tool(tree, queries, pack: () => made.Paged, changes: () => told);
+            var ops = CodebaseGraphTool.Operations(write: false, narrow: false, pack: true, changes: true);
+
+            var first = await AskAsync(tool, """{"op":"pack","page":1}""", ops);
+            var second = await AskAsync(tool, """{"op":"pack","page":2}""", ops);
+            var past = await AskAsync(tool, $$"""{"op":"pack","page":{{made.Pages!.Value + 1}}}""", ops);
+            var changes = await AskAsync(tool, """{"op":"changes","page":1}""", ops);
+            var find = await AskAsync(tool, """{"op":"find","query":"Total"}""", ops);
+            var many = new GraphTextPages(Enumerable.Range(0, 80).Select(at => new GraphTextLine(null, $"member Demo.Geometry.M{at} moved")), 150, number => $"codebase changes page {number}", _ => null);
+            var moreChanges = await AskAsync(Tool(tree, queries, pack: () => made.Paged, changes: () => many), """{"op":"changes","page":2}""", ops);
+
+            // Each page's nodes, read off its own lines: a line that lists no node aside, a node listed once.
+            List<string> NodesOn(int page) => [.. made.Page(page)!.Lines.Select(line => line.Id).OfType<string>().Distinct(StringComparer.Ordinal)];
+
+            Assert.True(made.More, made.Text);
+            Assert.Equal(GraphToolOutcome.Answered, second.Outcome);
+            Assert.Equal(made.Nodes, first.Facts.Listed);
+            Assert.Equal(NodesOn(2), second.Facts.Listed);
+            Assert.NotEmpty(second.Facts.Listed);
+            Assert.All(second.Facts.Listed, id => Assert.Contains($"{queries.Card(id).Handle} ", second.Text, StringComparison.Ordinal));
+
+            // A pack lists each node once: no page lists one another page did.
+            Assert.Empty(first.Facts.Listed.Intersect(second.Facts.Listed, StringComparer.Ordinal));
+
+            // Listed is no use: nothing asked, served or edited, on the answer or its line.
+            Assert.Equal(GraphToolFacts.None with { Listed = second.Facts.Listed }, second.Facts);
+            var line = GraphCallLine.Of("pack", second);
+            Assert.Equal(second.Facts.Listed, line.Listed);
+            Assert.Empty(line.Asked);
+            Assert.Empty(line.Served);
+            Assert.Empty(line.Edited);
+
+            // The pack's page past the first is a page of its one answer; its first page and a page past its last are none.
+            Assert.Equal((null, new DssHarness.Core.Agents.GraphPageAsk("pack", GraphPageStore.KeyOf("pack", new JsonObject()), 2), null), (first.PageOf, second.PageOf, past.PageOf));
+            Assert.True(many.Count > 1, many.Count.ToString(System.Globalization.CultureInfo.InvariantCulture));
+            Assert.Equal((GraphToolOutcome.Answered, null, new DssHarness.Core.Agents.GraphPageAsk("changes", GraphPageStore.KeyOf("changes", new JsonObject()), 2)), (moreChanges.Outcome, changes.PageOf, moreChanges.PageOf));
+
+            // None lists where no pack page was given: past the last, a changes page, any other answer.
+            Assert.Equal((GraphToolOutcome.Usage, GraphToolFacts.None), (past.Outcome, past.Facts));
+            Assert.Equal((GraphToolOutcome.Answered, GraphToolFacts.None), (changes.Outcome, changes.Facts));
+            Assert.Empty(find.Facts.Listed);
+            Assert.Null(GraphCallLine.Of("changes", changes).Listed);
+            Assert.Null(GraphCallLine.Of("find", find).Listed);
+        }
+
+        /// <summary>
+        /// <c>map</c> gives a page of the repository map the run keeps, from where the store kept it, from page 1 - the page a
+        /// step at map is pushed - each page after it the map's own; a page past the last refused with how many there are; a page the disk will not
+        /// give back said with why; a run given no map said; and the operation is not given a step whose operations do not
+        /// hold it - given wherever there is a map, one of a single page among them, and never where there is none. A map's
+        /// page past the first is said as the one answer the map is, under its own operation's name, as a run's account counts
+        /// it (red where its key is made of the call's input, its page with it, or under another operation's name); its first
+        /// page and a page past its last say none.
+        /// </summary>
+        [Fact]
+        public async Task TheMapOp_GivesTheRunsMapPages_AndRefusesAPagePastTheLast()
+        {
+            using var tree = await TreeAsync();
+            var layout = CodebaseGraphTree.RecordLess(new HarnessLayout(tree.Tree, tree.Tree), "run");
+            var store = tree.Harness.OrchestrationStore;
+            var (pages, meta) = CodebaseRepositoryMap.Make(await QueriesAsync(tree), "the pack of the shapes", 80);
+
+            Assert.True(pages.Count > 1, string.Join('\n', pages));
+
+            var (_, kept) = store.MapOnce(layout, reads: null, () => (pages, meta), TestContext.Current.CancellationToken);
+            var tool = Tool(tree, await QueriesAsync(tree), map: page => store.MapPage(layout, reads: null, kept, page));
+            var given = Tool(tree, await QueriesAsync(tree), map: null);
+            var ops = CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: kept);
+
+            var second = await AskAsync(tool, """{"op":"map","page":2}""", ops);
+            var first = await AskAsync(tool, """{"op":"map","page":1}""", ops);
+            var past = await AskAsync(tool, $$"""{"op":"map","page":{{pages.Count + 1}}}""", ops);
+            var none = await AskAsync(given, """{"op":"map","page":2}""", ops);
+            var ungiven = await AskAsync(tool, """{"op":"map","page":2}""", CodebaseGraphTool.Operations(write: false, narrow: false));
+            File.Delete(layout.GraphMapPageFileOf(reads: null, pages.Count));
+            var lost = await AskAsync(tool, $$"""{"op":"map","page":{{pages.Count}}}""", ops);
+
+            Assert.Equal(pages.Count, kept);
+            Assert.Equal((GraphToolOutcome.Answered, pages[1]), (second.Outcome, second.Text));
+            Assert.Equal(pages[0], first.Text);
+            Assert.Equal((null, new DssHarness.Core.Agents.GraphPageAsk("map", GraphPageStore.KeyOf("map", new JsonObject()), 2), null), (first.PageOf, second.PageOf, past.PageOf));
+            Assert.Equal((GraphToolOutcome.Usage, $"page {pages.Count + 1} of 'map': it has {pages.Count} pages (1 to {pages.Count})"), (past.Outcome, past.Text));
+            Assert.Equal((GraphToolOutcome.Usage, "this run was given no repository map to page"), (none.Outcome, none.Text));
+            Assert.Equal(GraphToolOutcome.Usage, lost.Outcome);
+            Assert.StartsWith($"the repository map's page {pages.Count} could not be read: ", lost.Text, StringComparison.Ordinal);
+            Assert.Equal(GraphToolOutcome.Usage, ungiven.Outcome);
+            Assert.StartsWith("op 'map' is not one this step may use: find, node, related, outline, around, impact, body", ungiven.Text, StringComparison.Ordinal);
+
+            // Offered wherever there is a map, one of a single page too - nothing given the tool is pushed its page 1 - and
+            // never where there is none.
+            Assert.Contains(GraphOp.Map, CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: 1));
+            Assert.DoesNotContain(GraphOp.Map, CodebaseGraphTool.Operations(write: false, narrow: false, mapPages: 0));
+            Assert.Contains("map - a page of the repository map - the tree at a glance: its projects and top directories, then its most central declarations - from page 1, its last line saying where the rest is", CodebaseGraphTool.Description(ops), StringComparison.Ordinal);
+            Assert.Contains("\"map\"", CodebaseGraphTool.Schema(ops), StringComparison.Ordinal);
+        }
+
+        /// <summary>The description a step is given names only its operations, each with its page's bound, and the pages every answer holds.</summary>
+        [Fact]
+        public void TheDescriptionAStepIsGiven_NamesOnlyItsOperations()
+        {
+            var reading = CodebaseGraphTool.Description(CodebaseGraphTool.Operations(write: false, narrow: false));
+            var writing = CodebaseGraphTool.Description(CodebaseGraphTool.Operations(write: true, narrow: true));
+
+            Assert.Contains("find - which nodes have this name? those whose name holds the whole of it: the name itself, then one that begins with it, then one with it inside; where none does, those that hold every word of it - 20 a page", reading, StringComparison.Ordinal);
+            Assert.Contains("every answer of a read is pages of whole entries, a line wider than a page given in pieces marked …: one of more than one page starts with the line 'page k of n' and any page is asked for with page, from 1; an answer with no header holds all of it", reading, StringComparison.Ordinal);
+            Assert.DoesNotContain("offset", reading, StringComparison.Ordinal);
+            Assert.DoesNotContain("edit -", reading, StringComparison.Ordinal);
+            Assert.DoesNotContain("wholeFile -", reading, StringComparison.Ordinal);
+            Assert.Contains("edit - a node's lines replaced where the hash you give is its hash now; wholeFile", writing, StringComparison.Ordinal);
+            Assert.Contains("related - what does one relation reach from it? one hop off, what calls, uses, references, reads, includes or tests it is given at each line with its code, as node gives it; the rest, and further hops, by distance, 60 a page - path keeps one file's or directory's. node and related take a declaration outside the repository too, by its name - System.IO.Directory.EnumerateFiles, msvcrt.getwch", reading, StringComparison.Ordinal);
+            Assert.Contains("body - what are its lines? the lines of the nodes you name, read fresh and numbered, 600 lines a page", reading, StringComparison.Ordinal);
+
+            // Each navigation operation by the question it answers, and when it beats reading and searching files.
+            Assert.Contains("; outline - what does this directory, file or type hold? a directory's every file, its subdirectories' too, with its language, its lines, whether it is a test and what it tests, and its top declarations; a file's or a type's declarations; with neither, the repository's; 400 a page; around - where does this node stand? what it is declared in - file, namespace, type - its siblings, its members, the declarations just before and after it, its callers and callees, 15 of each a page; impact - what does changing it reach? what calls or makes it at every distance - of a type, any member of it -, what reads, writes or names it, what it overrides and what overrides it, its implementations, dispatchers and derived types, what reads, imports or takes in a file, and every test that reaches any of them, each with the path it reaches by, 60 of each a page - path keeps one file's or directory's; body - ", reading, StringComparison.Ordinal);
+            Assert.EndsWith(". Each link of a file its language's own resolver binds - its compiler or type checker - is a reference that resolver bound, never a name, and node's answer says what of a node it could not bind, with why: a doubt, which may reach what no link names. Where nothing is bound for what you ask and the graph is not sure, the answer adds text: lines that hold the name. Ask before reading or searching files: one call of outline, around or impact answers what takes many file reads and searches, and you then read only the lines it names.", reading, StringComparison.Ordinal);
+            Assert.EndsWith(" Ask before reading or searching files: one call of outline, around or impact answers what takes many file reads and searches, and you then read only the lines it names.", writing, StringComparison.Ordinal);
+            Assert.Contains("; sites - what decides this data? every place that decides data you name - a symbol (a handle, an id, a path:line or a name), a key path (dotted - a name holding a dot or a bracket quoted in brackets, A[\"B.C\"] or A['B.C'], or its dots as they are, A.B.C, asking of every key it may mean; or as .NET's configuration writes one: A:B, A__B), a rule's selector, a quoted literal or a diagnostic id: what defines, calls, uses, makes, references, inherits, implements or overrides it, every literal that holds it, every key it names - each place one card saying every way it decides, an edge's other than exact with how sure it is, its lines beneath it on the page it stands on, the cards grouped by file kind and tier, 60 places a page; what the graph does not answer of it - files it does not hold, holds unread, no longer holds the extract of or is unsure of, files it outlines, files with a reference of its name it bound to nothing, and for a quoted literal every file - searched by text and said by the coverage lines that end every answer, with one line naming what the languages of its files do not see, 'help codebase-graph-languages' saying each. Every node is named", reading, StringComparison.Ordinal);
+            Assert.Contains("\"data\"", CodebaseGraphTool.Schema(CodebaseGraphTool.Operations(write: false, narrow: false)), StringComparison.Ordinal);
+            Assert.Contains("wholeFile - lifts the narrowing of reads for one file", writing, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A node that only moved since the view was read - lines put above it - is edited where it stands now: the hash the
+        /// agent saw is its hash still, and the file is checked again before it is written, so no other lines are touched.
+        /// </summary>
+        [Fact]
+        public async Task Edit_OfANodeThatOnlyMoved_IsWrittenWhereItStandsNow()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var moved = "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs"));
+            tree.Write("src/Geometry.cs", moved);
+
+            var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"#aac0401c","text":"    public static double Twice(IShape shape) => 2 * Total([shape]);"}""");
+            var lines = CodeFileText.Lines(File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+
+            Assert.Equal(GraphToolOutcome.Wrote, answer.Outcome);
+            Assert.Matches("^edited 'Demo\\.Geometry\\.Twice' in 'src/Geometry\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:18-18 #", answer.Text);
+            Assert.Equal(["// moved", "// down", "namespace Demo;"], lines.Take(3));
+            Assert.Equal("    public static double Twice(IShape shape) => 2 * Total([shape]);", lines[17]);
+            Assert.Equal("        return sum;", lines[14]);
+        }
+
+        /// <summary>A node that moved and changed is refused with its fresh span and hash, as the file stands now.</summary>
+        [Fact]
+        public async Task Edit_OfANodeThatMovedAndChanged_IsRefusedWithItsFreshSpan()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var changed = "// moved\n// down\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")).Replace("Total([shape, shape])", "Total([shape])", StringComparison.Ordinal);
+            tree.Write("src/Geometry.cs", changed);
+
+            var answer = await AskAsync(tool, """{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"x"}""");
+
+            Assert.Equal(GraphToolOutcome.Answered, answer.Outcome);
+            Assert.Matches("^'Demo\\.Geometry\\.Twice' changed since you saw it \\(#aac0401c, now #[0-9a-f]{8}, lines 18-21\\): read it again and edit with the new hash\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:18-21 #", answer.Text);
+            Assert.Equal(changed, File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")));
+        }
+
+        /// <summary>
+        /// An edit whose new lines no longer declare its node says what they hold - and only what they hold, the declarations
+        /// after it moved up out of the range - or that they are none; and a tool that cannot check its view again edits nothing.
+        /// </summary>
+        [Fact]
+        public async Task Edit_ThatNoLongerDeclaresItsNode_SaysWhatTheNewLinesHold()
+        {
+            using var tree = await TreeAsync();
+            var queries = await QueriesAsync(tree);
+            var total = ((GraphResolve.Found)queries.Resolve("Total")).Card;
+            var unchecked_ = await AskAsync(Tool(tree, queries, sync: false), $$"""{"op":"edit","symbol":"Total","hash":"{{total.Hash}}","text":"x"}""");
+            var tool = Tool(tree, queries);
+
+            var renamed = await AskAsync(tool, $$"""{"op":"edit","symbol":"Total","hash":"{{total.Hash}}","text":"    public static double Sum(IShape[] shapes) => 0;"}""");
+            var twice = ((GraphResolve.Found)tool.Queries.Resolve("Twice")).Card;
+            var emptied = await AskAsync(tool, $$"""{"op":"edit","symbol":"Twice","hash":"{{twice.Hash}}","text":""}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "edit is not run here: it needs the step's view, which this tool cannot check again"), (unchecked_.Outcome, unchecked_.Text));
+            // Twice still calls Total, which the new lines no longer declare: the file holds a call its compiler binds to nothing.
+            Assert.Matches("^edited 'Demo\\.Geometry\\.Total' in 'src/Geometry\\.cs'; the file's later declarations moved 9 line\\(s\\) up\nthe new lines no longer declare 'Demo\\.Geometry\\.Total'; they hold:\n  [0-9a-f]{6} member public static double Sum\\(IShape\\[\\] shapes\\) \\| src/Geometry\\.cs:5-5 #[0-9a-f]{8} \\| dynamic$", renamed.Text);
+            Assert.EndsWith("\nthe new lines are none: 'Demo.Geometry.Twice' is gone from 'src/Geometry.cs'", emptied.Text, StringComparison.Ordinal);
+            Assert.DoesNotContain("Twice", File.ReadAllText(Path.Combine(tree.Tree, "src", "Geometry.cs")), StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A whole file is no declaration: its body is served with its lines and no hash, never said changed nor checked again,
+        /// and one past the bytes a view of the runtime once held is read whole as any other: a body reads its file whatever it holds.
+        /// </summary>
+        [Fact]
+        public async Task Body_OfAWholeFile_HasNoHash_AndOnePastTheViewsBoundIsReadWhole()
+        {
+            using var tree = await TreeAsync(("big.txt", new string('a', 1023) + "\n"));
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries);
+            File.AppendAllText(Path.Combine(tree.Tree, "big.txt"), new string('b', 16 * 1024 * 1024) + "\n");
+
+            var zoo = (await AskAsync(tool, """{"op":"body","symbols":["docs/zoo.txt"]}""")).Text;
+            var large = (await AskAsync(tool, """{"op":"body","symbols":["big.txt"]}""")).Text;
+
+            Assert.Matches("^[0-9a-f]{6} docs/zoo\\.txt docs/zoo\\.txt:1-1\n1\tAn Okapi grazes here\\.$", zoo);
+            Assert.Same(queries, tool.Queries);
+            Assert.Matches("^[0-9a-f]{6} big\\.txt big\\.txt:1-1\n1\ta{1023}(\n|$)", large);
+            Assert.DoesNotContain("is not read", large, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A type spread over files is served by its own file's lines: a member another file declares leaves no gap in them, and
+        /// a <c>path:line</c> names what that file declares there.
+        /// </summary>
+        [Fact]
+        public async Task APartialType_IsServedAndFoundByEachFilesOwnLines()
+        {
+            using var tree = await TreeAsync(
+                ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    private int _one = 1;\n    private int _two = 2;\n    private int _three = 3;\n    private int _four = 4;\n    private int _five = 5;\n\n    public int Sum()\n    {\n        return _one;\n    }\n}\n"),
+                ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return _two;\n    }\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var body = (await AskAsync(tool, """{"op":"body","symbols":["Demo.Wide"]}""")).Text;
+            var other = (await AskAsync(tool, """{"op":"node","symbol":"src/Wide.B.cs:6"}""")).Text;
+
+            Assert.Contains("\n6\t    private int _two = 2;\n7\t    private int _three = 3;\n", body, StringComparison.Ordinal);
+            Assert.Contains("lines 12-14, a member's body, left out", body, StringComparison.Ordinal);
+            Assert.DoesNotContain("lines 6-8", body, StringComparison.Ordinal);
+            Assert.StartsWith("member public int Other() | src/Wide.B.cs:5-8 #", other[(other.IndexOf(' ', StringComparison.Ordinal) + 1)..], StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A walk asked deeper than the graph goes ends where a hop reaches nothing new, and a cycle is walked once: a node it
+        /// reached is never reached again, whatever depth is asked.
+        /// </summary>
+        [Fact]
+        public async Task AWalk_ReachesEachNodeOnce_AndEndsWhereAHopReachesNothingNew_HoweverDeepAsked()
+        {
+            using var tree = await TreeAsync(("src/Ring.cs", "namespace Demo.Rings;\n\npublic static class Ring\n{\n    public static void A()\n    {\n        B();\n    }\n\n    public static void B()\n    {\n        C();\n    }\n\n    public static void C()\n    {\n        A();\n        B();\n    }\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var ring = (await AskAsync(tool, """{"op":"related","symbol":"Demo.Rings.Ring.A","relation":"callees","depth":1000000}""")).Text.Split('\n');
+
+            Assert.Equal(2, ring.Length);
+            Assert.StartsWith("1: ", ring[0], StringComparison.Ordinal);
+            Assert.Contains(" void B()", ring[0], StringComparison.Ordinal);
+            Assert.StartsWith("2: ", ring[1], StringComparison.Ordinal);
+            Assert.Contains(" void C()", ring[1], StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// <c>find</c> ranks a whole qualified name, then a simple name, then a prefix, and a name that is a whole qualified name and another's
+        /// simple name names the first; words no name holds whole are matched all of them, never one alone.
+        /// </summary>
+        [Fact]
+        public async Task Find_RanksAQualifiedName_ThenASimpleName_ThenAPrefix_ThenEveryWord()
+        {
+            using var tree = await TreeAsync(("src/Rank.cs", "public class Board\n{\n    public int Rank() => 1;\n}\n\npublic class Rank\n{\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var rank = (await AskAsync(tool, """{"op":"find","query":"Rank"}""")).Text.Split('\n');
+            var total = (await AskAsync(tool, """{"op":"find","query":"Total"}""")).Text.Split('\n');
+            var geometry = (await AskAsync(tool, """{"op":"find","query":"Geometry"}""")).Text.Split('\n');
+            var words = (await AskAsync(tool, """{"op":"find","query":"area circle"}""")).Text.Split('\n');
+            var named = (await AskAsync(tool, """{"op":"node","symbol":"Rank"}""")).Text;
+
+            Assert.Contains("type public class Rank | src/Rank.cs:6-8", rank[0], StringComparison.Ordinal);
+            Assert.Contains("member public int Rank() | src/Rank.cs:3-3", rank[1], StringComparison.Ordinal);
+            Assert.StartsWith("c9e2b2 member public static double Total(", total[0], StringComparison.Ordinal);
+            Assert.StartsWith("3ab07d member public void TotalAddsAreas()", total[1], StringComparison.Ordinal);
+            Assert.Contains("type public static class Geometry", geometry[0], StringComparison.Ordinal);
+            Assert.Contains("type public sealed class GeometryTests", geometry[1], StringComparison.Ordinal);
+            Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", Assert.Single(words), StringComparison.Ordinal);
+            Assert.Contains("type public class Rank | src/Rank.cs:6-8", named.Split('\n')[0], StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>A name ranked and searched by its words, and a text searched beside the graph.</summary>
+    public sealed class Searches
+    {
+        /// <summary>
+        /// A name that is there is answered with the names that hold the whole of it, its words in their order however the query parts them, and with no other:
+        /// neither a name of one of its words, nor a member of the type it names, nor one that holds its letters across its words. Red where any one word
+        /// matches: every node of a repository named for it is then an answer.
+        /// </summary>
+        [Theory]
+        [InlineData("CheckoutGraph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
+        [InlineData("checkoutgraph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
+        [InlineData("checkout graph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
+        [InlineData("checkout_graph", "CheckoutGraph CheckoutGraphTests NoCheckoutGraphHere")]
+        [InlineData("graph checkout", "GraphCheckout")]
+        [InlineData("CheckoutGraph.Open", "Open")]
+        [InlineData("CheckoutGraph::Open", "Open")]
+        [InlineData("Graph12", "Graph12 Graph123")]
+        [InlineData("tests checkout", "CheckoutGraphTests")]
+        [InlineData("checkout okapi", null)]
+        public async Task Find_OfANameThatIsThere_GivesTheNamesThatHoldTheWholeOfIt(string query, string? names)
+        {
+            using var tree = await TreeAsync(("src/Carts.cs", string.Concat("CheckoutGraph GraphCheckout CheckoutGraphTests NoCheckoutGraphHere Checkout Graph Graph12 Graph123 PrecheckoutGraphs".Split(' ')
+                .Select(name => name == "CheckoutGraph" ? "public class CheckoutGraph\n{\n    public void Open()\n    {\n    }\n}\n" : $"\npublic class {name}\n{{\n}}\n"))));
+            var queries = await QueriesAsync(tree);
+
+            Assert.Equal(names?.Split(' ') ?? [], queries.Find(query, null, null, int.MaxValue, 0).Cards.Select(card => card.Name));
+        }
+
+        /// <summary>Two nodes <c>find</c> scores alike are told apart by how near the step's work each is, where the tool is given that, before their ids.</summary>
+        [Fact]
+        public async Task Find_BreaksATie_ByTheNearnessItIsGiven()
+        {
+            using var tree = await TreeAsync(("src/A.cs", "public class A\n{\n    public void Go()\n    {\n    }\n}\n"), ("src/B.cs", "public class B\n{\n    public void Go()\n    {\n    }\n}\n"));
+            var queries = await QueriesAsync(tree);
+
+            var plain = (await AskAsync(Tool(tree, queries), """{"op":"find","query":"Go"}""")).Text.Split('\n');
+            var near = (await AskAsync(Tool(tree, queries, near: new GraphNearness([], path => path == "src/B.cs", [], [], [])), """{"op":"find","query":"Go"}""")).Text.Split('\n');
+
+            Assert.Contains("| src/A.cs:3-5", plain[0], StringComparison.Ordinal);
+            Assert.Contains("| src/B.cs:3-5", near[0], StringComparison.Ordinal);
+            Assert.Contains("| src/A.cs:3-5", near[1], StringComparison.Ordinal);
+        }
+
+        /// <summary>A declaration spread over a prototype and a definition is spoken for by the one with a body, wherever the prototype sorts.</summary>
+        [Fact]
+        public async Task ADeclarationWithABody_SpeaksForItsPrototypes()
+        {
+            using var tree = await TreeAsync(("inc/f.h", "int f(int x);\n"), ("src/f.c", "#include \"f.h\"\n\nint f(int x)\n{\n    return x;\n}\n"), ("docs/three.txt", "a\nb\nc\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var f = (await AskAsync(tool, """{"op":"node","symbol":"f"}""")).Text;
+            var three = (await AskAsync(tool, """{"op":"node","symbol":"docs/three.txt"}""")).Text;
+
+            Assert.Contains(" | src/f.c:3-6 #", f.Split('\n')[0], StringComparison.Ordinal);
+            Assert.Contains(" | docs/three.txt:1-3", three, StringComparison.Ordinal);
+        }
+
+        /// <summary><c>find</c> splits a name at the last capital of a run a small letter follows: <c>IShape</c> is found by <c>shape</c>.</summary>
+        [Fact]
+        public async Task Find_SplitsANamesCapitalRuns_IntoWords()
+        {
+            using var tree = await TreeAsync(("src/Parse.cs", "namespace Demo;\n\npublic static class XMLParser\n{\n}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var shape = (await AskAsync(tool, """{"op":"find","query":"shape","kind":"type"}""")).Text.Split('\n');
+            var parser = (await AskAsync(tool, """{"op":"find","query":"xml parser"}""")).Text.Split('\n');
+
+            Assert.Contains("type public interface IShape | src/Shapes.cs:4-7", shape[0], StringComparison.Ordinal);
+            Assert.Contains("type public static class XMLParser | src/Parse.cs:3-5", parser[0], StringComparison.Ordinal);
+        }
+
+        /// <summary>A file named with backslashes, as a path typed on Windows is, is the file the view holds.</summary>
+        [Fact]
+        public async Task APathWithBackslashes_IsTheFileTheViewHolds()
+        {
+            using var tree = await TreeAsync();
+
+            var outline = (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"outline","path":"src\\Shapes.cs"}""")).Text;
+
+            Assert.StartsWith("outline of src/Shapes.cs (6 declaration(s)):", outline, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// Where the graph bound nothing for what was asked and is not sure - a node in a <c>dynamic</c> or generated file, one that names what
+        /// nothing declares, a name the view does not hold - the answer adds the lines that hold the name, 20 a page, and none where it gives an edge
+        /// or a body, saying how many more there were and what it
+        /// did not read, each line cut whole within its bound; a path or a <c>path:line</c> is searched for by no word.
+        /// </summary>
+        [Fact]
+        public async Task TheTextSearch_IsAddedWhereNothingIsBoundForWhatWasAsked_SayingWhatItLeftOut()
+        {
+            var many = string.Concat(Enumerable.Range(1, 6).Select(at => $"public sealed class G{at}\n{{\n    public void Go()\n    {{\n    }}\n}}\n\n"));
+            using var tree = await TreeAsync(
+                ("src/Loose.cs", "namespace Demo;\n\npublic static class Loose\n{\n    public static void Fly(dynamic bird)\n    {\n        bird.Flap();\n        Geometry.Twice(bird);\n    }\n\n    public static void Rest()\n    {\n    }\n}\n"),
+                ("src/Lost.cs", "namespace Demo;\n\npublic static class Lost\n{\n    public static void Wander()\n    {\n        Vanished();\n    }\n}\n"),
+                ("src/Many.cs", "namespace Demo.Many;\n\n" + many + "public static class Asker\n{\n    public static void Ask()\n    {\n        Go();\n    }\n}\n"),
+                ("docs/herd.txt", string.Concat(Enumerable.Range(1, 24).Select(at => $"Gnu number {at}.\n")) + "Gnu " + new string('x', 195) + "\U0001F600 and on\nA BGnu is no gnu.\nGnus are many.\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var dynamic = (await AskAsync(tool, """{"op":"node","symbol":"Fly"}""")).Text;
+            var external = (await AskAsync(tool, """{"op":"node","symbol":"Wander"}""")).Text;
+            var unresolved = (await AskAsync(tool, """{"op":"node","symbol":"Ask"}""")).Text;
+            var generated = (await AskAsync(tool, """{"op":"node","symbol":"Demo.Generated.Square"}""")).Text;
+            var candidateCaller = (await AskAsync(tool, """{"op":"node","symbol":"51b3dd"}""")).Text;
+            var dynamicCaller = (await AskAsync(tool, """{"op":"node","symbol":"Twice"}""")).Text;
+            var reachedDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callers"}""")).Text;
+            var fromDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Fly","relation":"callees"}""")).Text;
+            var fromCandidates = (await AskAsync(tool, """{"op":"related","symbol":"Total","relation":"callers"}""")).Text;
+            var bodyDynamic = (await AskAsync(tool, """{"op":"body","symbols":["Fly"]}""")).Text;
+            var reachedByCandidates = (await AskAsync(tool, """{"op":"related","symbol":"51b3dd","relation":"callers"}""")).Text;
+            var reachedExternal = (await AskAsync(tool, """{"op":"related","symbol":"Twice","relation":"callees"}""")).Text;
+            var sure = (await AskAsync(tool, """{"op":"node","symbol":"Circle"}""")).Text;
+            var sureRelated = (await AskAsync(tool, """{"op":"related","symbol":"Circle","relation":"implementations"}""")).Text;
+            var gone = (await AskAsync(tool, """{"op":"body","symbols":["Demo.Nope"]}""")).Text;
+            var goneRelated = (await AskAsync(tool, """{"op":"related","symbol":"Nope","relation":"callers"}""")).Text;
+            var noLine = (await AskAsync(tool, """{"op":"node","symbol":"src/Missing.cs:3"}""")).Text;
+            var noRootLine = (await AskAsync(tool, """{"op":"node","symbol":"Missing.cs:3"}""")).Text;
+
+            var restDynamic = (await AskAsync(tool, """{"op":"node","symbol":"Rest"}""")).Text;
+            var toDynamic = (await AskAsync(tool, """{"op":"related","symbol":"Fly","relation":"callers"}""")).Text;
+
+            // Nothing is bound for what was asked, and its file holds a place its compiler could not bind.
+            Assert.Contains("\ntext: lines that hold 'Rest' (whole word, same case)\n  src/Loose.cs:11 public static void Rest()", restDynamic, StringComparison.Ordinal);
+            Assert.StartsWith("no node is callers of 'Demo.Loose.Fly'\ntext: lines that hold 'Fly' (whole word, same case)\n  src/Loose.cs:5 public static void Fly(dynamic bird)", toDynamic, StringComparison.Ordinal);
+            Assert.EndsWith(" | 0 caller(s), 1 callee(s), dynamic", dynamic.Split('\n')[0], StringComparison.Ordinal);
+            Assert.Contains("\ntext: lines that hold 'Wander' (whole word, same case)\n  src/Lost.cs:5 public static void Wander()", external, StringComparison.Ordinal);
+            Assert.Contains("\ntext: lines that hold 'Ask' (whole word, same case)\n  src/Many.cs:", unresolved, StringComparison.Ordinal);
+            Assert.Contains("\ntext: lines that hold 'Square' (whole word, same case)\n  src/Shapes.g.cs:4 public sealed class Square", generated, StringComparison.Ordinal);
+
+            // An edge is given, or a body: no line of text, whatever else of the node or of what it reaches the graph is not sure of.
+            Assert.All([dynamic, candidateCaller, dynamicCaller, reachedDynamic, fromDynamic, fromCandidates, bodyDynamic, reachedByCandidates, reachedExternal], answer => Assert.DoesNotContain("text:", answer, StringComparison.Ordinal));
+            Assert.StartsWith("callers of 'Demo.Circle.Area': 1 reference(s) in 1 file(s): src/ 1\nsrc/Geometry.cs\n  c9e2b2 Geometry.Total | through Demo.IShape.Area\n    10 sum += shape.Area();", reachedByCandidates, StringComparison.Ordinal);
+            Assert.StartsWith("1: c9e2b2 member public static double Total", reachedExternal, StringComparison.Ordinal);
+            Assert.DoesNotContain("text:", sure, StringComparison.Ordinal);
+            Assert.DoesNotContain("text:", sureRelated, StringComparison.Ordinal);
+            Assert.StartsWith("'Demo.Nope' is not a node the view holds\ntext: no line holds 'Nope' (whole word, same case)", gone, StringComparison.Ordinal);
+            Assert.StartsWith("'Nope' is not a node the view holds\ntext: no line holds 'Nope' (whole word, same case)", goneRelated, StringComparison.Ordinal);
+            Assert.Equal("'src/Missing.cs:3' is not a node the view holds", noLine);
+            Assert.Equal("'Missing.cs:3' is not a node the view holds", noRootLine);
+
+            // The text search's hits are all entries of the answer, paged at its own bound: nothing left out, and the files
+            // it did not read said at the answer's end.
+            var herd = (await AskAsync(tool, """{"op":"find","query":"Gnu"}""")).Text.Split('\n');
+            var herdLast = (await AskAsync(tool, """{"op":"find","query":"Gnu","page":2}""")).Text.Split('\n');
+
+            Assert.Equal(["page 1 of 2 · 25 results · ask again with page: 2 for the next", "no node matched", "text: lines that hold 'Gnu' (whole word, same case)"], herd[..3]);
+            Assert.Equal(CodebaseGraphTool.TextHits, herd.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
+            Assert.Equal("page 2 of 2 · the last", herdLast[0]);
+            Assert.Equal("no node matched", herdLast[1]);
+            Assert.Equal("text: lines that hold 'Gnu' (whole word, same case)", herdLast[2]);
+            Assert.Equal(5, herdLast.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
+            Assert.Equal(25, herd.Concat(herdLast).Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal)));
+            Assert.StartsWith("  docs/herd.txt:", herdLast[^1], StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A node of a file its compiler binds, whose code names only what is declared outside the repository, is sure: an answer that gives nothing of
+        /// it says so and adds no text. Red where what a compiler bound outside counts as unsure.
+        /// </summary>
+        [Fact]
+        public async Task AnEmptyAnswerOfANodeThatNamesOnlyWhatIsOutside_AddsNoText()
+        {
+            using var tree = await TreeAsync(("src/Env.cs", "namespace Demo;\n\npublic static class Env\n{\n    public static string? Home() => System.Environment.GetEnvironmentVariable(\"HOME\");\n}\n"));
+
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var answer = (await AskAsync(tool, """{"op":"related","symbol":"Home","relation":"callers"}""")).Text;
+
+            Assert.True(answer == "no node is callers of 'Demo.Env.Home'", $"{answer}\n{(await AskAsync(tool, """{"op":"node","symbol":"Home"}""")).Text}");
+        }
+
+        /// <summary>
+        /// A hit's line is given whole, however long: one wider than a page in pieces, a page each, every character of it given
+        /// and a character of two halves never split.
+        /// </summary>
+        [Fact]
+        public async Task ATextHitsLine_IsGivenWhole_InPiecesWhereItIsWiderThanAPage()
+        {
+            var wide = "Gnu " + string.Concat(Enumerable.Repeat("x\U0001F600", 15000)) + " and on";
+            using var tree = await TreeAsync(("docs/long.txt", "Gnu " + new string('x', 195) + "\U0001F600 and on\n"), ("docs/wide.txt", wide + "\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = await AskAsync(tool, """{"op":"find","query":"Gnu"}""");
+            var lines = new List<string>();
+
+            for (var page = 1; page <= first.Paging!.Pages; page++)
+            {
+                lines.AddRange((await AskAsync(tool, $$"""{"op":"find","query":"Gnu","page":{{page}}}""")).Text.Split('\n'));
+            }
+
+            var pieces = lines.SkipWhile(line => !line.StartsWith("  docs/wide.txt:1 ", StringComparison.Ordinal))
+                .Where(line => line.StartsWith("  docs/wide.txt:1 ", StringComparison.Ordinal) || (line.StartsWith('…') && line != "… the line goes on"))
+                .ToList();
+
+            Assert.Contains("  docs/long.txt:1 Gnu " + new string('x', 195) + "\U0001F600 and on", lines);
+            Assert.True(first.Paging.Pages > 1, "a line wider than a page took one page");
+            Assert.True(pieces.Count > 1, "a line wider than a page was not given in pieces");
+            Assert.Equal(
+                "  docs/wide.txt:1 " + wide,
+                string.Concat(pieces.Select((piece, at) => piece[(at == 0 ? 0 : 1)..(at == pieces.Count - 1 ? piece.Length : piece.Length - 1)])));
+            Assert.All(pieces, piece => Assert.False(char.IsHighSurrogate(piece[^1]) || char.IsLowSurrogate(piece[0]), "a character of two halves was split"));
+        }
+
+        /// <summary>A type's body keeps each member's signature line where the member's body opens on it - K&amp;R, an arrow, a property.</summary>
+        [Fact]
+        public async Task Body_OfAType_KeepsEachMembersSignature_WhereItsBodyOpensOnIt()
+        {
+            using var tree = await TreeAsync(("src/Kr.cs", "namespace Demo;\n\npublic class Kr {\n    public int One() {\n        return 1;\n    }\n\n    public int Two() => 2;\n\n    public int Three { get; } = 3;\n}\n"));
+
+            var body = (await AskAsync(Tool(tree, await QueriesAsync(tree)), """{"op":"body","symbols":["Demo.Kr"]}""")).Text;
+
+            Assert.Contains("\n4\t    public int One() {\n      … lines 5-6, a member's body, left out; full: true gives them\n7\t\n8\t    public int Two() => 2;\n9\t\n10\t    public int Three { get; } = 3;\n11\t}", body, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A node spread over files is edited in the part its hash names, as that file's outline gave it - found again in that
+        /// file where it moved, never another file's part, and never a part in a file the step may not read - and a backslashed
+        /// <c>path:line</c> or file names what the view holds.
+        /// </summary>
+        [Fact]
+        public async Task APartsHash_NamesThePartAnEditReplaces_AndABackslashedPathNamesItsFile()
+        {
+            using var tree = await TreeAsync(
+                ("src/Wide.A.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Sum()\n    {\n        return 1;\n    }\n}\n"),
+                ("src/Wide.B.cs", "namespace Demo;\n\npublic partial class Wide\n{\n    public int Other()\n    {\n        return 2;\n    }\n}\n"));
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries);
+            var a = File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.A.cs"));
+            var outline = (await AskAsync(tool, """{"op":"outline","path":"src/Wide.B.cs"}""")).Text;
+            var hash = Regex.Match(outline, "type public partial class Wide \\| src/Wide\\.B\\.cs:3-9 #(?<hash>[0-9a-f]{8})").Groups["hash"].Value;
+            var unread = await AskAsync(Tool(tree, queries, mayRead: path => path != "src/Wide.B.cs"), $$"""{"op":"edit","symbol":"Demo.Wide","hash":"{{hash}}","text":"x"}""");
+            tree.Write("src/Wide.B.cs", "// moved\n" + File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.B.cs")));
+
+            var edited = await AskAsync(tool, $$"""{"op":"edit","symbol":"Demo.Wide","hash":"{{hash}}","text":"public partial class Wide\n{\n    public int Other() => 3;\n}"}""");
+            var byLine = (await AskAsync(tool, """{"op":"node","symbol":"src\\Shapes.cs:14"}""")).Text;
+            var byFile = (await AskAsync(tool, """{"op":"body","symbols":["docs\\zoo.txt"]}""")).Text;
+
+            Assert.Equal(8, hash.Length);
+            Assert.Equal(GraphToolOutcome.Answered, unread.Outcome);
+            Assert.StartsWith("'Demo.Wide' changed since you saw it", unread.Text, StringComparison.Ordinal);
+            Assert.Equal(GraphToolOutcome.Wrote, edited.Outcome);
+            Assert.Matches("^edited 'Demo\\.Wide' in 'src/Wide\\.B\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n[0-9a-f]{6} type public partial class Wide \\| src/Wide\\.B\\.cs:4-7 #", edited.Text);
+            Assert.Equal("// moved\nnamespace Demo;\n\npublic partial class Wide\n{\n    public int Other() => 3;\n}\n", File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.B.cs")));
+            Assert.Equal(a, File.ReadAllText(Path.Combine(tree.Tree, "src", "Wide.A.cs")));
+            Assert.StartsWith("51b3dd member public double Area() | src/Shapes.cs:12-15", byLine, StringComparison.Ordinal);
+            Assert.Matches("^[0-9a-f]{6} docs/zoo\\.txt docs/zoo\\.txt:1-1\n1\tAn Okapi grazes here\\.$", byFile);
+        }
+
+        /// <summary>
+        /// A member the schema does not take - of the wrong type, an array holding other than texts, a relation none of the
+        /// choices - is a usage error, said in the schema's own words, as an agent's call meets them: the problem the schema a
+        /// step is given says of the same call, with what the member is - one owner of a member's words at both doors.
+        /// </summary>
+        [Theory]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"callers","depth":"2"}""", "$.depth: \"2\" is not an integer: how many hops, from 1; 1 where it is left out.")]
+        [InlineData("""{"op":"edit","symbol":"Twice","hash":"x","text":5}""", "$.text: 5 is not a string: the node's new lines.")]
+        [InlineData("""{"op":"body","symbols":["Twice",3]}""", "$.symbols[1]: 3 is not a string: the nodes to read, one or more, each a handle, an id or a name.")]
+        [InlineData("""{"op":"body","symbols":["Twice"],"full":"yes"}""", "$.full: \"yes\" is not a boolean: whether a type's members' bodies are given too.")]
+        [InlineData("""{"op":"related","symbol":"Total","relation":"siblings"}""", "$.relation: \"siblings\" is not one of \"callers\", \"callees\", \"derived\", \"implementations\", \"references\", \"tests\", \"includedBy\", \"styledBy\", \"styles\", \"bases\", \"overrides\", \"overriddenBy\", \"dispatchers\", \"users\", \"uses\", \"readers\", \"reads\", \"parts\", \"tested\": which edge to follow: callers, what calls or makes it, a member a type declares, or a member it overrides or answers; callees, what it calls; derived, the types built on it; implementations, what implements it or answers it for a type; references, what names or makes it, or a member it overrides or answers; tests, the tests that exercise it, a member a type declares, or a member it overrides or answers; includedBy, what imports it or takes it in; styledBy, the rules that style it; styles, what a rule styles; bases, the types it is built on; overrides, what it overrides; overriddenBy, what overrides it; dispatchers, the interface members it answers; users, what reads or writes it, a member a type declares, or a member it overrides or answers; uses, what it reads or writes; readers, what reads the file; reads, the files it reads; parts, the other parts of its declaration; tested, what a test exercises.")]
+        public async Task AMemberOfTheWrongType_IsRefusedWithAUsageLine(string input, string usage)
+        {
+            using var tree = await TreeAsync();
+            var ops = CodebaseGraphTool.Operations(write: true, narrow: true);
+
+            var answer = await AskAsync(Tool(tree, await QueriesAsync(tree)), input, ops);
+            var door = JsonSchemaSubset.Problems(JsonNode.Parse(CodebaseGraphTool.Schema(ops))!, JsonNode.Parse(input));
+
+            Assert.Equal((GraphToolOutcome.Usage, usage), (answer.Outcome, answer.Text));
+            Assert.StartsWith($"{Assert.Single(door)}: ", usage, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>An answer of several pages, kept and read again, and the sync after a write.</summary>
+    public sealed class PagesAndSyncs
+    {
+        /// <summary>
+        /// The first page of an answer keeps its whole result under the digest of the graph it was computed on: a later page of
+        /// the same graph reads what was kept, and a page asked after the view moved to another digest is made again on it and
+        /// says so.
+        /// </summary>
+        [Fact]
+        public async Task ASecondPage_ReadsTheKeptResult_AndAMovedGraphRecountsAndSaysSo()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            using var pages = new TempDirectory();
+            var store = new GraphPageStore(Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem);
+            var tool = Tool(tree, await QueriesAsync(tree), pages: store);
+
+            var first = await AskAsync(tool, """{"op":"find","query":"M"}""");
+
+            Assert.Equal(1, first.Paging!.Page);
+            Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+
+            var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
+
+            Assert.Equal("page 2 of 2 · the last", second[0]);
+            Assert.Equal(10, second.Length - 1);
+
+            // A view moved to another digest - a file changed and the graph checked again - makes the answer again and says so.
+            tree.Write("src/Hub.cs", HubFile(31));
+            await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Hub.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken);
+
+            var recounted = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
+
+            Assert.Equal("page 2 of 2 · the last · the graph changed since page 1: pages recounted", recounted[0]);
+            Assert.Equal(11, recounted.Length - 1);
+
+            // A page of the answer made again is itself kept, under the digest it was computed on: its next page reads it.
+            var third = (await AskAsync(tool, """{"op":"find","query":"M","page":1}""")).Text.Split('\n');
+            var afterRecount = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n');
+
+            Assert.Equal("page 1 of 2 · 31 results · ask again with page: 2 for the next", third[0]);
+            Assert.Equal("page 2 of 2 · the last", afterRecount[0]);
+            var counted = third[1..].Concat(afterRecount[1..]).ToList();
+            Assert.Equal(31, counted.Count);
+            Assert.Distinct(counted);
+        }
+
+        /// <summary>
+        /// A result of more than one page is masked by the run's secrets before it is paged and kept: no page of it, and
+        /// nothing the conversation's graph-pages keeps of it, holds the secret a file's lines hold - each marked as the mask
+        /// marks it - while a tool given no mask, a person's own view, serves the lines as the file writes them.
+        /// </summary>
+        [Fact]
+        public async Task AResultOfMoreThanOnePage_IsMaskedBeforeItIsPagedAndKept()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220).Replace("        Center();\n", "        Center(\"tok-0123456789\");\n", StringComparison.Ordinal)));
+            using var pages = new TempDirectory();
+            var directory = Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName);
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries, sync: false, pages: new GraphPageStore(directory, tree.Harness.FileSystem), mask: new Masking("0123456789"));
+            const string Ask = """{"op":"body","symbols":["Hub"],"full":true}""";
+
+            var first = await AskAsync(tool, Ask);
+            var served = new List<string> { first.Text };
+
+            for (var page = 2; page <= first.Paging!.Pages; page++)
+            {
+                served.Add((await AskAsync(tool, Ask.Replace("}", $",\"page\":{page}}}", StringComparison.Ordinal))).Text);
+            }
+
+            Assert.Equal(4, served.Count);
+            Assert.All(served, text => Assert.DoesNotContain("0123456789", text, StringComparison.Ordinal));
+            Assert.Contains("Center(\"tok-***\");", served[0], StringComparison.Ordinal);
+
+            string kept;
+
+            using (var reader = new StreamReader(new System.IO.Compression.GZipStream(File.OpenRead(Assert.Single(Directory.GetFiles(directory))), System.IO.Compression.CompressionMode.Decompress)))
+            {
+                kept = reader.ReadToEnd();
+            }
+
+            Assert.DoesNotContain("0123456789", kept, StringComparison.Ordinal);
+            Assert.Contains("tok-***", kept, StringComparison.Ordinal);
+            Assert.Contains("Center(\"tok-0123456789\");", (await AskAsync(Tool(tree, queries, sync: false), Ask)).Text, StringComparison.Ordinal);
+        }
+
+        /// <summary>A resumed conversation reads page 2 of what was kept before the pause: the store's file answers a tool made again, serving the result page 1 read.</summary>
+        [Fact]
+        public async Task AResumedConversation_ReadsPageTwoOfWhatWasKept()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(220)));
+            using var pages = new TempDirectory();
+            var store = new GraphPageStore(Path.Combine(pages.Path, OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem);
+            var queries = await QueriesAsync(tree);
+            var first = await AskAsync(Tool(tree, queries, sync: false, pages: store), """{"op":"body","symbols":["Hub"],"full":true}""");
+
+            // The file changes after page 1, with the view still the one page 1 read: a kept page 2 serves the result page 1
+            // read - the lines as they were - where a tool with no store reads the file as it now is.
+            tree.Write("src/Hub.cs", HubFile(220).Replace("        Center();\n", "        Changed();\n", StringComparison.Ordinal));
+            var second = (await AskAsync(Tool(tree, queries, sync: false, pages: store), """{"op":"body","symbols":["Hub"],"full":true,"page":2}""")).Text;
+            var fresh = (await AskAsync(Tool(tree, queries, sync: false), """{"op":"body","symbols":["Hub"],"full":true,"page":2}""")).Text;
+
+            Assert.Equal($"page 1 of 4 · {first.Paging!.Total} results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+            Assert.Equal($"page 2 of 4 · {first.Paging.Total} results · ask again with page: 3 for the next", second.Split('\n')[0]);
+            Assert.DoesNotContain("Changed();", second, StringComparison.Ordinal);
+            Assert.Contains("        Changed();", fresh, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A XAML view and the C# type its <c>x:Class</c> names are walked as one: the node operation answers the other part
+        /// among its groups, a type's outline takes in both parts' declarations, and a body asked of one part reads the
+        /// other's lines too.
+        /// </summary>
+        [Fact]
+        public async Task AXamlViewAndItsXClassType_AreWalkedAsOne()
+        {
+            using var tree = await TreeAsync(
+                ("Views/Cart.xaml", """
+                    <UserControl x:Class="Shop.Cart"
+                        xmlns="http://schemas.microsoft.com/winfx/2009/xaml"
+                        xmlns:x="http://schemas.microsoft.com/winfx/2009/xaml">
+                      <Button x:Name="Checkout" />
+                    </UserControl>
+                    """),
+                ("Views/Cart.xaml.cs", """
+                    namespace Shop
+                    {
+                        public partial class Cart
+                        {
+                            public void Checkout()
+                            {
+                            }
+                        }
+                    }
+                    """));
+            var queries = await QueriesAsync(tree);
+
+            Assert.Equal(["xml:Shop.Cart", "csharp:/Demo/Shop.Cart"], queries.OneDeclaration("xml:Shop.Cart"));
+            Assert.Equal("csharp:/Demo/Shop.Cart", Assert.Single(queries.Edges("xml:Shop.Cart").Parts).Card.Id);
+            Assert.Contains(queries.OutlineType("xml:Shop.Cart"), card => card.Name == "Checkout");
+            Assert.Equal(2, queries.At("xml:Shop.Cart").Count);
+        }
+
+        /// <summary>
+        /// A write is no paged read: <c>edit</c> and <c>wholeFile</c> take no <c>page</c>, refused before anything is written
+        /// or lifted; an edit's answer is one page, kept nowhere, that leaves the file it wrote viewed as it wrote it.
+        /// </summary>
+        [Fact]
+        public async Task AWrite_TakesNoPage_AndItsAnswerIsOnePage_KeptNowhere()
+        {
+            using var tree = await TreeAsync();
+            using var pages = new TempDirectory();
+            var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, tree.Harness.FileSystem));
+            var geometry = Path.Combine(tree.Tree, "src", "Geometry.cs");
+            var before = File.ReadAllText(geometry);
+            const string Edit = """{"op":"edit","symbol":"Twice","hash":"aac0401c","text":"    public static double Twice(IShape shape) => 0;"}""";
+
+            var paged = await AskAsync(tool, Edit.Replace("}", ""","page":2}""", StringComparison.Ordinal));
+            var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"src/Geometry.cs","reason":"r","page":2}""");
+
+            Assert.Equal((GraphToolOutcome.Usage, "op 'edit' does not read page: what it answers is one page, said once it is done"), (paged.Outcome, paged.Text));
+            Assert.Equal(before, File.ReadAllText(geometry));
+            Assert.Equal((GraphToolOutcome.Usage, "op 'wholeFile' does not read page: what it answers is one page, said once it is done"), (lifted.Outcome, lifted.Text));
+            Assert.Null(lifted.Escape);
+            Assert.False(tool.Lifted("src/Geometry.cs"));
+
+            var edited = await AskAsync(tool, Edit);
+
+            Assert.Equal(GraphToolOutcome.Wrote, edited.Outcome);
+            Assert.Matches("^edited 'Demo\\.Geometry\\.Twice' in 'src/Geometry\\.cs'; the file's later declarations moved 3 line\\(s\\) up\n07ba9a member public static double Twice\\(IShape shape\\) \\| src/Geometry\\.cs:16-16 #[0-9a-f]{8}$", edited.Text);
+            Assert.Equal([new GraphFileRead("src/Geometry.cs", FileContentHash.Of(File.ReadAllBytes(geometry)))], edited.Viewed);
+            Assert.False(Directory.Exists(directory), "an edit's answer was kept");
+        }
+
+        /// <summary>
+        /// A page counts as viewed the files whose lines it served, and no other, each as its lines were read: a body whose
+        /// first symbol fills page 1 leaves that symbol's file alone viewed there, and a later page read from what page 1 kept,
+        /// after a file of it changed, leaves the file viewed as page 1 read it.
+        /// </summary>
+        [Fact]
+        public async Task APageCountsAsViewed_TheFilesWhoseLinesItServed_AsTheyWereRead()
+        {
+            using var tree = await TreeAsync(("src/Big.cs", LongClass("Big", 700)));
+            using var pages = new TempDirectory();
+            var tool = Tool(tree, await QueriesAsync(tree), sync: false, pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
+            var geometry = Path.Combine(tree.Tree, "src", "Geometry.cs");
+            var big = FileContentHash.Of(File.ReadAllBytes(Path.Combine(tree.Tree, "src", "Big.cs")));
+            var seen = FileContentHash.Of(File.ReadAllBytes(geometry));
+            const string Ask = """{"op":"body","symbols":["Demo.Big","Twice"],"full":true}""";
+
+            var first = await AskAsync(tool, Ask);
+
+            Assert.Equal(2, first.Paging!.Pages);
+            Assert.Equal([new GraphFileRead("src/Big.cs", big)], first.Viewed);
+            Assert.Equal(["csharp:/Demo/Demo.Big"], first.Facts.Served);
+
+            // A formatter rewrites the file after page 1: page 2 serves the lines page 1's result holds, and leaves the file
+            // viewed as they were read, so an edit made from them meets the file as it is and is refused.
+            File.WriteAllText(geometry, "// formatted\n" + File.ReadAllText(geometry));
+            var second = await AskAsync(tool, Ask.Replace("}", ""","page":2}""", StringComparison.Ordinal));
+
+            Assert.Equal("page 2 of 2 · the last", second.Text.Split('\n')[0]);
+            Assert.Equal([new GraphFileRead("src/Big.cs", big), new GraphFileRead("src/Geometry.cs", seen)], second.Viewed);
+            Assert.Equal(["csharp:/Demo/Demo.Big", "csharp:/Demo/Demo.Geometry.Twice(IShape)"], second.Facts.Served);
+        }
+
+        /// <summary>
+        /// An entry wider than a page - a line of a minified bundle in a body - is given in pieces, every page within the
+        /// characters an answer holds, the pieces read in order giving the line whole.
+        /// </summary>
+        [Fact]
+        public async Task ABodyLineWiderThanAPage_IsGivenInPieces_EveryPageWithinTheBound()
+        {
+            var wide = new string('x', 60_000);
+            using var tree = await TreeAsync(("src/Wide.cs", $"namespace Demo;\n\npublic static class Wide\n{{\n    // {wide}\n}}\n"));
+            var tool = Tool(tree, await QueriesAsync(tree));
+            const string Ask = """{"op":"body","symbols":["Demo.Wide"],"full":true}""";
+
+            var first = await AskAsync(tool, Ask);
+            var pages = new List<GraphToolAnswer> { first };
+
+            for (var page = 2; page <= first.Paging!.Pages; page++)
+            {
+                pages.Add(await AskAsync(tool, Ask.Replace("}", $$""","page":{{page}}}""", StringComparison.Ordinal)));
+            }
+
+            Assert.Equal(4, first.Paging.Pages);
+            Assert.All(pages, page => Assert.True(page.Text.Length <= CodebaseGraphTool.MostCharacters, $"{page.Text.Length} characters"));
+
+            var pieces = pages.SelectMany(page => page.Paging!.Entries).Where(entry => entry.Text.Contains("xxx", StringComparison.Ordinal)).Select(entry => entry.Text).ToList();
+
+            Assert.Equal($"5\t    // {wide}", string.Concat(pieces.Select((piece, at) => piece[(at == 0 ? 0 : 1)..(at == pieces.Count - 1 ? piece.Length : piece.Length - 1)])));
+            Assert.Equal(first.Paging.Total, pages.SelectMany(page => page.Paging!.Entries).Sum(entry => entry.Lines));
+        }
+
+        /// <summary>
+        /// The graph an agent's view answers from moves with the agent's own writes: a page asked after the step wrote a file
+        /// of its view, and the view was synced, is made again on the view as it stands and says so - where the base's digest
+        /// alone, which the view's own writes never move, would serve the result of the view as it was.
+        /// </summary>
+        [Fact]
+        public async Task AStepsOwnWrite_RecountsALaterPage_AndSaysSo()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            var worktree = await tree.WorktreeAsync("ann");
+            await tree.SyncViewAsync("ann", worktree);
+            using var pages = new TempDirectory();
+            var tool = Tool(tree, new CodebaseGraphQueries((await tree.CheckAsync("ann", worktree)).Read), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
+            var before = tool.Queries.Graph;
+
+            Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n')[0]);
+
+            CodebaseGraphTree.WriteIn(worktree, "src/Hub.cs", HubFile(30) + "// a note the step wrote\n");
+            await tool.RefreshAsync(async token => new CodebaseGraphQueries((await tree.CheckAsync("ann", worktree, "src/Hub.cs")).Read), TestContext.Current.CancellationToken);
+
+            var second = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
+
+            Assert.NotEqual(before, tool.Queries.Graph);
+            Assert.Equal("page 2 of 2 · the last · the graph changed since page 1: pages recounted", second.Text.Split('\n')[0]);
+        }
+
+        /// <summary>
+        /// A body whose node moved since the view was read extracts its file again and is served from the view that check
+        /// left: its result is kept under that view's digest, the one the tool answers from now, so its later page reads what
+        /// page 1 kept and says nothing was recounted - where the digest of the view the body began on would say the graph
+        /// changed on every later page.
+        /// </summary>
+        [Fact]
+        public async Task ABodyThatExtractsAMovedNodeAgain_KeepsItsResultUnderTheViewItEndedOn()
+        {
+            using var tree = await TreeAsync(("src/Big.cs", LongClass("Big", 700)));
+            using var pages = new TempDirectory();
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
+            var before = tool.Queries.Graph;
+            const string Ask = """{"op":"body","symbols":["Demo.Big"],"full":true}""";
+
+            // The file changes outside the runtime's writes: Big moves a line down, and the body checks the file again.
+            tree.Write("src/Big.cs", "// a line before\n" + LongClass("Big", 700));
+
+            var first = await AskAsync(tool, Ask);
+            var second = await AskAsync(tool, Ask.Replace("}", ""","page":2}""", StringComparison.Ordinal));
+
+            Assert.NotEqual(before, tool.Queries.Graph);
+            Assert.Equal("page 1 of 2 · 703 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+            Assert.Equal("page 2 of 2 · the last", second.Text.Split('\n')[0]);
+            Assert.Equal(703, first.Paging!.Entries.Sum(entry => entry.Lines) + second.Paging!.Entries.Sum(entry => entry.Lines));
+        }
+
+        /// <summary>
+        /// What a page says of a name is one line, whatever the name holds: a model's symbol with a stray line break is said
+        /// printable, never thrown at the pages - and a data key whose name held one, named on one line where its reader made
+        /// it, is served whole, its block's head as its node's name says it.
+        /// </summary>
+        [Fact]
+        public async Task ANameThatHeldALineBreak_IsSaidOnOneLine_AndItsBodyIsServed()
+        {
+            using var tree = await TreeAsync(("i18n/en.json", "{\n  \"Are you sure?\\nThis cannot be undone.\": \"Sure?\"\n}\n"));
+            var queries = await QueriesAsync(tree);
+            var tool = Tool(tree, queries);
+
+            var stray = await AskAsync(tool, """{"op":"body","symbols":["Zebu\n"]}""");
+
+            Assert.Matches("^'\"Zebu\\\\n\"' is not a node the view holds\ntext: no line holds 'Zebu' \\(whole word, same case\\)$", stray.Text);
+            Assert.Equal(GraphToolOutcome.Answered, stray.Outcome);
+
+            var key = Assert.Single(queries.OutlineFile("i18n/en.json")!);
+            var body = await AskAsync(tool, $$"""{"op":"body","symbols":["{{key.Handle}}"]}""");
+
+            Assert.Equal("[\"Are you sure?\\nThis cannot be undone.\"]", key.Qualified);
+            Assert.Equal(
+                $"{key.Handle} [\"Are you sure?\\nThis cannot be undone.\"] i18n/en.json:2-2 #{key.Hash}\n2\t  \"Are you sure?\\nThis cannot be undone.\": \"Sure?\"",
+                body.Text);
+        }
+
+        /// <summary>
+        /// A later page of an ask nothing was kept for cannot be shown to be of page 1's result: it is counted on the graph as
+        /// it stands and says so. An ask spelled another way - a name for a handle, a depth left to its default - is the same
+        /// ask, and reads what page 1 kept.
+        /// </summary>
+        [Fact]
+        public async Task ALaterPageWithNothingKept_SaysSo_AndAnAskSpelledAnotherWayReadsWhatWasKept()
+        {
+            using var tree = await TreeAsync(("src/Kin.cs", KinFile(220)));
+            using var pages = new TempDirectory();
+            var queries = await QueriesAsync(tree);
+            var stem = ((GraphResolve.Found)queries.Resolve("Demo.Kin.Stem")).Card;
+            var tool = Tool(tree, queries, pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
+
+            var unkept = await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived","page":2}""");
+
+            Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next · page 1 of this ask is not kept: pages counted on the graph as it stands", unkept.Text.Split('\n')[0]);
+
+            var first = await AskAsync(tool, """{"op":"related","symbol":"Stem","relation":"derived"}""");
+            var second = await AskAsync(tool, $$"""{"op":"related","symbol":"{{stem.Handle}}","relation":"derived","depth":1,"page":2}""");
+
+            Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+            Assert.Equal("page 2 of 4 · 220 results · ask again with page: 3 for the next", second.Text.Split('\n')[0]);
+            Assert.Equal(unkept.Text.Split('\n')[1..], second.Text.Split('\n')[1..]);
+        }
+
+        /// <summary>
+        /// What is kept is bounded: an answer of one page is never kept, for it has no later page, and page 1 computes its
+        /// answer without reading the store - a kept file of the same ask is never opened for it.
+        /// </summary>
+        [Fact]
+        public async Task AnAnswerOfOnePage_IsNeverKept_AndPageOneNeverReadsTheStore()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            using var pages = new TempDirectory();
+            var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
+            var reads = new ReadsUnder(tree.Harness.FileSystem, directory);
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, reads));
+
+            Assert.Single((await AskAsync(tool, """{"op":"find","query":"Twice"}""")).Text.Split('\n'));
+            Assert.False(Directory.Exists(directory), "an answer of one page was kept");
+
+            await AskAsync(tool, """{"op":"find","query":"M"}""");
+            Assert.Single(Directory.EnumerateFiles(directory));
+
+            var again = await AskAsync(Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(directory, reads)), """{"op":"find","query":"M"}""");
+
+            Assert.Equal("page 1 of 2 · 30 results · ask again with page: 2 for the next", again.Text.Split('\n')[0]);
+            Assert.Equal(0, reads.Count);
+        }
+
+        /// <summary>A result kept is laid out into pages once: a later page asked again is given from that layout, never filled again.</summary>
+        [Fact]
+        public async Task AKeptResult_IsLaidOutOnce_EveryLaterPageGivenFromThatLayout()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            using var pages = new TempDirectory();
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem));
+
+            await AskAsync(tool, """{"op":"find","query":"M"}""");
+            var second = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
+            var again = await AskAsync(tool, """{"op":"find","query":"M","page":2}""");
+
+            Assert.Equal(second.Text, again.Text);
+            Assert.Same(second.Paging!.Sections[0].Entries, again.Paging!.Sections[0].Entries);
+        }
+
+        /// <summary>
+        /// A result whose file cannot be written - its directory is a file - is said on the page that computed it, never
+        /// thrown: the page is given, saying a resumed conversation counts its later pages again, and the result is held in
+        /// memory for the conversation's process, so a later page of this conversation reads it.
+        /// </summary>
+        [Fact]
+        public async Task AResultWhoseFileCannotBeWritten_IsSaidOnItsPage_AndHeldInMemory()
+        {
+            using var tree = await TreeAsync(("src/Hub.cs", HubFile(30)));
+            using var pages = new TempDirectory();
+            var blocked = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
+            File.WriteAllText(blocked, "not a directory");
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(blocked, tree.Harness.FileSystem));
+
+            var first = (await AskAsync(tool, """{"op":"find","query":"M"}""")).Text.Split('\n')[0];
+            var second = (await AskAsync(tool, """{"op":"find","query":"M","page":2}""")).Text.Split('\n')[0];
+
+            Assert.StartsWith("page 1 of 2 · 30 results · ask again with page: 2 for the next · its result could not be written (", first, StringComparison.Ordinal);
+            Assert.EndsWith("): a resumed conversation counts its later pages again, and says so", first, StringComparison.Ordinal);
+            Assert.Equal("page 2 of 2 · the last", second);
+        }
+
+        /// <summary>
+        /// A later page whose kept result cannot be read - the system denies the read of its file, in words that name the file's
+        /// path - is counted on the graph as it stands, saying why page 1 is not kept by what failed the read, never in the
+        /// system's words: no agent is told a path of its conversation's records through the store's failure. Red where the
+        /// store says why a kept file does not read in the system's words (KeptAnswers.ReadIn, KeptAnswers.FailureSaid).
+        /// </summary>
+        [Fact]
+        public async Task ALaterPageWhoseKeptFileIsDeniedItsRead_SaysWhyByWhatFailedIt_NeverByTheKeptFilesPath()
+        {
+            using var tree = await TreeAsync(("src/Kin.cs", KinFile(220)));
+            using var pages = new TempDirectory();
+            var directory = pages.Combine(OrchestratorLayout.StepPagesDirectoryName);
+            var queries = await QueriesAsync(tree);
+
+            var first = await AskAsync(Tool(tree, queries, pages: new GraphPageStore(directory, tree.Harness.FileSystem)), """{"op":"related","symbol":"Stem","relation":"derived"}""");
+            var denied = new ReadsDeniedUnder(tree.Harness.FileSystem, directory);
+            var second = await AskAsync(Tool(tree, queries, pages: new GraphPageStore(directory, denied)), """{"op":"related","symbol":"Stem","relation":"derived","page":2}""");
+
+            Assert.Equal("page 1 of 4 · 220 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+            Assert.Equal(1, denied.Denied);
+            Assert.Equal(
+                "page 2 of 4 · 220 results · ask again with page: 3 for the next · page 1 of this ask is not kept (its file does not read: the system denied reading it): pages counted on the graph as it stands",
+                second.Text.Split('\n')[0]);
+            Assert.DoesNotContain(pages.Path, second.Text, StringComparison.Ordinal);
+        }
+
+        /// <summary>
+        /// A body's text search pages as every text search does: its hits a section of their own, <see cref="CodebaseGraphTool.TextHits"/>
+        /// a page, never at the body's own bound of lines.
+        /// </summary>
+        [Fact]
+        public async Task ABodysTextSearch_PagesAtTheTextFallbacksBound()
+        {
+            using var tree = await TreeAsync(("docs/herd.txt", string.Concat(Enumerable.Range(1, 25).Select(at => $"Gnu {at} grazes here.\n"))));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = (await AskAsync(tool, """{"op":"body","symbols":["Gnu"]}""")).Text.Split('\n');
+            var second = (await AskAsync(tool, """{"op":"body","symbols":["Gnu"],"page":2}""")).Text.Split('\n');
+
+            Assert.Equal("page 1 of 2 · 25 results · ask again with page: 2 for the next", first[0]);
+            Assert.Equal([CodebaseGraphTool.TextHits, 5], new[] { first, second }.Select(page => page.Count(line => line.StartsWith("  docs/herd.txt:", StringComparison.Ordinal))));
+            Assert.Equal("page 2 of 2 · the last", second[0]);
+        }
+
+        /// <summary>
+        /// An answer of one sentence is held to the page asked as every answer is: page 1 is the sentence, a page past it is
+        /// refused with the answer's range.
+        /// </summary>
+        [Fact]
+        public async Task AnAnswerOfOneSentence_IsHeldToThePageAsked()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            var first = await AskAsync(tool, """{"op":"outline","path":"src/None.cs","page":1}""");
+            var past = await AskAsync(tool, """{"op":"outline","path":"src/None.cs","page":2}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "the view holds no file or directory at 'src/None.cs'"), (first.Outcome, first.Text));
+            Assert.Equal((GraphToolOutcome.Usage, "page 2 of 'outline src/None.cs': it has 1 page (1 to 1)"), (past.Outcome, past.Text));
+        }
+
+        /// <summary>
+        /// The work an answer is made of is done by the page that computes it alone: a later page read from what page 1 kept
+        /// searches no file again - the text search for a name the view does not hold among it.
+        /// </summary>
+        [Fact]
+        public async Task ALaterPageReadFromWhatWasKept_SearchesNoFileAgain()
+        {
+            using var tree = await TreeAsync(("docs/okapi.txt", string.Concat(Enumerable.Range(1, 50).Select(at => $"Okapi {at} grazes here.\n"))));
+            using var pages = new TempDirectory();
+            var okapi = Path.Combine(tree.Tree, "docs", "okapi.txt");
+            var reads = new ReadsUnder(tree.Harness.FileSystem, okapi);
+            var tool = Tool(tree, await QueriesAsync(tree), pages: new GraphPageStore(pages.Combine(OrchestratorLayout.StepPagesDirectoryName), tree.Harness.FileSystem), files: reads);
+
+            var first = await AskAsync(tool, """{"op":"node","symbol":"Okapi"}""");
+            var searched = reads.Count;
+            var second = await AskAsync(tool, """{"op":"node","symbol":"Okapi","page":2}""");
+
+            Assert.Equal("page 1 of 3 · 51 results · ask again with page: 2 for the next", first.Text.Split('\n')[0]);
+            Assert.Equal("page 2 of 3 · 51 results · ask again with page: 3 for the next", second.Text.Split('\n')[0]);
+            Assert.True(searched > 0, "page 1 searched no file");
+            Assert.Equal(searched, reads.Count);
+        }
+
+        /// <summary>
+        /// The narrowing of whole reads (<c>graphReads: narrow</c>): a file the view holds as parsed over
+        /// <see cref="CodebaseGraphTool.NarrowLines"/> lines is narrowed - answered with its outline, the line said first saying
+        /// how to read its lines - a shorter one or one the view does not parse passes, a file the graph is not sure of passes
+        /// as an escape <c>lowConfidence</c>, and a <c>wholeFile</c> lifts the narrowing for its file for the rest of the step.
+        /// </summary>
+        [Fact]
+        public async Task AWholeReadOfAParsedFileOverNarrowLines_IsNarrowed_UnlessTheGraphIsUnsureOrAWholeFileLiftedIt()
+        {
+            var big = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the big file")]) + "\n";
+            var small = string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 20).Select(at => $"// line {at} of the small file")]) + "\n";
+            var generated = "// <auto-generated/>\n" + string.Join("\n", ["namespace Demo;", string.Empty, .. Enumerable.Range(1, 220).Select(at => $"// line {at} of the generated file")]) + "\n";
+            using var tree = await TreeAsync(("src/Big.cs", big), ("src/Small.cs", small), ("src/Generated.g.cs", generated));
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            Assert.True(tool.WholeRead("src/Big.cs", 224).Narrowed);
+            Assert.Equal(
+                "'src/Big.cs' is 224 lines and in the codebase graph, so its outline is given in place of the whole file: read the lines you need with start_line and end_line, or the file a page at a time with page, ask graph's body for a declaration by its handle, or, if you need the file whole, say why with graph's wholeFile",
+                tool.WholeRead("src/Big.cs", 224).Text);
+            Assert.False(tool.WholeRead("src/Small.cs", 23).Narrowed);
+            Assert.Null(tool.WholeRead("src/Small.cs", 23).Escape);
+            Assert.False(tool.WholeRead("docs/zoo.txt", 2).Narrowed);
+
+            // A file the graph is not sure of - here generated code, its declarations kept and marked - is let by as an
+            // escape lowConfidence, with why.
+            var unsure = tool.WholeRead("src/Generated.g.cs", 224);
+            Assert.False(unsure.Narrowed);
+            Assert.Equal(GraphEscapeLine.LowConfidence, unsure.Escape);
+            Assert.Equal("the graph holds it as generated code", unsure.Text);
+
+            // A wholeFile lifts the narrowing for its file for the rest of the step, and only for it.
+            Assert.Contains("the narrowing of reads is lifted for 'src/Big.cs'", (await AskAsync(tool, """{"op":"wholeFile","path":"src/Big.cs","reason":"the move needs it whole"}""")).Text, StringComparison.Ordinal);
+            Assert.True(tool.Lifted("src/Big.cs"));
+            Assert.False(tool.Lifted("src/Small.cs"));
+            Assert.False(tool.WholeRead("src/Big.cs", 224).Narrowed);
+        }
+
+        /// <summary>
+        /// <c>wholeFile</c> lifts the narrowing of a file the view holds as parsed, its escape told from the view's own count of
+        /// the file's lines and bytes; a path the view holds no parsed file at - none there, a file it lists but parses not, one
+        /// outside the tree, one written absolute, one that is binary - is a misuse answered to the model, and so is a file the
+        /// step's reads do not reach: nothing lifted, and no escape told.
+        /// </summary>
+        [Fact]
+        public async Task WholeFile_LiftsAFileTheViewParsed_ToldFromTheView_AndAnyOtherPathIsAMisuseAnswered()
+        {
+            using var tree = await TreeAsync(("assets/blob.cs", "\0\u0001\u0002\0binary\0"));
+            var tool = Tool(tree, await QueriesAsync(tree), mayRead: path => path != "tests/GeometryTests.cs");
+
+            var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"src/Geometry.cs","reason":"to follow the whole flow"}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Geometry.cs' for the rest of this step: to follow the whole flow"), (lifted.Outcome, lifted.Text));
+            Assert.Equal(
+                new GraphEscapeLine("src/Geometry.cs", 20, EstimatedTokens.OfBytes(new FileInfo(Path.Combine(tree.Tree, "src", "Geometry.cs")).Length), GraphEscapeLine.Stated, "to follow the whole flow"),
+                lifted.Escape);
+            Assert.True(tool.Lifted("src/Geometry.cs"));
+
+            foreach (var path in new[] { "src/Missing.cs", "docs/zoo.txt", "../outside.cs", Path.Combine(tree.Tree, "src", "Shapes.cs"), "assets/blob.cs" })
+            {
+                var refused = await AskAsync(tool, new JsonObject { ["op"] = "wholeFile", ["path"] = path, ["reason"] = "why" }.ToJsonString());
+
+                Assert.Equal(
+                    (GraphToolOutcome.Usage, $"the view holds no file it parsed at '{path}': wholeFile lifts the narrowing of a file the graph parsed, and no whole read of any other is narrowed"),
+                    (refused.Outcome, refused.Text));
+                Assert.Null(refused.Escape);
+            }
+
+            var unreached = await AskAsync(tool, """{"op":"wholeFile","path":"tests/GeometryTests.cs","reason":"why"}""");
+
+            Assert.Equal((GraphToolOutcome.Usage, "'tests/GeometryTests.cs' is a file your reads do not reach"), (unreached.Outcome, unreached.Text));
+            Assert.Null(unreached.Escape);
+            Assert.False(tool.Lifted("tests/GeometryTests.cs"));
+            Assert.False(tool.Lifted("src/Shapes.cs"));
+        }
+
+        /// <summary>
+        /// Where the tree's file system finds a name in any case, a path in another case is the file the view holds: a whole read
+        /// of it is narrowed as the file's own, said by the path the view holds it at, and a <c>wholeFile</c> in yet another case
+        /// lifts it for every spelling.
+        /// </summary>
+        [Fact]
+        public async Task WhereTheTreeFindsANameInAnyCase_ThePathInAnotherCase_IsTheFileTheViewHolds()
+        {
+            using var tree = await TreeAsync(("src/Big.cs", BigFile));
+
+            Assert.SkipUnless(PathCase.In(tree.Harness.FileSystem, tree.Tree).Equals("a", "A"), "Only a file system that finds a name in any case holds one file under two spellings.");
+
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var narrowed = tool.WholeRead("SRC/big.cs", 222);
+
+            Assert.True(narrowed.Narrowed);
+            Assert.Equal("src/Big.cs", narrowed.Path);
+            Assert.StartsWith("'src/Big.cs' is 222 lines and in the codebase graph", narrowed.Text, StringComparison.Ordinal);
+
+            var lifted = await AskAsync(tool, """{"op":"wholeFile","path":"Src/BIG.cs","reason":"the move needs it whole"}""");
+
+            Assert.Equal((GraphToolOutcome.Answered, "the narrowing of reads is lifted for 'src/Big.cs' for the rest of this step: the move needs it whole"), (lifted.Outcome, lifted.Text));
+            Assert.True(tool.Lifted("src/big.CS"));
+            Assert.False(tool.WholeRead("SRC/big.cs", 222).Narrowed);
+            Assert.False(tool.WholeRead("src/Big.cs", 222).Narrowed);
+        }
+
+        /// <summary>
+        /// Where the tree's file system tells names apart by their case, a path in another case names no file the view holds:
+        /// a whole read of it is never narrowed, and a <c>wholeFile</c> of it is a misuse.
+        /// </summary>
+        [Fact]
+        public async Task WhereTheTreeTellsCasesApart_ThePathInAnotherCase_NamesNoFileTheViewHolds()
+        {
+            using var tree = await TreeAsync(("src/Big.cs", BigFile));
+
+            Assert.SkipWhen(PathCase.In(tree.Harness.FileSystem, tree.Tree).Equals("a", "A"), "A file system that finds a name in any case holds one file under two spellings.");
+
+            var tool = Tool(tree, await QueriesAsync(tree));
+
+            Assert.False(tool.WholeRead("SRC/big.cs", 222).Narrowed);
+            Assert.Equal(GraphToolOutcome.Usage, (await AskAsync(tool, """{"op":"wholeFile","path":"SRC/big.cs","reason":"why"}""")).Outcome);
+            Assert.True(tool.WholeRead("src/Big.cs", 222).Narrowed);
+        }
+
+        /// <summary>
+        /// The sync after a write or a command makes the tool answer from the view it left: a file a write made is found by the
+        /// next call, as is one a command made, synced whole - and a write outside the tree syncs nothing, and tells the run
+        /// nothing.
+        /// </summary>
+        [Fact]
+        public async Task TheSyncAfterAWriteOrACommand_MakesTheToolAnswerFromTheViewItLeft()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var comparison = tree.Harness.Platform.PathComparison;
+            const string Added = "namespace Demo;\n\npublic static class Added\n{\n    public static int One()\n    {\n        return 1;\n    }\n}\n";
+
+            tree.Write("src/Added.cs", Added);
+
+            Assert.StartsWith("no node matched\n", (await AskAsync(tool, """{"op":"find","query":"Added"}""")).Text, StringComparison.Ordinal);
+
+            var given = tool.Queries;
+            var written = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), comparison, tool, TestContext.Current.CancellationToken);
+
+            Assert.NotSame(given, tool.Queries);
+            Assert.Null(written);
+            Assert.Contains(" public static class Added | src/Added.cs:3-9 #", (await AskAsync(tool, """{"op":"find","query":"Added"}""")).Text, StringComparison.Ordinal);
+
+            tree.Write("src/Made.cs", Added.Replace("Added", "Made", StringComparison.Ordinal));
+
+            var afterWrite = tool.Queries;
+            var made = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Command(DssHarness.Core.Agents.AgentLegCalls.RunRunnerToolName), comparison, tool, TestContext.Current.CancellationToken);
+
+            Assert.NotSame(afterWrite, tool.Queries);
+            Assert.Null(made);
+            Assert.Contains(" public static class Made | src/Made.cs:3-9 #", (await AskAsync(tool, """{"op":"find","query":"Made"}""")).Text, StringComparison.Ordinal);
+
+            var afterCommand = tool.Queries;
+            var elsewhere = await AfterWrites.SyncGraphAsync(tree.Service, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(Path.GetDirectoryName(tree.Tree)!, "elsewhere.cs")), comparison, tool, TestContext.Current.CancellationToken);
+
+            Assert.Same(afterCommand, tool.Queries);
+            Assert.Null(elsewhere);
+        }
+
+        /// <summary>
+        /// A sync after a write or a command that cannot be made stops nothing - the write stands, and the tool answers from the
+        /// view as it was - and is said: a line of the graph's sync log saying why and what the view owes - each path the write
+        /// named, or the whole tree after a runner that writes it - and what the run is told of it, naming each place, with what
+        /// failed alone, never that nothing was changed. Where that line cannot be written either, the run is told that too, and why.
+        /// </summary>
+        [Fact]
+        public async Task ASyncAfterAWriteThatCannotBeMade_IsKeptInTheSyncLog_AndToldTheRun_NamingWhatTheViewOwes()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var comparison = tree.Harness.Platform.PathComparison;
+            var before = tool.Queries;
+            var failing = Substitute.For<ICodebaseGraphService>();
+            failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(new IOException("the disk is full"));
+            failing.SyncAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<CancellationToken>()).ThrowsAsync(new DssHarness.Core.Results.HarnessException(DssHarness.Core.Results.HarnessExit.CommandFailed, "git could not list the tree. Nothing was changed.") { Cause = "git could not list the tree." });
+            var runner = DssHarness.Core.Agents.AgentLegCalls.RunRunnerToolName;
+
+            var wrote = await AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs"), Path.Combine(tree.Tree, "src", "Other.cs")), comparison, tool, TestContext.Current.CancellationToken);
+            var ran = await AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Command(runner), comparison, tool, TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                "the codebase graph's view 'base' owes a sync: create_file wrote 'src/Added.cs', 'src/Other.cs', and the view was not synced after it: the disk is full. The write stands; every answer of the tests changes affect over the view takes each of those places as changed until a sync of it takes that place - by its path, or whole - or a check of it looks at the file there.",
+                wrote);
+            Assert.Equal(
+                $"the codebase graph's view 'base' owes a sync: {runner} may have written anywhere in the tree, and the view was not synced after it: git could not list the tree. The write stands; every answer of the tests changes affect over the view takes every test to be run until a whole sync of it goes through.",
+                ran);
+            Assert.Same(before, tool.Queries);
+            Assert.Equal(
+                [
+                    ("base", "graph#1", "create_file wrote 'src/Added.cs', 'src/Other.cs', and the view was not synced after it: the disk is full", "src/Added.cs src/Other.cs", (bool?)null),
+                    ("base", "graph#1", $"{runner} may have written anywhere in the tree, and the view was not synced after it: git could not list the tree", string.Empty, (bool?)null),
+                ],
+                tree.Store.ReadGraphSyncs(tree.Run).TakeLast(2).Select(line => (line.View, line.Why, line.Failed, string.Join(" ", line.Owed!), line.Whole)));
+
+            // A sync log that will not take the line: the run is told that no answer holds the places in doubt, and why.
+            var held = new OrchestrationStore(new Held(tree.Harness.FileSystem, tree.Run.GraphSyncFile), tree.Output);
+            var lines = tree.SyncLines().Count;
+
+            var unwritten = await AfterWrites.SyncGraphAsync(failing, held, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), comparison, tool, TestContext.Current.CancellationToken);
+
+            Assert.Equal(
+                $"the codebase graph's view 'base' owes a sync: create_file wrote 'src/Added.cs', and the view was not synced after it: the disk is full. The write stands; the line of the graph's sync log that says so was not written, so no answer of the tests changes affect takes it as changed: {Held.Why}.",
+                unwritten);
+            Assert.Same(before, tool.Queries);
+            Assert.Equal(lines, tree.SyncLines().Count);
+        }
+
+        /// <summary>
+        /// A sync after a write that failed, whose line of the sync log leads past a place the walk could not see past, raises
+        /// that place - never a line that could not be written, told the run as one it goes on past with nothing in doubt.
+        /// </summary>
+        [Fact]
+        public async Task AFailedSyncsLineUntoldPastAPlace_IsRaised_NeverALineThatCouldNotBeWritten()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var failing = Substitute.For<ICodebaseGraphService>();
+            failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(new IOException("the disk is full"));
+            var files = new UntoldOn(tree.Harness.FileSystem, nameof(IFileSystem.OpenForAppend), tree.Run.GraphSyncFile);
+            var store = new OrchestrationStore(files, tree.Output);
+
+            var raised = await Assert.ThrowsAsync<UntoldPathException>(
+                () => AfterWrites.SyncGraphAsync(failing, store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken));
+
+            Assert.Same(Assert.Single(files.Raised), raised);
+        }
+
+        /// <summary>
+        /// A sync after a write that meets a place the walk could not see past is raised as the walk raised it, naming the place
+        /// - never a sync that failed, kept in the log and told the run as one the run goes on past.
+        /// </summary>
+        [Fact]
+        public async Task ASyncAfterAWriteThatMeetsAPlaceItCannotSeePast_IsRaised_NeverASyncThatFailed()
+        {
+            using var tree = await TreeAsync();
+            var tool = Tool(tree, await QueriesAsync(tree));
+            var untold = new UntoldPathException(Path.Combine(tree.Tree, "src", "Added.cs"), Path.Combine(tree.Tree, "src"), UntoldPast.Why);
+            var failing = Substitute.For<ICodebaseGraphService>();
+            failing.SyncPathsAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<IReadOnlyList<string>>(), Arg.Any<CancellationToken>()).ThrowsAsync(untold);
+            var lines = tree.SyncLines().Count;
+
+            var raised = await Assert.ThrowsAsync<UntoldPathException>(() => AfterWrites.SyncGraphAsync(failing, tree.Store, tree.Clock, tree.Request(), AgentGraphWrite.Of("create_file", Path.Combine(tree.Tree, "src", "Added.cs")), tree.Harness.Platform.PathComparison, tool, TestContext.Current.CancellationToken));
+
+            Assert.Same(untold, raised);
+            Assert.Equal(lines, tree.SyncLines().Count);
+        }
+
+        /// <summary>
+        /// A file whose uses are nearly all unsure - a name two classes declare members of, read off a value the file does not
+        /// type, a doubt of each - is not unsure: a use is recall, never a reason to search, so an unsure use counts nowhere the
+        /// file's unsureness is read from. Python's, whose reader binds such a use by its name alone: C#'s compiler binds every
+        /// use it reads, so no C# use is left in doubt.
+        /// </summary>
+        [Fact]
+        public async Task AFileOfMostlyCandidateUses_IsNotUnsure()
+        {
+            using var tree = await TreeAsync(
+                ("app/twin.py", "class Left:\n    def one(self):\n        return 1\n\n\nclass Right:\n    def one(self):\n        return 2\n\n\ndef take(reader):\n    return reader.one\n"));
+            var queries = await QueriesAsync(tree);
+
+            var take = ((GraphResolve.Found)queries.Resolve("twin.take")).Card;
+
+            // A bare use of `one` off a value the file does not type: a use of both, a doubt.
+            Assert.Equal(
+                [("python:app.twin.Left.one", CodeConfidences.Doubted), ("python:app.twin.Right.one", CodeConfidences.Doubted)],
+                queries.Edges(take.Id).Uses.Select(edge => (edge.Card.Id, edge.Confidence)).OrderBy(edge => edge.Id, StringComparer.Ordinal));
+            Assert.Null(queries.UnsureOfFile("app/twin.py"));
+
+            var node = await AskAsync(Tool(tree, queries), """{"op":"node","symbol":"twin.take"}""");
+
+            Assert.DoesNotContain("text:", node.Text, StringComparison.Ordinal);
+        }
+    }
 }

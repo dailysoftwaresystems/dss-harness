@@ -149,10 +149,10 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
 {
     /// <summary>
     /// How many calls that read run at once in a turn: the machine's processors less the share the one owner of reading
-    /// beside a build keeps for it (<see cref="CodebaseGraphService.ReadShare"/>), one at the least. Every call runs and is
+    /// beside a build keeps for it (<see cref="CodebaseGraphService.ReadTogether"/>), one at the least. Every call runs and is
     /// answered in its order whatever it is: it bounds only how many read at once.
     /// </summary>
-    public static int MostTogether { get; } = Math.Max(1, Environment.ProcessorCount / CodebaseGraphService.ReadShare);
+    public static int MostTogether { get; } = CodebaseGraphService.ReadTogether;
 
     /// <summary>The rule a call of a tool the step was not given is refused by.</summary>
     public const string ToolsRule = "the step's tools";
@@ -801,6 +801,9 @@ public sealed partial class AgentToolRuntime : IServedTools, IDisposable
     /// <summary>The call's answer: refused where its tool is not given or its input does not read, else its tool's.</summary>
     private async Task<Answer> AnswerAsync(AgentToolCallRequest call, CancellationToken cancellationToken)
     {
+        // Every place it reaches is decided by where the hidden places lead as it begins, by whichever policy.
+        using var asked = AgentPolicyCall.Begin();
+
         // A tool an earlier release gave - a conversation it began may call one, its stored tools declaring it - is refused
         // saying why it is gone and which of the step's own tools does its work now (AgentTools.RetiredTools).
         if (!_tools.TryGetValue(call.Name, out var tool))

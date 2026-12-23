@@ -123,8 +123,7 @@ public sealed partial class GitClient
 
         // What git calls a pack: the checksum it ends with, the hash of what it holds.
         var name = pack.Name
-            ?? throw new HarnessException(
-                HarnessExit.CommandFailed,
+            ?? throw GitFailure.Of(
                 $"git packed {commit} for a copy of '{directory}' and wrote no whole pack: {ReportText.Counted(pack.Written, "byte")}.");
         var packFile = Path.Combine(into, $"{PackBase}-{name}{PackSuffix}");
 
@@ -476,8 +475,7 @@ public sealed partial class GitClient
 
         if ((await HeldAsync(directory, [commit], cancellationToken).ConfigureAwait(false)).Count == 0)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' does not hold {commit}, the commit its HEAD was to name, "
                 + $"{(pack is null ? "and was sent nothing" : "after taking what it was sent")}. Its HEAD was left where it was.");
         }
@@ -530,8 +528,7 @@ public sealed partial class GitClient
         // all the commit names.
         if (!connected.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' does not hold all that {commit} names after taking what it was sent, so its HEAD was left "
                 + $"where it was: {connected.FailureSentence}{(cut is null ? string.Empty : " " + cut)}");
         }
@@ -570,8 +567,7 @@ public sealed partial class GitClient
         // Looked for before git is started: one that is not there is said as that, never as a pack git could not open.
         if (!_fileSystem.IsFileOrRaise(pack))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"The pack sent to '{directory}' is not where it was kept, at '{pack}'. Its HEAD was left where it was.");
         }
 
@@ -584,8 +580,7 @@ public sealed partial class GitClient
 
         if (!GitObjectId.IsWhole(name))
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git read the pack sent to '{directory}' and did not say what it holds: it answered '{name}'. Its HEAD was left where it was.");
         }
 

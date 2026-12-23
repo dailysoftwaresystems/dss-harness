@@ -342,6 +342,27 @@ public sealed class WorkflowStepTypesTests
     }
 
     /// <summary>
+    /// The isolation a step answers is what the record of it holds: every member of the record is a key of what it gives as an
+    /// output, and every type whose output has one takes each of them, its shape being closed - a member the record gains is
+    /// held here without being named. Red where the shape left out what the mechanism leaves reached, what its anchors cost
+    /// and what could be read all the same, which the steps answered.
+    /// </summary>
+    [Fact]
+    public void TheIsolationAStepAnswers_IsEveryMemberOfItsRecord_InEachTypesShape()
+    {
+        var members = typeof(DssHarness.Core.Agents.Isolation.AgentIsolationRecord).GetProperties(System.Reflection.BindingFlags.Public | System.Reflection.BindingFlags.Instance);
+        var record = new JsonObject(members.Select(member => KeyValuePair.Create(
+            System.Text.Json.JsonNamingPolicy.CamelCase.ConvertName(member.Name),
+            member.PropertyType == typeof(string) ? (JsonNode?)"said" : new JsonArray("said"))));
+        var output = System.Text.Json.JsonSerializer.Deserialize<DssHarness.Core.Agents.Isolation.AgentIsolationRecord>(record, DssHarness.Core.FileSystem.JsonStateFile.Options)!.ToOutput();
+        var answering = WorkflowStepTypes.All.Where(type => type.Output is { } shape && JsonNode.Parse(shape)?["properties"]?["isolation"] is not null).ToList();
+
+        Assert.Equal(record.Select(member => member.Key).Order(StringComparer.Ordinal), output.Select(member => member.Key).Order(StringComparer.Ordinal));
+        Assert.Contains("commit", answering.Select(type => type.Type));
+        Assert.All(answering, type => Assert.Empty(JsonSchemaSubset.Problems(JsonNode.Parse(type.Output!)!["properties"]!["isolation"]!, output)));
+    }
+
+    /// <summary>
     /// Which steps fold an agent's work into the main tree, by the one rule the definition's check and the step's runner
     /// both read: a fold, and a deletion that does not discard it.
     /// </summary>

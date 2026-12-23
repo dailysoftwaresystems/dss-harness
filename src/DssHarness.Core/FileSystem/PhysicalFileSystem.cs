@@ -800,6 +800,10 @@ public sealed class PhysicalFileSystem(IFilePermissions filePermissions, Action<
 
     public IEnumerable<string> EnumerateDirectories(string path) => Directory.EnumerateDirectories(path);
 
+    /// <inheritdoc/>
+    public IEnumerable<string> EnumerateNames(string path)
+        => Walk(path, recursive: false, static (ref FileSystemEntry _) => true, static (ref FileSystemEntry entry) => entry.FileName.ToString());
+
     public void WriteAtomic(string path, Action<Stream> write, CancellationToken cancellationToken)
         => WrittenWhole(path, write, makeDirectory: true, cancellationToken);
 

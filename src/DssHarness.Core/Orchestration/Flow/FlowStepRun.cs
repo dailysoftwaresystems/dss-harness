@@ -110,7 +110,7 @@ public sealed record FlowPreExistingReport(string Title, string Description, str
     public static string Known(bool triage)
         => triage
             ? $"\n\n<{KnownTag}>\nThe issues that were there before this run which it took before yours are looked up with search_issues, each with its id, what became of it, its title and where it is - one taken after yours is not among them: it is triaged after yours, and names yours where it repeats it.\n\n"
-                + "Where yours is one of these, the course is duplicate, and duplicates names its id: what that one's triage decides settles yours, and where it fixes it, a step yours stops runs again once that fix has ended - save one marked [fixed before yours was met]: its fix was done before yours was met, and where yours is that one, that fix did not hold, and the course is fix, never duplicate - the run fixes it again. One marked [worked around before yours was met] is still open, by a person's choice, and is no fix that failed: the course is duplicate, and what was decided stands - unless yours stops a step or is critical, where the answer says so and that one's long-term solution is built. One that is only listed was asked of nobody: where your task has you answer ask, and what you proved is worth asking a person about, the course is ask, and duplicates names its id. "
+                + "Where yours is one of these, the course is duplicate, and duplicates names its id: what that one's triage decides settles yours, and where it fixes it, a step yours stops runs again once that fix has ended - save one marked [fixed before yours was met]: its fix was done before yours was met, and where yours is that one, that fix did not hold, and the course is fix, never duplicate - the run fixes it again. One marked [worked around before yours was met] is still open, by a person's choice, and is no fix that failed: the course is duplicate, and what was decided stands - unless yours stops a step or is critical, where the answer says so and that one's long-term solution is built. One that is only listed was asked of nobody: where yours is that one, and blocks, is critical or is worth asking a person about, the course is fix, or ask where your task has you answer that, and duplicates names its id. "
                 + "Where yours is another issue whose root cause is that of one marked [may join] - being triaged, being fixed or fixed - the course is join, and joins names that one's id: its fix is that issue's, which settles both; where that fix is done already, yours is given a fix of its own, told what that one did. Yours joins no other."
                 + $"\n</{KnownTag}>\n"
             : $"\n\n<{KnownTag}>\nThe issues that were there before this run which its steps have reported already are looked up with search_issues, each with its id, what became of it, its title and where it is. "
@@ -739,6 +739,16 @@ public interface IFlowRunEvents
     /// agent, its providers unresolved, stopped at its client's gate - never says it, for no prompt was sent.
     /// </summary>
     void PlanToldTaken();
+
+    /// <summary>
+    /// Whether a launch of this run of the attempt has begun, said each time that turns - a session opened, or one that
+    /// turned out to be none its agent began in - on the thread it turns on: what tells an attempt whose conversation nothing
+    /// touched since the answer it goes on with from one whose was (<see cref="FlowStepAttempt.GoesOn"/>).
+    /// </summary>
+    /// <param name="began">Whether one has begun.</param>
+    void LaunchBegan(bool began)
+    {
+    }
 }
 
 /// <summary>
@@ -1019,6 +1029,26 @@ public sealed record FlowStepResult
     public bool NameSpent { get; init; }
 
     /// <summary>
+    /// Whether the machine did not answer what the step asked it for itself (<see cref="Results.HarnessException.NotAnswered"/>):
+    /// read by a runner that tries again. False for every other result.
+    /// </summary>
+    public bool NotAnswered { get; init; }
+
+    /// <summary>
+    /// Nothing of a reasoning step's work had begun as it ended - no launch of its attempt ever began, not before an answer
+    /// it goes on with either - said by its runner alone, so the retry table runs it again as a new attempt. False for every
+    /// other result.
+    /// </summary>
+    public bool NothingBegan { get; init; }
+
+    /// <summary>
+    /// The machine did not answer a reasoning step that goes on with an answer, before a launch of its work began since that
+    /// answer: said by its runner alone, so the engine waits as the retry table waits and runs the same attempt again, its
+    /// conversation kept (<see cref="FlowStepAttempt.GoesOn"/>). False for every other result.
+    /// </summary>
+    public bool GoesOn { get; init; }
+
+    /// <summary>
     /// The run must pause safely and this step runs again at the resume, never a failure: every account a reason step
     /// could use is at its limit, or its provider's service failed past the client's own tries - the run's own answer,
     /// for every model the step could move to would meet the same - or its agent spent what was left of the run's budget
@@ -1218,6 +1248,7 @@ public sealed record FlowStepResult
             Thrown = refused.InnerException is null ? null : Results.ExceptionRecord.Of(refused),
             StopLeft = Results.StoppedLeavingException.SaidOf(refused),
             BesideTheStop = error ?? Results.KnownCauses.ApartFromTheStop(refused),
+            NotAnswered = refused.NotAnswered,
         };
     }
 

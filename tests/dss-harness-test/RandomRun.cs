@@ -20,7 +20,7 @@ namespace DssHarness.Tests;
 /// and nowhere else, so the order of a run is the seed's. The one thing left to another thread is the engine's own wake once
 /// an advice has ended, which may make a pass more; so a failure says, with the workflow, everything that was done to the run.
 /// </remarks>
-internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdvisorRunner
+internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdvisorRunner, IFlowStreamAccount
 {
     /// <summary>The most sessions a run is driven for: one not done by then is left as it stands.</summary>
     private const int Sessions = 12;
@@ -57,6 +57,37 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
 
     /// <summary>What was done to the run, a line each.</summary>
     private readonly StringBuilder _done = new();
+
+    /// <summary>What chance decides of the launches of steps that go on with an answer, apart from what drives the rest of the run.</summary>
+    private readonly Random _launching;
+
+    /// <summary>
+    /// The attempt of each reasoning step a session ended, or git did not answer, since an answer let it go on, and whether a
+    /// launch of it began since: what its next run is held to - that very attempt where none did, a later one where one did.
+    /// </summary>
+    private readonly Dictionary<string, (int Attempt, bool Began, string How)> _leftGoing = new(StringComparer.Ordinal);
+
+    /// <summary>When a launch of each attempt last began, as its stream would say it.</summary>
+    private readonly Dictionary<(string Instance, int Attempt), DateTimeOffset> _launched = [];
+
+    /// <summary>The runs git did not answer once: the next of each it does.</summary>
+    private readonly HashSet<(string Instance, int Attempt, int Answers)> _silenced = [];
+
+    /// <summary>
+    /// The reasoning step that reaches its turns in its first attempt and is answered <c>more</c>: null until one is asked
+    /// for, in a run drawn to have one - half of them, and each whose records are on the disk - for steps left to chance reach
+    /// a limit, and are let go on, too seldom for every hundred seeds to end a session in each way between the two.
+    /// </summary>
+    private (bool Wanted, string? Instance) _limited;
+
+    /// <summary>The first run of a step that was not the attempt it was held to (<see cref="_leftGoing"/>), in words; null while none was.</summary>
+    private string? _wrong;
+
+    /// <summary>Whether a session of the run was asked to end between an answer and the launch it lets begin.</summary>
+    private bool _endedBefore;
+
+    /// <summary>What was asked last that ends a session, in a word.</summary>
+    private string _ending = "none";
 
     private FlowCoordinator? _engine;
 
@@ -101,6 +132,8 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         (_seed, _met) = (seed, met);
         _flow = RandomFlow.Of(seed);
         _chance = new Random(Mixed($"{Number(seed)} driven"));
+        _launching = new Random(Mixed($"{Number(seed)} launching"));
+        _limited.Wanted = seed % 9 == 4 || _launching.Next(2) == 0;
     }
 
     private static CancellationToken Token => TestContext.Current.CancellationToken;
@@ -151,6 +184,12 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         /// trees or more waited on a claim: where each of those keeps its tree from the steps behind it on that tree.
         /// </summary>
         public int WrittenAsAWalkBegan { get; set; }
+
+        /// <summary>
+        /// What left a step to go on in its attempt, no launch of it begun since its answer - a pause, a stop, a session cut
+        /// short, git not answering - each of which the step's next run was that very attempt after.
+        /// </summary>
+        public SortedSet<string> WentOn { get; } = new(StringComparer.Ordinal);
 
         /// <summary>What a step waited on.</summary>
         public void Waited(IReadOnlyList<string> waits)
@@ -227,6 +266,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
                 }
 
                 ReadTheAnswers();
+                Assert.True(_wrong is null, _wrong);
 
                 if (ended is FlowRunStatus.Done or FlowRunStatus.Failed || session == Sessions)
                 {
@@ -239,6 +279,11 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
                 if (takenUp)
                 {
                     // The engine before is gone with its process: nothing it asked for ends any more.
+                    foreach (var asked in _asked.Where(asked => !asked.HasEnded))
+                    {
+                        Left(asked);
+                    }
+
                     _asked.Clear();
                     records!.Dispose();
                     records = Kept();
@@ -360,6 +405,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             runName: "r1",
             updates: updates,
             advisor: this,
+            streamAccount: this,
             startAsking: asking => asking(),
             leftWaiting: LeftWaiting,
             beforeTheAdviceIsWaitedFor: EndTheAdvice,
@@ -412,6 +458,13 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         else if (Once(4) && engine.Questions.LastOrDefault(asked => !engine.OpenQuestions.Contains(asked)) is { } last && AnswerTo(last) is var (changed, text))
         {
             var taken = engine.TryChangeAnswer(changed, text, out var problem);
+
+            if (taken)
+            {
+                // The answer changed may be the one a step goes on with: what it does then is the new answer's to say.
+                _leftGoing.Clear();
+            }
+
             Did($"the last answer changed to '{changed}'{(taken ? string.Empty : $", refused: {problem}")}");
         }
     }
@@ -445,6 +498,11 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// <summary>One of the answers <paramref name="asked"/> takes, rarely the one that ends the run; null where it takes none.</summary>
     private (string Answer, string? Text)? AnswerTo(FlowQuestion asked)
     {
+        if (asked is { Kind: "turnLimit", Instance: { } limited } && limited == _limited.Instance && _launched.Count(launch => launch.Key.Instance == limited) == 1)
+        {
+            return ("more", null);
+        }
+
         var held = asked.Held.Where(option => option.Answer != "abort" || Once(10)).ToList();
 
         if (held.Count == 0)
@@ -477,6 +535,14 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         }
 
         AskOf(engine);
+
+        if (_cut is { IsCancellationRequested: true } && _asked.Any(asked => asked is { GoesOn: true, Began: false, HasEnded: false }))
+        {
+            // The process is gone: what ran before its launch never comes to one, and ends nothing.
+            _heldAtTheLastPass = "the kit cut the session short";
+            return;
+        }
+
         var running = _asked.Where(asked => !asked.HandsOff).ToList();
 
         _heldAtTheLastPass = running.Count > 0
@@ -505,7 +571,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         if (running.FirstOrDefault(EndsBeforeTheOthers) is { } first)
         {
             Did($"'{first.Run.Spelling}', attempt {Number(first.Run.Attempt)}, ended {Said(first.Result)}, the others going on");
-            first.End(first.Result);
+            Ended(first);
             return;
         }
 
@@ -533,8 +599,23 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             var next = running[_chance.Next(running.Count)];
             _ = running.Remove(next);
             Did($"'{next.Run.Spelling}', attempt {Number(next.Run.Attempt)}, ended {Said(next.Result)}");
-            next.End(next.Result);
+            Ended(next);
         }
+    }
+
+    /// <summary>Ends <paramref name="asked"/> as it was drawn to: a launch of it began by then, save where git did not answer it before one.</summary>
+    private void Ended(Asked asked)
+    {
+        if (asked.Result.GoesOn)
+        {
+            _leftGoing[asked.Run.Instance] = (asked.Run.Attempt, false, "git");
+        }
+        else
+        {
+            asked.Launch();
+        }
+
+        asked.End(asked.Result);
     }
 
     /// <summary>What is asked of the engine while it runs, once in some passes: a pause, a stop, an answer, an update of its plan, the end of its session, or a minute's wait.</summary>
@@ -551,6 +632,33 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             return;
         }
 
+        if (_asked.Any(asked => asked is { GoesOn: true, Began: false, HasEnded: false, HandsOff: false }) && (!_endedBefore || _launching.Next(2) == 0))
+        {
+            // Between an answer and the launch it lets begin: a session ends there in each way one does,
+            // cut short first where its records are on the disk, for few runs keep theirs there.
+            var how = _cut is not null && !_endedBefore ? 2 : _launching.Next(_cut is null ? 2 : 3);
+            _endedBefore = true;
+
+            switch (how)
+            {
+                case 0:
+                    Did("a pause asked, before a launch that goes on with an answer");
+                    _ending = "pause";
+                    engine.RequestPause("command");
+                    return;
+                case 1:
+                    Did("a stop asked, before a launch that goes on with an answer");
+                    _ending = "stop";
+                    engine.RequestStop();
+                    return;
+                default:
+                    Did("the session cut short, before a launch that goes on with an answer");
+                    _ending = "cut";
+                    _cut!.Cancel();
+                    return;
+            }
+        }
+
         if (_flow.Updates && !_changing.Offered && (_flow.ItemWaits ? ItemTwoWaits(engine) : _asked.Any(asked => BuildsItemTwo(asked.Run))))
         {
             _changing.Offered = true;
@@ -562,6 +670,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         {
             // An always step that the next session finds not started waits there for that session's always phase.
             Did("a pause asked, of every step, in the always phase");
+            _ending = "pause";
             engine.RequestPause("command", all: true);
             return;
         }
@@ -586,14 +695,17 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             case 0 or 1:
                 var all = Once(2);
                 Did(all ? "a pause asked, of every step" : "a pause asked");
+                _ending = "pause";
                 engine.RequestPause("command", all);
                 break;
             case 2:
                 Did("a stop asked");
+                _ending = "stop";
                 engine.RequestStop();
                 break;
             case 3 when _cut is { } cut:
                 Did("the session cut short");
+                _ending = "cut";
                 cut.Cancel();
                 break;
             case 4 or 5 or 6:
@@ -703,24 +815,86 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
             answer = Passed(_flow.WithdrawnAtItsCheck ? WithdrawnFromTheRoundsList() : ItemTwoChanged);
         }
 
-        var asked = new Asked(run, answer);
+        if (_limited is { Wanted: true, Instance: null } && run.Step.Type == "reason" && run.Attempt == 1 && !(_flow.WithdrawnAtItsCheck && !_sentAgain))
+        {
+            _limited.Instance = run.Instance;
+            answer = FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true };
+        }
+
+        if (_leftGoing.Remove(run.Instance, out var left))
+        {
+            // Said as the session ends (DriveAsync): what a runner raises is the engine's to end the step with.
+            if (!(left.Began ? run.Attempt > left.Attempt : run.Attempt == left.Attempt && run.Answers.Any(given => given.Attempt == run.Attempt)))
+            {
+                _wrong ??= $"'{run.Spelling}' runs attempt {Number(run.Attempt)} after its attempt {Number(left.Attempt)}, which went on with an answer, was ended by {left.How} {(left.Began ? "once" : "before")} a launch of it began";
+            }
+            else if (!left.Began)
+            {
+                _ = _met.WentOn.Add(left.How);
+            }
+        }
+
+        var goesOn = run.Step.Type == "reason" && run.Answers.Any(given => given.Attempt == run.Attempt);
+
+        if (goesOn && FlowUse.RetriesOf(_flow.Definition, run.DeclaredIn(_flow.Definition), run.Step) > 0 && _launching.Next(3) == 0 && _silenced.Add((run.Instance, run.Attempt, run.Answers.Count)))
+        {
+            answer = Silent;
+        }
+
+        if (_launched.TryGetValue((run.Instance, run.Attempt), out var before))
+        {
+            // A launch of an earlier run of the attempt was before this one began, which the run's clock, standing still, says not.
+            _launched[(run.Instance, run.Attempt)] = before.AddSeconds(-1);
+        }
+
+        // One that goes on begins its launch at once, or only as it ends.
+        var asked = new Asked(run, answer, goesOn, () => _launched[(run.Instance, run.Attempt)] = _clock.GetUtcNow());
         _asked.Add(asked);
+
+        if (!goesOn || (!answer.GoesOn && _launching.Next(3) == 0))
+        {
+            asked.Launch();
+        }
 
         // A step that a stop ends where it stands, save, of those that run legs, one of twelve: that one goes on past its
         // stop until it ends of itself, as a build that hears nothing does.
         if (run.Step.Type == "reason" || chance.Next(12) != 0)
         {
-            _ = cancellationToken.Register(() => asked.End(Stopped));
+            _ = cancellationToken.Register(() => Left(asked));
         }
 
         // A reason step asked for its handoff answers it at once: the engine waits for it inside the pass.
         if (run.Telling is { } telling)
         {
-            _ = telling.Handoff.WhenAsked.ContinueWith(_ => asked.End(Stopped), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
+            _ = telling.Handoff.WhenAsked.ContinueWith(_ => Left(asked), CancellationToken.None, TaskContinuationOptions.None, TaskScheduler.Default);
         }
 
         return asked.Ending;
     }
+
+    /// <summary>Ends <paramref name="asked"/> as a stop does, or as its process ended, where nothing did: what its next run is held to is kept.</summary>
+    private void Left(Asked asked)
+    {
+        if (asked is { GoesOn: true, HasEnded: false })
+        {
+            _leftGoing[asked.Run.Instance] = (asked.Run.Attempt, asked.Began, _ending);
+        }
+
+        asked.End(Stopped);
+    }
+
+    /// <inheritdoc/>
+    public string? Account(FlowStepRun run) => null;
+
+    /// <inheritdoc/>
+    public Task<FlowCutAttempt?> AttemptOf(FlowStepRun run, CancellationToken cancellationToken)
+        => Task.FromResult<FlowCutAttempt?>(_launched.TryGetValue((run.Instance, run.Attempt), out var began)
+            ? new FlowCutAttempt(new FlowStepAttempt(run.Attempt), [], null) { LaunchBeganAt = began }
+            : null);
+
+    /// <summary>What a step that goes on with an answer ends with where git did not answer it before a launch.</summary>
+    private static FlowStepResult Silent
+        => FlowStepResult.Refused(DssHarness.Core.Results.Unanswered.Ending(DssHarness.Core.Git.GitFailure.Of("git is silent"))!) with { GoesOn = true };
 
     /// <inheritdoc/>
     public Task<string?> HandoffAsync(FlowStepRun run, CancellationToken cancellationToken)
@@ -773,7 +947,7 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
         {
             0 or 1 or 2 => FlowStepResult.Ended(passed: false, HarnessExit.CommandFailed, "leg 'native' ended Red (20)"),
             3 => FlowStepResult.Ended(passed: false, HarnessExit.Incomplete, "its legs did not all run"),
-            4 when type == "reason" => FlowStepResult.AtLimit("turns", "12 turns"),
+            4 when type == "reason" => FlowStepResult.AtLimit("turns", "12 turns") with { StoredConversation = true },
             4 or 5 or 6 when type == "fold" && run.Answers.Count == 0 => FlowStepResult.Asking(new FlowQuestion(string.Empty, "foldTwoChanges", string.Empty, "both trees changed one file", WorkflowValidator.AnswersOf["foldTwoChanges"])),
             _ => Passed(OutputOf(run, chance)) with { PreExisting = run.Step.OnPreExisting is not null && chance.Next(2) == 0 ? [Issue(chance)] : [] },
         };
@@ -900,8 +1074,27 @@ internal sealed class RandomRun : IFlowStepRunner, IFlowRunnerFacts, IFlowAdviso
     /// <summary>One attempt a runner was asked for, ended where the run's drive ends it.</summary>
     /// <param name="run">The attempt.</param>
     /// <param name="result">How it ends where nothing ends it before.</param>
-    private sealed class Asked(FlowStepRun run, FlowStepResult result)
+    /// <param name="goesOn">Whether it is a reasoning step's that goes on with an answer.</param>
+    /// <param name="launched">Told as a launch of it begins.</param>
+    private sealed class Asked(FlowStepRun run, FlowStepResult result, bool goesOn, Action launched)
     {
+        /// <summary>Whether it is a reasoning step's that goes on with an answer.</summary>
+        public bool GoesOn { get; } = goesOn;
+
+        /// <summary>Whether a launch of it began.</summary>
+        public bool Began { get; private set; }
+
+        /// <summary>Begins a launch of a reasoning step's, once.</summary>
+        public void Launch()
+        {
+            if (!Began && Run.Step.Type == "reason")
+            {
+                Began = true;
+                launched();
+                Run.Events.LaunchBegan(true);
+            }
+        }
+
         /// <summary>Its end, which goes on where it is made: what the engine's ask of its runner does next is done as the attempt ends, so two that end in one pass reach it in order.</summary>
         private readonly TaskCompletionSource<FlowStepResult> _ending = new();
 

@@ -1,0 +1,13 @@
+DssHarness.Tests.AffectedArmsRecordTests
+DssHarness.Tests.AgentToolRuntimeMemoryTests
+DssHarness.Tests.CSharpBindMemoryTests
+DssHarness.Tests.ClassClosureMemoryTests
+DssHarness.Tests.CodeGraphHugeFileTests
+DssHarness.Tests.CodebaseGraphMemoryTests
+DssHarness.Tests.HeapWatchTests
+DssHarness.Tests.InotifyOnLinuxTests
+DssHarness.Tests.PhaseFloodTests
+DssHarness.Tests.ResultReadingMemoryTests
+DssHarness.Tests.SyncCarryTests
+DssHarness.Tests.TextPagesTests
+DssHarness.Tests.UnicodeNamesTests

@@ -216,6 +216,72 @@ public sealed class CheckoutAffectedTests
         Assert.Equal((HarnessExit.CommandFailed, "'nowhere' does not name a commit, so there is nothing to compare against."), (unknown.ExitCode, unknown.Message));
     }
 
+    /// <summary>
+    /// An ask of a graph another process left reads the extracts of the files that can answer it, whatever else the tree holds: of a
+    /// change of a document, the document's and the projects' alone, however many files of every kind stand beside it; of a change of a
+    /// type's constructor, whose makers are asked what their code says, none of a file no compiler binds. Red where a question of the whole
+    /// tree - which types generated code declares, which files no build binds, which tell of generators, which code says no
+    /// constructor - reads every file to find those that say it.
+    /// </summary>
+    [Fact]
+    public async Task AnAskOfAKeptGraph_ReadsTheExtractsOfWhatCanAnswer_AndOfNoOtherFile()
+    {
+        const string Basket = "public sealed class Basket\n{\n    public Basket(int cents) => Cents = cents;\n\n    public int Cents { get; }\n}\n";
+        using var tree = await ShopAsync();
+        tree.Write("src/Basket.cs", Basket);
+        tree.Write("tests/BasketTests.cs", "using Xunit;\n\npublic class BasketTests\n{\n    [Fact] public void ABasket() => Assert.Equal(5, new Basket(5).Cents);\n}\n");
+        tree.Write("one.md", "# One\n\nWords.\n");
+
+        foreach (var at in Enumerable.Range(0, 12))
+        {
+            tree.Write($"more/note{at}.md", $"# Note {at}\n");
+            tree.Write($"more/data{at}.json", $"{{ \"at\": {at} }}\n");
+            tree.Write($"src/More{at}.cs", $"public static class More{at}\n{{\n    public static int At => {at};\n}}\n");
+        }
+
+        await tree.CommitAsync();
+
+        tree.Write("one.md", "# One\n\nOther words.\n");
+        var (document, read) = await ReadAsync();
+
+        Assert.Equal((1, 0), Counts(document));
+        Assert.All(read, path => Assert.True(path == "one.md" || path.EndsWith(".csproj", StringComparison.Ordinal), path));
+
+        tree.Write("one.md", "# One\n\nWords.\n");
+        tree.Write("src/Basket.cs", Basket.Replace("=> Cents = cents;", "=> Cents = cents + 1;", StringComparison.Ordinal));
+        (var constructor, read) = await ReadAsync();
+
+        Assert.Equal((1, "BasketTests.ABasket"), (constructor.Files, Reached(constructor)));
+        Assert.Contains("tests/BasketTests.cs", read);
+        Assert.DoesNotContain(read, path => path.StartsWith("more/", StringComparison.Ordinal));
+
+        // What an ask answers, and the files whose extracts it read for that: asked again by a process that holds nothing of the
+        // graph, whose sync finds nothing changed since the one before and so reads none.
+        async Task<(CheckoutAsk Asked, IReadOnlyList<string> Read)> ReadAsync()
+        {
+            var layout = CheckoutGraph.LayoutOf(tree.Tree);
+            await AskAsync(tree.Restarted(), tree.Tree, "HEAD");
+            var opened = new Opened(tree.Harness.FileSystem);
+            tree.WithFiles(opened);
+            var asked = await AskAsync(tree, tree.Tree, "HEAD");
+            var named = tree.Store.ReadGraphManifest(layout)!.Files.Where(file => file.Value.Extract is not null).ToDictionary(file => Path.GetFullPath(layout.GraphExtractFile(file.Value.Extract!)), file => file.Key, StringComparer.OrdinalIgnoreCase);
+
+            return (asked, [.. opened.Paths.Select(Path.GetFullPath).Where(named.ContainsKey).Select(path => named[path]).Distinct().Order(StringComparer.Ordinal)]);
+        }
+    }
+
+    /// <summary>The file system, keeping the path of each file opened to be read.</summary>
+    private sealed class Opened(DssHarness.Core.FileSystem.IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public System.Collections.Concurrent.ConcurrentQueue<string> Paths { get; } = new();
+
+        public override Stream OpenRead(string path)
+        {
+            Paths.Enqueue(path);
+            return base.OpenRead(path);
+        }
+    }
+
     /// <summary>A shop <c>init</c> set up: a price, a rate, and a test of each, committed.</summary>
     private static async Task<CodebaseGraphTree> ShopAsync()
     {

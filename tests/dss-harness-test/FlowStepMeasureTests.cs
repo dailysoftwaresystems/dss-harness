@@ -1536,7 +1536,7 @@ public sealed class FlowStepMeasureTests
                 new ManualClock(Began.AddHours(2)),
                 resume: TakeUp(harness, layout, definition),
                 records: again,
-                streamAccount: new CutAccount(new FlowCutAttempt(new FlowStepAttempt(0, Model: "model-x"), [charged, past], Began.AddHours(1).AddSeconds(5))));
+                streamAccount: new CutAccount(new FlowCutAttempt(new FlowStepAttempt(0, Model: "model-x"), [charged, past], Began.AddHours(1).AddSeconds(5)) { LaunchBeganAt = Began.AddHours(1) }));
 
             Assert.Equal(FlowRunStatus.Done, (await coordinator.EndsAsync(Token)).Status);
         }

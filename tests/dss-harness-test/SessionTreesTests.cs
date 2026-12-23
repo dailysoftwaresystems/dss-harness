@@ -2,6 +2,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.Git;
 using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
+using DssHarness.Core.Results;
 using DssHarness.Core.Worktrees;
 
 namespace DssHarness.Tests;
@@ -179,8 +180,8 @@ public sealed class SessionTreesTests
 
     /// <summary>
     /// What a session kept of a worktree is served only while the tree still holds its own .git: one whose .git file a
-    /// person took away is no worktree - git answers for the directory by the repository enclosing it - and is located
-    /// anew at every load, as a directory inside the main checkout is; with the file put back it is located anew once
+    /// person took away is no worktree - and git, told to look no further than the worktrees root, finds none there - and is asked of
+    /// anew at every load, each refused, never answered with the main checkout around it; with the file put back it is located anew once
     /// more, what was kept before dropped, and kept again.
     /// </summary>
     [Fact]
@@ -206,9 +207,15 @@ public sealed class SessionTreesTests
         File.Delete(dotGit);
 
         Assert.Equal(WorktreeMembership.NotAWorktree, (await inspector.IdentifyAsync(main, WorktreeAddress.Plain("wt"), tree, Token)).Membership);
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
-        Assert.Equal(Located, await GitsOfAsync(counted, () => kit.Harness.ContextLoader.LoadAsync(tree, Token)));
-        PathAssert.Same(kit.Main, (await kit.Harness.ContextLoader.LoadAsync(tree, Token)).Layout.RepositoryRoot);
+        Assert.Equal(["git rev-parse"], await GitsOfAsync(counted, RefusedAsync));
+        Assert.Equal(["git rev-parse"], await GitsOfAsync(counted, RefusedAsync));
+
+        async Task RefusedAsync()
+        {
+            var refused = await Assert.ThrowsAsync<HarnessException>(() => kit.Harness.ContextLoader.LoadAsync(tree, Token));
+            Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+            Assert.Contains($"'{tree}' is where a worktree should be", refused.Message, StringComparison.Ordinal);
+        }
 
         File.WriteAllBytes(dotGit, held);
 

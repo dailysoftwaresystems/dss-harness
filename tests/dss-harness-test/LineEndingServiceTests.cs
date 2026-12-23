@@ -262,7 +262,7 @@ public sealed class LineEndingServiceTests
             new LineEndingRequest(LineEndingScope.All, CheckOnly: false),
             cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal(
             $"git check-attr failed, so the declared policy could not be read and nothing was rewritten: {UnansweredCheckAttr.Reason}.",
             refusal.Message);

@@ -6,7 +6,8 @@ namespace DssHarness.Core.Git;
 /// <summary>
 /// The variables git reads a repository from rather than from <c>-C &lt;directory&gt;</c>: every name
 /// <c>git rev-parse --local-env-vars</c> prints. Every git child this tool starts, and the forge's command
-/// line, which runs git itself, start without them; a build or test a leg runs is left its own environment.
+/// line, which runs git itself, start without them; every other process started beneath a worktrees root starts without
+/// those that name a repository (<see cref="OfARepositoryAsync"/>); a build or test a leg runs elsewhere is left its own environment.
 /// </summary>
 /// <remarks>
 /// <para>
@@ -67,7 +68,7 @@ public sealed class GitLocalVariables
     /// </param>
     /// <param name="cancellationToken">Stops the question.</param>
     /// <exception cref="HarnessException">
-    /// git could not answer, or its answer did not name GIT_DIR (<see cref="HarnessExit.CommandFailed"/>).
+    /// git could not answer, or its answer did not name GIT_DIR (<see cref="GitFailure.Exit"/>).
     /// </exception>
     /// <exception cref="ProgramMissingException">Its start found no git, said in git's words for it missing (<see cref="GitClient.StartedAsync"/>).</exception>
     public async Task<IReadOnlyList<string>> NamesAsync(Action<string> say, CancellationToken cancellationToken = default)
@@ -90,6 +91,23 @@ public sealed class GitLocalVariables
             _asking.Release();
         }
     }
+
+    /// <summary>
+    /// Those of the names that say which repository git works on - its directory, its index, its objects, its work tree, what git reads its history by - and not how it works: the
+    /// settings a person or a CI machine hands git by its environment (<c>GIT_CONFIG_COUNT</c> and its pairs, <c>GIT_CONFIG_PARAMETERS</c>, <c>GIT_CONFIG</c>), a
+    /// directory git is told to trust, a proxy or a feed's credential among them, and whether it reads replaced objects. None of those steers git to another
+    /// repository: <c>core.worktree</c> given so is read by no git. What a process started beneath a worktrees root is not handed (<see cref="GitCeilings"/>); the tool's own git goes
+    /// without every name (<see cref="ClearAsync"/>). A name a later git adds is of these until it is known to be a setting.
+    /// </summary>
+    /// <param name="say">As <see cref="NamesAsync"/>.</param>
+    /// <param name="cancellationToken">Stops the question.</param>
+    /// <exception cref="HarnessException">As <see cref="NamesAsync"/>.</exception>
+    /// <exception cref="ProgramMissingException">As <see cref="NamesAsync"/>.</exception>
+    public async Task<IReadOnlyList<string>> OfARepositoryAsync(Action<string> say, CancellationToken cancellationToken = default)
+        => [.. (await NamesAsync(say, cancellationToken).ConfigureAwait(false)).Except(Settings, StringComparer.Ordinal)];
+
+    /// <summary>The names that hand git settings, and name no repository (<see cref="OfARepositoryAsync"/>).</summary>
+    private static readonly string[] Settings = ["GIT_CONFIG", "GIT_CONFIG_PARAMETERS", "GIT_CONFIG_COUNT", "GIT_NO_REPLACE_OBJECTS"];
 
     /// <summary>Marks every repository-local name in <paramref name="environment"/> as removed.</summary>
     /// <param name="environment">A child's environment overrides, where a null value removes the variable.</param>
@@ -116,7 +134,7 @@ public sealed class GitLocalVariables
         var result = await GitClient.StartedAsync(
                 _processRunner!,
                 () => _processRunner!
-                    .RunAsync(new ProcessRequest { FileName = GitClient.GitExecutable, Arguments = QueryArguments, Environment = environment }, cancellationToken)
+                    .RunAsync(new ProcessRequest { FileName = GitClient.GitExecutable, Arguments = QueryArguments, Environment = environment, AskedBeforeAStart = true }, cancellationToken)
                     .SayingUnreached($"'git {string.Join(' ', QueryArguments)}'", say))
             .ConfigureAwait(false);
 
@@ -130,8 +148,7 @@ public sealed class GitLocalVariables
                     ? "it did not answer in time"
                     : $"it exited {result.ExitCode}{(result.StandardError.Trim() is { Length: > 0 } error ? ": " + error : string.Empty)}";
 
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git could not name the variables it reads a repository from ('git {string.Join(' ', QueryArguments)}': {said}), "
                 + "so nothing was run: a git command started with one of them set could answer for a repository nobody named.");
         }

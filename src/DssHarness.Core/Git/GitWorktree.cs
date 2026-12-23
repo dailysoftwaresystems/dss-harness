@@ -90,7 +90,7 @@ public sealed record GitWorktreeList(string Tree, IReadOnlyList<GitWorktree> Pla
     /// naming the first, why and how to move it (<see cref="UnplacedWorktree.Said"/>). A reader that looks for one worktree by
     /// its path is kept from it by none but that one (<see cref="Worktrees.WorktreeInspector.ListedAsync"/>).
     /// </summary>
-    /// <exception cref="HarnessException">A linked worktree in it is no place (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">A linked worktree in it is no place (<see cref="GitFailure.Exit"/>).</exception>
     public IReadOnlyList<GitWorktree> EachPlaced()
-        => Unplaced is [var untold, ..] ? throw new HarnessException(HarnessExit.CommandFailed, untold.Said(Tree)) : Placed;
+        => Unplaced is [var untold, ..] ? throw GitFailure.Of(untold.Said(Tree)) : Placed;
 }

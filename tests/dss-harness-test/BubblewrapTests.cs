@@ -37,6 +37,37 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
+    /// A command inside that leaves nothing running is said to leave nothing, though bubblewrap's own first process holds its output
+    /// a moment longer; one that leaves a process is said to, and is not waited for. Red where every isolated command was said to
+    /// have left a process running.
+    /// </summary>
+    [Fact]
+    public async Task ACommandInside_IsSaidToLeaveAProcessRunning_OnlyWhereItDoes()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var launch = await RealIsolation.StepLaunchAsync(temp, home, platform);
+
+        Task<ProcessResult> Run(string script) => RealIsolation.Runner().RunAsync(
+            new ProcessRequest { FileName = "/bin/sh", Arguments = ["-c", script], WorkingDirectory = launch.Worktree, ApartFromTerminal = true, Isolation = launch.Work, Timeout = TimeSpan.FromSeconds(60) },
+            Token);
+
+        for (var at = 0; at < 10; at++)
+        {
+            var result = await Run("echo done");
+
+            Assert.Equal((0, "done", null), (result.ExitCode, result.StandardOutput.Trim(), result.OutputHeld));
+        }
+
+        var left = await Run("sleep 20 & echo done");
+
+        Assert.Contains("left a process running that holds its output", left.OutputHeld, StringComparison.Ordinal);
+        Assert.InRange(left.Duration, TimeSpan.Zero, TimeSpan.FromSeconds(15));
+    }
+
+    /// <summary>
     /// A command of a step's leg work reads no file of a credential slot - the slot is an empty place there - and writes
     /// neither git's hooks, the tool's state nor the run's records - a launch's own directory among them - the system
     /// saying each is read-only; it writes its worktree, and git stages that file into the repository's index from inside.
@@ -380,6 +411,21 @@ public sealed class BubblewrapTests
     }
 
     /// <summary>
+    /// Every kind of hidden place is read, listed and written by no command inside, started as a leg starts one
+    /// (<see cref="RealIsolation.KeepsEveryHiddenPlaceAsync"/>), one of the Windows machine's user's among them.
+    /// </summary>
+    [Fact]
+    public async Task ACommandInside_ReadsListsAndWritesNoHiddenPlaceOfAnyKind()
+    {
+        using var temp = new TempDirectory();
+        using var drive = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+
+        await RealIsolation.KeepsEveryHiddenPlaceAsync(temp, platform, drive);
+    }
+
+    /// <summary>
     /// In a home with no link onto the Windows machine's drive, a command inside reads nothing of what that machine's user
     /// keeps credentials in there, by its own path or another case of it, but ssh's known_hosts; and reads everything else - a
     /// Claude Code launch's process as a leg's work.
@@ -419,6 +465,47 @@ public sealed class BubblewrapTests
 
             Assert.True(seen is { ExitCode: 0, StandardOutput: "texttexttext" }, $"{seen.ExitCode}: {seen.StandardOutput} {seen.StandardError}");
         }
+    }
+
+    /// <summary>
+    /// On a drive the work writes on, no mount of which is made anew, a command inside reads, lists and writes none of what the
+    /// Windows machine's user keeps credentials in by its own spelling, and writes what it is given; and one of another drive's
+    /// that comes to be while the work runs stops no later command, which reads it by its own spelling neither. Red where such a
+    /// place was only said.
+    /// </summary>
+    [Fact]
+    public async Task ACommandInside_ReadsNoPlaceOnADriveTheWorkWrites_ByItsOwnSpelling_NorOneThatComesToBe()
+    {
+        using var temp = new TempDirectory();
+        using var home = RealIsolation.Home();
+        using var drive = RealIsolation.Home();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var secret = drive.Combine("Users", "u", ".aws", "credentials");
+        var later = drive.Combine("Users", "u", ".azure", "token");
+        var made = Directory.CreateDirectory(drive.Combine("made")).FullName;
+        Directory.CreateDirectory(Path.GetDirectoryName(secret)!);
+        await File.WriteAllTextAsync(secret, "secret", Token);
+        var files = new AgentIsolationTests.WindowsDrive(kit.Harness.FileSystem, drive.Path);
+        var config = new DssHarness.Core.Configuration.HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var ground = DssHarness.Core.Agents.Isolation.ExecutionGrounds.OfLegs(config, kit.Main, kit.Main);
+        using var work = await RealIsolation.Isolation(platform, kit.Harness.GitClient, files, home.Path, @"C:\Users\u")
+            .ForExecutionAsync(config, ground with { WritableRoots = [.. ground.WritableRoots, made] }, kit.Main, Token);
+
+        Task<ProcessResult> AskAsync(string script, string path) => RealIsolation.InsideAsync(work.ForProcess!, kit.Main, "/bin/sh", "-c", script, "sh", path);
+
+        Assert.DoesNotContain("secret", (await AskAsync("cat \"$1\"", secret)).StandardOutput, StringComparison.Ordinal);
+        Assert.Equal((0, string.Empty), ((await AskAsync("ls -A \"$1\"", Path.GetDirectoryName(secret)!)) is var listed ? listed.ExitCode : 1, listed.StandardOutput));
+        Assert.NotEqual(0, (await AskAsync(": > \"$1\"", secret)).ExitCode);
+        Assert.Equal(0, (await AskAsync(": > \"$1\"", Path.Combine(made, "file"))).ExitCode);
+
+        Directory.CreateDirectory(Path.GetDirectoryName(later)!);
+        await File.WriteAllTextAsync(later, "secret", Token);
+
+        Assert.DoesNotContain("secret", (await AskAsync("cat \"$1\"; true", later)).StandardOutput, StringComparison.Ordinal);
+        Assert.Equal(0, (await AskAsync("cat \"$1\"; true", later)).ExitCode);
+        Assert.Equal("secret", await File.ReadAllTextAsync(secret, Token));
     }
 
     /// <summary>

@@ -432,7 +432,7 @@ public sealed class MutationService(
     /// <exception cref="HarnessException">
     /// The registry, its texts or its scopes cannot be swept (<see cref="HarnessExit.ConfigInvalid"/>); <c>--legs</c> or
     /// <c>--arms</c> names something not declared (<see cref="HarnessExit.UsageError"/>); git could not say what it ignores
-    /// in a tree (<see cref="HarnessExit.CommandFailed"/>); or a tree changed while it was read, or a file of it could not be read (<see cref="LegExit.InputsMoved"/>).
+    /// in a tree (<see cref="GitFailure.Exit"/>); or a tree changed while it was read, or a file of it could not be read (<see cref="LegExit.InputsMoved"/>).
     /// </exception>
     public async Task<CommandOutcome> ListAsync(MutationRequest request, CancellationToken cancellationToken = default)
     {

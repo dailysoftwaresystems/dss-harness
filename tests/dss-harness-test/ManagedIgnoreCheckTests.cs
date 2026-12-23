@@ -303,7 +303,7 @@ public sealed class ManagedIgnoreCheckTests
         {
             var refused = await Assert.ThrowsAsync<HarnessException>(() => finding);
 
-            Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+            Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
             Assert.StartsWith("Could not determine whether '", refused.Message, StringComparison.Ordinal);
             Assert.Contains("' is ignored: fatal: cannot use ", refused.Message, StringComparison.Ordinal);
             Assert.EndsWith(@"\excludes  as an exclude file.", refused.Message, StringComparison.Ordinal);
@@ -344,7 +344,7 @@ public sealed class ManagedIgnoreCheckTests
             token));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"git answered 'C:rules' for the excludes file read in '{temp.Path}', which is no whole path, read from wherever each program "
+            (HarnessExit.FileFailed, $"git answered 'C:rules' for the excludes file read in '{temp.Path}', which is no whole path, read from wherever each program "
                 + "reading it starts, so no place of it can be told; set core.excludesFile to one in a directory on a drive or a share whose names Windows "
                 + "keeps as they are spelt."),
             (refused.ExitCode, refused.Message));

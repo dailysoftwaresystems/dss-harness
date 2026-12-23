@@ -466,6 +466,13 @@ public interface IFileSystem
     /// <summary>Enumerates immediate subdirectories of <paramref name="path"/>.</summary>
     IEnumerable<string> EnumerateDirectories(string path);
 
+    /// <summary>The name of every entry of <paramref name="path"/>, by its listing alone: none is looked at, a link's end among them.</summary>
+    /// <param name="path">The directory.</param>
+    /// <exception cref="IOException">It could not be listed.</exception>
+    /// <exception cref="UnauthorizedAccessException">This process may not list it.</exception>
+    IEnumerable<string> EnumerateNames(string path)
+        => EnumerateFiles(path, recursive: false).Concat(EnumerateDirectories(path)).Select(entry => Path.GetFileName(entry)!);
+
     /// <summary>
     /// Opens a file for reading its bytes: the one way a file is read, a whole one included (<see cref="WholeFiles"/>).
     /// Streamed rather than read whole, because a tree sync hashes every file in a repository and holding one in memory

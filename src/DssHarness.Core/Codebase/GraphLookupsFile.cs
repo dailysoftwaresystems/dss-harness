@@ -127,6 +127,9 @@ internal sealed class GraphLookupsFile : IGraphLookups
     private readonly Func<string, bool> _mayRead;
     private readonly ConcurrentDictionary<string, FileExtract?> _extracts = new(StringComparer.Ordinal);
     private readonly ConcurrentDictionary<string, GraphFileSaid?> _said = new(StringComparer.Ordinal);
+
+    /// <summary>What each file holds that a question of the whole tree looks for: read once, where first asked.</summary>
+    private readonly Lazy<List<(string Path, GraphFileAnswers Answers)>> _answers;
     private readonly ConcurrentDictionary<int, GraphLookupsNode> _nodes = new();
     private readonly ConcurrentDictionary<int, GraphLookupsName> _names = new();
     private readonly ConcurrentDictionary<string, int> _numbers = new(StringComparer.Ordinal);
@@ -151,6 +154,7 @@ internal sealed class GraphLookupsFile : IGraphLookups
         ArgumentNullException.ThrowIfNull(kept);
         (Kept, _tables) = (kept, kept.Read);
         (_extract, _held, _unread, _mayRead) = (extract, held, unread, mayRead ?? (_ => true));
+        _answers = new(() => [.. _tables.Each(GraphLookupTables.Answers).Select(entry => (Encoding.UTF8.GetString(entry.Key), (GraphFileAnswers)entry.Value.Span[0]))], LazyThreadSafetyMode.PublicationOnly);
     }
 
     /// <summary>The files read.</summary>
@@ -209,6 +213,28 @@ internal sealed class GraphLookupsFile : IGraphLookups
         => Asked<IReadOnlySet<string>>(
             () => new SortedSet<string>(_extracts.Where(asked => asked.Value is null && _tables.Find(GraphLookupTables.Said, GraphTablesForm.Key(asked.Key)) is not null).Select(asked => asked.Key), StringComparer.Ordinal),
             held => held.Unheld);
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Answering(GraphFileAnswers asked) => Asked<IReadOnlyList<string>>(() => AnswersKept(asked), held => held.Answering(asked));
+
+    /// <inheritdoc/>
+    public GraphFileUnsaid Unsaid(string path) => Asked(() => UnsaidIn(path), held => held.Unsaid(path));
+
+    /// <summary>What the code of the file at <paramref name="path"/> leaves unsaid, as these files hold it.</summary>
+    /// <exception cref="InvalidDataException">A part of the lookups does not read.</exception>
+    internal GraphFileUnsaid UnsaidIn(string path) => _tables.Find(GraphLookupTables.Unsaid, GraphTablesForm.Key(path)) is { } value ? GraphFileUnsaid.Read(value) : GraphFileUnsaid.None;
+
+    /// <inheritdoc/>
+    public IReadOnlyList<string> Saying(string id) => Asked<IReadOnlyList<string>>(() => InOrder(FilesBy(GraphLookupTables.Saying, id)), held => held.Saying(id));
+
+    /// <summary>
+    /// The files, by path, that a telling of the generators of the tree's projects reads (<see cref="ICodeGraphResolver.TellsOfGenerators"/>), as
+    /// they were linked.
+    /// </summary>
+    /// <exception cref="InvalidDataException">A part of the lookups does not read.</exception>
+    internal IReadOnlyList<string> Generating() => AnswersKept(GraphFileAnswers.Generators);
+
+    private List<string> AnswersKept(GraphFileAnswers asked) => InOrder(_answers.Value.Where(file => (file.Answers & asked) != 0).Select(file => file.Path));
 
     /// <inheritdoc/>
     public IReadOnlyList<string> Untold => Asked<IReadOnlyList<string>>(() => [.. PathsIn(GraphLookupTables.Untold).Where(_mayRead)], held => held.Untold);
@@ -932,6 +958,15 @@ internal static class GraphLookupTables
     /// <summary>The files whose content is untold.</summary>
     public const string Untold = "untold";
 
+    /// <summary>What a file's extract holds that a question of the whole tree looks for (<see cref="GraphFileAnswers"/>); no entry of one that holds none.</summary>
+    public const string Answers = "answers";
+
+    /// <summary>What a file's code leaves unsaid of what it names (<see cref="GraphFileUnsaid"/>); no entry of one that leaves nothing.</summary>
+    public const string Unsaid = "unsaid";
+
+    /// <summary>The files that say of a node they do not declare what is asked of one (<see cref="GraphFileUnsaid.Foreign"/>), by that node.</summary>
+    public const string Saying = "saying";
+
     /// <summary>The files that hold a part of a key of the linker's, by its hash (<see cref="ILinkKept.Holding"/>).</summary>
     public const string Holds = "holds";
 
@@ -951,14 +986,14 @@ internal static class GraphLookupTables
     public static IReadOnlyList<string> All { get; } =
     [
         Handles, Nodes, Kinds, Names, Paths, Path, Qualified, Simple, Loose, Words, Weights, Declarations, Holding, Literals, Said,
-        Named, Naming, EdgesOfFile, EdgesOfNode, Reaching, Outside, OutsideNaming, OutsideAsked, Marks, Marking, Untold,
+        Named, Naming, EdgesOfFile, EdgesOfNode, Reaching, Outside, OutsideNaming, OutsideAsked, Marks, Marking, Untold, Answers, Unsaid, Saying,
         Holds, Reads, Through, Given,
     ];
 
     /// <summary>How the entries of <paramref name="table"/> in the files that lie one over another make the one that is read.</summary>
     public static GraphLayered LayeredAs(string table) => table switch
     {
-        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or Reaching or OutsideNaming or OutsideAsked or Marking or Holds or Reads or Through => GraphLayered.Numbers,
+        Handles or Kinds or Qualified or Simple or Loose or Words or Naming or Reaching or OutsideNaming or OutsideAsked or Marking or Saying or Holds or Reads or Through => GraphLayered.Numbers,
         Weights => GraphLayered.Count,
         _ => GraphLayered.Newest,
     };

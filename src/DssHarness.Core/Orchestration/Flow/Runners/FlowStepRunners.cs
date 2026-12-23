@@ -1,4 +1,5 @@
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 
@@ -204,7 +205,8 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <exception cref="HarnessException">
     /// The run is held in memory alone, with no repository to work in (<see cref="HarnessExit.InternalError"/>); or the
-    /// repository could not be loaded.
+    /// repository could not be loaded - unmeasured where git gave no answer or the system had no room to
+    /// start it (<see cref="Unanswered.Ending"/>), so the step is run again and never read as its work failing.
     /// </exception>
     public static Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOf(
         FlowStepRun run,
@@ -228,7 +230,8 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     /// <param name="cancellationToken">Cancels the load.</param>
     /// <exception cref="HarnessException">
     /// The run is held in memory alone, with no repository to work in (<see cref="HarnessExit.InternalError"/>); or the
-    /// repository could not be loaded.
+    /// repository could not be loaded - unmeasured where git gave no answer or the system had no room to
+    /// start it (<see cref="Unanswered.Ending"/>), so the step is run again and never read as its work failing.
     /// </exception>
     public static async Task<(FlowRunPlace Place, HarnessContext Context)> PlaceOf(
         FlowRunPlace? place,
@@ -239,8 +242,18 @@ public sealed class FlowStepRunners : IFlowStepRunner, IFlowStreamAccount
     {
         ArgumentNullException.ThrowIfNull(who);
 
-        return place is null
-            ? throw new HarnessException(HarnessExit.InternalError, $"{who()} of a run held in memory alone, which has no repository for it to work in")
-            : (place, await MainTree.LoadAsync(contextLoader, platform, place.Repository, cancellationToken).ConfigureAwait(false));
+        if (place is null)
+        {
+            throw new HarnessException(HarnessExit.InternalError, $"{who()} of a run held in memory alone, which has no repository for it to work in");
+        }
+
+        try
+        {
+            return (place, await MainTree.LoadAsync(contextLoader, platform, place.Repository, cancellationToken).ConfigureAwait(false));
+        }
+        catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        {
+            throw ending;
+        }
     }
 }

@@ -229,11 +229,11 @@ public sealed class KeptResults(IFileSystem fileSystem, string stepDirectory, Ke
 
         if (digest is null)
         {
-            fileSystem.DeleteFile(Results.DigestKept.FileOf(place));
+            FileHolds.RemoveRecord(fileSystem, Results.DigestKept.FileOf(place));
 
             if (log is null)
             {
-                fileSystem.DeleteFile(place);
+                FileHolds.RemoveRecord(fileSystem, place);
                 return;
             }
         }

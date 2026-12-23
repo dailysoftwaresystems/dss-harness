@@ -1,6 +1,4 @@
 using System.Runtime.Versioning;
-using System.Security.AccessControl;
-using System.Security.Principal;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Hosts;
@@ -885,28 +883,15 @@ public sealed class HiddenPlacesTests
         Assert.SkipUnless(shortName.Contains('~', StringComparison.Ordinal), "This volume makes no short names.");
 
         var places = new HiddenPlaces(new HarnessFactory().FileSystem, WindowsDouble.Disks(), [new IsolatedPath(secrets, Directory: true)]);
-        using var identity = WindowsIdentity.GetCurrent();
-        var unlisted = new FileSystemAccessRule(identity.User!, FileSystemRights.ListDirectory, AccessControlType.Deny);
-        var directory = new DirectoryInfo(closed);
-        var security = directory.GetAccessControl();
 
         // Each name of the hidden place told before the directory is closed to a listing.
         Assert.Equal(secrets, places.Holding(secrets));
 
-        security.AddAccessRule(unlisted);
-        directory.SetAccessControl(security);
+        using var unlisted = TestLinks.Unlisted(closed);
 
-        try
-        {
-            Assert.Throws<UnauthorizedAccessException>(() => Directory.GetFileSystemEntries(closed));
-            Assert.Equal((Path.Combine(closed, shortName, "key.env"), true), Led(places, Path.Combine(closed, shortName, "key.env")));
-            Assert.Equal((Path.Combine(closed, "plain", "x"), false), Led(places, Path.Combine(closed, "plain", "x")));
-        }
-        finally
-        {
-            security.RemoveAccessRule(unlisted);
-            directory.SetAccessControl(security);
-        }
+        Assert.SkipWhen(unlisted is null, "This user lists a directory past its permissions.");
+        Assert.Equal((Path.Combine(closed, shortName, "key.env"), true), Led(places, Path.Combine(closed, shortName, "key.env")));
+        Assert.Equal((Path.Combine(closed, "plain", "x"), false), Led(places, Path.Combine(closed, "plain", "x")));
     }
 
     /// <summary>
@@ -943,6 +928,12 @@ public sealed class HiddenPlacesTests
         Assert.Equal(temp.Combine("a"), round.Holding(temp.Combine("a", "key.env")));
         Assert.Equal((temp.Combine("a"), true), Led(round, temp.Combine("a"), itself: true));
         Assert.Equal((temp.Combine("a", "x"), true), Led(round, temp.Combine("a", "x")));
+
+        // It opens nothing for anyone, so where it is is told: no launch is refused for it.
+        var spelt = new PlaceSpellings(real, WindowsDouble.Disks()).Of(new IsolatedPath(temp.Combine("a"), Directory: true));
+
+        Assert.Null(spelt.Untold);
+        Assert.Contains(spelt.Places, place => place.Path == temp.Combine("a"));
     }
 
     /// <summary>

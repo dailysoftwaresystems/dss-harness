@@ -230,12 +230,18 @@ public sealed class BuildOutputsFill(IBuildOutputsReader reader, IConfigStore co
         {
             var of = known.Of(project.Name);
 
-            if (!of.ModelAsked && Missing(config, project, of) is { Count: > 0 } systems)
+            if ((!of.ModelAsked || of.Proposed is not null) && Missing(config, project, of) is { Count: > 0 } systems)
             {
-                // Said before it is asked: a call cut off is not paid for twice.
-                known = known.With(of with { ModelAsked = true });
-                Keep(layout, known);
-                known = known.With(await FoundAsync(run, place, context, layout, config, project, known.Of(project.Name), systems, cancellationToken).ConfigureAwait(false));
+                if (!of.ModelAsked)
+                {
+                    // Said before it is asked, and what it answers before that is checked: neither is paid for twice.
+                    known = known.With(of with { ModelAsked = true });
+                    Keep(layout, known);
+                    known = known.With(await AskedAsync(run, place, context, layout, config, project, known.Of(project.Name), systems, cancellationToken).ConfigureAwait(false));
+                    Keep(layout, known);
+                }
+
+                known = known.With(await FoundAsync(place, config, known.Of(project.Name), systems, cancellationToken).ConfigureAwait(false));
                 Keep(layout, known);
             }
         }
@@ -273,29 +279,47 @@ public sealed class BuildOutputsFill(IBuildOutputsReader reader, IConfigStore co
         return Asks(run, Question(run, known.Of(left.Name), asks.System, problem, written), FlowQuestions.OptionsOf(FlowQuestions.BuildOutputs, run.Step)) with { AskedBy = askers };
     }
 
-    /// <summary>What the model finds of <paramref name="project"/>, each file it names kept where it holds and dropped, saying why, where it does not.</summary>
-    private async Task<BuildOutputsOfProject> FoundAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, HarnessConfig config, ProjectConfig project, BuildOutputsOfProject of, IReadOnlyList<string> systems, CancellationToken cancellationToken)
+    /// <summary>The systems among <paramref name="systems"/> a model may be asked of, and those whose list holds no file it could be believed on: one the build tool says the build makes, and that build wrote.</summary>
+    private (List<string> Readable, List<string> Barren) Askable(BuildOutputsOfProject of, IReadOnlyList<string> systems)
     {
-        // Only a file its build tool says the build makes, and that build wrote, is taken on a model's word: where a list holds
-        // none, there is nothing to ask a model of there.
         var barren = systems.Where(system => ListOf(of, system) is { } listed && !FilesOf(listed).Any(file => file.Witnesses)).ToList();
-        List<string> readable = [.. systems.Except(barren)];
+
+        return ([.. systems.Except(barren)], barren);
+    }
+
+    /// <summary>What the model answers of <paramref name="project"/>, unchecked; asked of nothing where there is nothing to ask of.</summary>
+    private async Task<BuildOutputsOfProject> AskedAsync(FlowStepRun run, FlowRunPlace place, HarnessContext context, OrchestratorLayout layout, HarnessConfig config, ProjectConfig project, BuildOutputsOfProject of, IReadOnlyList<string> systems, CancellationToken cancellationToken)
+    {
+        var readable = Askable(of, systems).Readable;
+
+        return of with
+        {
+            Proposed = readable.Count == 0
+                ? new BuildOutputsProposal([])
+                : await reader.ReadAsync(
+                    new BuildOutputsAsk(
+                        run,
+                        context with { Config = config },
+                        layout,
+                        place.Definition.HandoffSeconds,
+                        project,
+                        [.. readable.Select(system => new BuildOutputsSystem(system, ListOf(of, system) is { } listed ? [.. FilesOf(listed).Where(file => file.Witnesses)] : null))]),
+                    cancellationToken).ConfigureAwait(false),
+        };
+    }
+
+    /// <summary>What the model's answer finds, each file it names kept where it holds and dropped, saying why, where it does not.</summary>
+    private async Task<BuildOutputsOfProject> FoundAsync(FlowRunPlace place, HarnessConfig config, BuildOutputsOfProject of, IReadOnlyList<string> systems, CancellationToken cancellationToken)
+    {
+        var proposal = of.Proposed!;
+        var (readable, barren) = Askable(of, systems);
         List<string> dropped = [.. barren.Select(system => $"no file the build left on {system} is one its build tool says it makes and it wrote")];
+        of = of with { Proposed = null };
 
         if (readable.Count == 0)
         {
             return of with { Unfound = ReportText.Apart(dropped) };
         }
-
-        var proposal = await reader.ReadAsync(
-            new BuildOutputsAsk(
-                run,
-                context with { Config = config },
-                layout,
-                place.Definition.HandoffSeconds,
-                project,
-                [.. readable.Select(system => new BuildOutputsSystem(system, ListOf(of, system) is { } listed ? [.. FilesOf(listed).Where(file => file.Witnesses)] : null))]),
-            cancellationToken).ConfigureAwait(false);
 
         if (proposal.NotObtained is { } why)
         {

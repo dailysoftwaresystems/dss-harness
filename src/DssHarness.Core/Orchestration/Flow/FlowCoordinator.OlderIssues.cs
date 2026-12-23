@@ -246,7 +246,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>
     /// Keeps the plan made of the issue <paramref name="triage"/> holds: the issue is listed with it, saying who asked for it,
-    /// and the run's end waits for it no more. Nothing where a repeat that stopped a step had the issue fixed meanwhile, or it is kept already. Whether it was kept now.
+    /// the run's end waits for it no more, and a step it stopped runs again where another issue that stopped that step was fixed. Nothing where a repeat that stopped a step had the issue fixed meanwhile, or it is kept already. Whether it was kept now.
     /// </summary>
     /// <param name="triage">The triage, answered <c>plan</c>.</param>
     /// <param name="plan">The plan's file; null where none was made.</param>
@@ -307,9 +307,9 @@ public sealed partial class FlowCoordinator
             : string.Empty;
 
     /// <summary>
-    /// What follows a triage's end, however it ended: one that answered fix gives its issue to the recovery, and a reporter
-    /// whose last stopping issue it settled runs again - neither where the write of that end failed (<see cref="EndsHere"/>):
-    /// both are then owed by the records, and the session that takes the run up decides them on what the disk holds.
+    /// What follows a triage's end: one that answered fix gives its issue to the recovery - not where the write of that end failed
+    /// (<see cref="EndsHere"/>): it is then owed by the records, and the session that takes the run up decides it on what the disk
+    /// holds. A step whose last stopping issue it settled runs again by its own rule (<see cref="RunTheReportersAgain"/>).
     /// </summary>
     private void AfterTheTriage(FlowInstance triage)
     {
@@ -321,12 +321,8 @@ public sealed partial class FlowCoordinator
         if (triage.State == FlowInstanceState.Done && CourseOf(triage) == "fix")
         {
             // A triage that answered fix gives its issue to the recovery, its end recorded.
-            FixOf(triage);
+            FixUnlessItStands(triage);
         }
-
-        // Where it settled the last issue that stops its reporter - or that stops the reporter of a duplicate of it, which
-        // what it decides settles too - and a fix of another was done, that reporter runs again now, once.
-        RunTheReportersAgain([triage]);
     }
 
     /// <summary>
@@ -424,7 +420,7 @@ public sealed partial class FlowCoordinator
         if (!EndsHere && !given)
         {
             // Else its fix is owed by its record, where that was written; and where not, the repeat's own has it settled again.
-            FixOf(taken);
+            FixOf(FixLeave.Unasked(taken, FixLeave.For.AnotherOfTheIssue));
         }
 
         return true;
@@ -460,6 +456,20 @@ public sealed partial class FlowCoordinator
     /// <param name="owed">What is left of the next round's.</param>
     private string? TakenBack(FlowInstance triage, KeptEntries<PreExistingIssue> listed, KeptEntries<FlowNextIssue> owed)
     {
+        // One put off is looked for in the next round's alone, and any other in the list alone: a later triage of the same report,
+        // whose words are the same, may have an entry in the other.
+        if (TextOf(triage.Output![WasCourse]) == "next")
+        {
+            var next = owed.Take(NextIssueOf(triage));
+
+            if (next is { SettledBy: null })
+            {
+                PutNextIssue(next with { SettledBy = triage.Id });
+            }
+
+            return next?.Id;
+        }
+
         var issue = IssueOf(triage);
 
         if (listed.Take(issue) is { } open)
@@ -473,17 +483,7 @@ public sealed partial class FlowCoordinator
             return decided.Id;
         }
 
-        if (owed.Take(NextIssueOf(triage)) is not { } next)
-        {
-            return null;
-        }
-
-        if (next.SettledBy is null)
-        {
-            PutNextIssue(next with { SettledBy = triage.Id });
-        }
-
-        return next.Id;
+        return null;
     }
 
     /// <summary>The entries of one of the run's files as a session matches the triages' answers to them, each taken once and found in a look.</summary>
@@ -558,7 +558,7 @@ public sealed partial class FlowCoordinator
 
     /// <summary>What an issue sent to fix is in the run's tally until a visit of its fix is done.</summary>
     private static PreExistingTally BeingFixedTally(FlowInstance triage)
-        => new(triage.Spelling, "being fixed", $"{TitleOf(triage)} ({WhereOf(triage)})", triage);
+        => new(triage.Spelling, BeingFixed, $"{TitleOf(triage)} ({WhereOf(triage)})", triage);
 
     /// <summary>
     /// The top level's steps that send the run's work on - a commit, a push, a pull request - after the step that takes the
@@ -597,7 +597,7 @@ public sealed partial class FlowCoordinator
     /// <summary>What the workarounds the run built leave of their issues that no step filed yet: what the step that takes the run's issues is handed. None where the repository keeps no issues: the run's own list holds them.</summary>
     private List<FlowIssueToFile> IssuesToFile()
         => !_runnerFacts.KeepsIssues ? [] : [.. Core.Work.Each(_tally)
-            .Where(entry => entry is { State: "fixed", Triage: { } triage } && IsWorkaround(triage) && triage.Output![FiledAs] is null)
+            .Where(entry => entry.Triage is { } triage && IsWorkaround(triage) && Chains.StandingOf(triage).Done.Count > 0 && triage.Output![FiledAs] is null)
             .Select(entry => ToFileOf(entry.Id, entry.Triage!.Output!))];
 
     /// <summary>What the workaround <paramref name="answer"/>, a triage's, gives leaves of the issue <paramref name="id"/>, as it is filed.</summary>

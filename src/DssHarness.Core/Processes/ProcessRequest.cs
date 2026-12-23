@@ -33,6 +33,18 @@ public sealed record ProcessRequest
     public ProgramDirectories ProgramDirectories { get; init; } = ProgramDirectories.None;
 
     /// <summary>
+    /// Whether this is a question the runner asks of git before a start beneath a worktrees root (<see cref="Git.GitCeilings"/>): started as it is, with nothing
+    /// asked before it in turn.
+    /// </summary>
+    internal bool AskedBeforeAStart { get; init; }
+
+    /// <summary>
+    /// Whether this is a git that makes a repository in the very directory it starts in: beneath a worktrees root git cannot be told of, it is asked nothing before it
+    /// (<see cref="Git.GitCeilings"/>), for none is there to be found yet, and it goes up to none.
+    /// </summary>
+    internal bool MakesItsRepository { get; init; }
+
+    /// <summary>
     /// What is written to the child's standard input - text, or what a writer writes as it makes it - which is then closed
     /// so the child sees its end; <see langword="null"/> gives it an input that ends at once. A child is never connected
     /// to this process's own input.

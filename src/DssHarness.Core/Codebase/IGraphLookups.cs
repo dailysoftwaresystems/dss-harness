@@ -146,6 +146,19 @@ internal interface IGraphLookups
     /// <summary>The files given to no implementation that one the graph uses claims, by path: what they hold is untold.</summary>
     IReadOnlyList<string> Untold { get; }
 
+    /// <summary>
+    /// The files, by path, whose extract holds <paramref name="asked"/> - one of what the lookups keep of each file but what its resolver alone
+    /// tells (<see cref="GraphLookupsFile.Generating"/>): what a question of the whole tree reads, and no other file.
+    /// </summary>
+    /// <param name="asked">What the question looks for.</param>
+    IReadOnlyList<string> Answering(GraphFileAnswers asked);
+
+    /// <summary>What the code of the file at <paramref name="path"/> leaves unsaid of what it names (<see cref="GraphFileUnsaid"/>).</summary>
+    GraphFileUnsaid Unsaid(string path);
+
+    /// <summary>The files, by path, that say what is asked of the node <paramref name="id"/> names and declare it not (<see cref="GraphFileUnsaid.Foreign"/>).</summary>
+    IReadOnlyList<string> Saying(string id);
+
     /// <summary>The marks the link put in the file at <paramref name="path"/>: a name its resolver bound to a declaration of the repository no file of the graph holds.</summary>
     IReadOnlyList<ExtractDynamic> Unplaced(string path);
 

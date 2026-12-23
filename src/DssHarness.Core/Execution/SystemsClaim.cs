@@ -242,7 +242,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
             }
 
             // Nothing tells its hold, so it goes by its name, under this system's mutex of the record.
-            _fileSystem.DeleteFile(claim);
+            FileHolds.RemoveRecord(_fileSystem, claim);
             told(Removal(claim, path, whose));
         }
     }
@@ -285,7 +285,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
         // This system's mutex of the record is held (Take is given its hold), so no other maker of this system makes this
         // temporary now, and the other system's is named apart: one standing was left by a maker of this
         // system that ended making it - off Windows, where the system does not remove it - and goes before the claim is made.
-        _fileSystem.DeleteFile(making);
+        FileHolds.RemoveRecord(_fileSystem, making);
 
         // One as long as the other, blanks after the shorter: the one is written over the other.
         return _fileSystem.CreateNew(claim, Filled(untold, told.Length), making, Filled(told, untold.Length));
@@ -459,7 +459,7 @@ public sealed class SystemsClaim(IFileSystem fileSystem, IProcessIdentity identi
 
             if (identity.IsThisProcess(holder))
             {
-                fileSystem.DeleteFile(claim);
+                FileHolds.RemoveRecord(fileSystem, claim);
                 return null;
             }
 

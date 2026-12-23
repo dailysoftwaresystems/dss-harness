@@ -46,6 +46,14 @@ public sealed record CommandOutcome(int ExitCode, string Message, IReadOnlyList<
     public OutcomeCause Cause { get; init; }
 
     /// <summary>
+    /// Whether a question the harness asked git for itself failed and made this answer, nothing else
+    /// (<see cref="HarnessException.GitFailed"/>, for an answer that is not raised): carried on by each answer composed from
+    /// it and by the refusal made of it (<see cref="KnownCauses.RefusalOf"/>), so work that can be tried again asks this,
+    /// never the code. Set by the maker of git's failure (<see cref="Git.GitFailure.Answer"/>) and from an end that says it.
+    /// </summary>
+    public bool GitFailed { get; internal init; }
+
+    /// <summary>
     /// The stop part way this answer was made from, where a place the walk could not see past made it: its code - the
     /// answer's own, read off it (<see cref="ExitCode"/>), the one source of it, so an answer given another code after it
     /// was made carries its stop at that code, never the one it was made with - the words of the end that stopped the work

@@ -320,7 +320,7 @@ internal static class CodebaseCodeChanges
             // The file that holds a node of no compiler's binding; null for any other, and for one whose own code changed.
             string? Unbound(string id)
                 => !changed.Contains(id) && now.KindOfNode(id) is not null && (CodeGraphIds.PathOf(id) ?? now.PartsOf(id).Select(part => part.Path).FirstOrDefault()) is { } path
-                    && !compiled.Contains(path) && now.ExtractOf(path) is { Bound: false } ? path : null;
+                    && !compiled.Contains(path) && now.BoundOf(path) == false ? path : null;
 
             // What a file's top does, by its own node or its module's, is the file's.
             void Rebinds(string id, string path)

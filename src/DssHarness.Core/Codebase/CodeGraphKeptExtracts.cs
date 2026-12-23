@@ -12,10 +12,13 @@ internal sealed class CodeGraphKeptExtracts(Func<string, string, FileExtract> re
     private readonly ConcurrentQueue<CodeGraphKeptExtract> _held = new();
     private readonly SharedTexts _texts = new();
 
-    /// <summary>The extract of the file at <paramref name="path"/> kept by <paramref name="name"/>, <paramref name="extract"/> where it is at hand.</summary>
-    public CodeGraphKeptExtract Of(string path, string name, FileExtract? extract = null)
+    /// <summary>
+    /// The extract of the file at <paramref name="path"/> kept by <paramref name="name"/>, <paramref name="extract"/> where it is at hand; one not yet made is
+    /// made by <paramref name="make"/>, which keeps it, where it is first asked.
+    /// </summary>
+    public CodeGraphKeptExtract Of(string path, string name, FileExtract? extract = null, Func<FileExtract>? make = null)
     {
-        var kept = new CodeGraphKeptExtract(this, path, name);
+        var kept = new CodeGraphKeptExtract(this, path, name, make);
 
         if (extract is not null)
         {
@@ -37,7 +40,7 @@ internal sealed class CodeGraphKeptExtracts(Func<string, string, FileExtract> re
         _texts.Clear();
     }
 
-    internal FileExtract Read(CodeGraphKeptExtract kept) => read(kept.Path, kept.Name);
+    internal FileExtract Read(CodeGraphKeptExtract kept, Func<FileExtract>? make) => make is null ? read(kept.Path, kept.Name) : make();
 
     /// <summary>Holds <paramref name="extract"/> as <paramref name="kept"/>'s until they are let go, each text of it the one held for it.</summary>
     internal FileExtract Holds(CodeGraphKeptExtract kept, FileExtract extract)
@@ -52,7 +55,8 @@ internal sealed class CodeGraphKeptExtracts(Func<string, string, FileExtract> re
 /// <param name="of">Those it is among.</param>
 /// <param name="path">The file's path.</param>
 /// <param name="name">What it is kept by.</param>
-internal sealed class CodeGraphKeptExtract(CodeGraphKeptExtracts of, string path, string name)
+/// <param name="make">Makes it, and keeps it on the disk, where it is asked before it was; null where it is there.</param>
+internal sealed class CodeGraphKeptExtract(CodeGraphKeptExtracts of, string path, string name, Func<FileExtract>? make)
 {
     private readonly Lock _reading = new();
     private FileExtract? _extract;
@@ -80,7 +84,7 @@ internal sealed class CodeGraphKeptExtract(CodeGraphKeptExtracts of, string path
                     return now;
                 }
 
-                var made = of.Holds(this, of.Read(this));
+                var made = of.Holds(this, of.Read(this, make));
                 Volatile.Write(ref _extract, made);
                 return made;
             }

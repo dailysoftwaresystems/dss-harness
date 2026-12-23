@@ -7,7 +7,9 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// When a step that ended incomplete is run again, and how long it waits first: the plan's retry table, a pure
 /// function of the ending and the attempt - one owner, beside the coordinator that waits by it. Each row's own waits
 /// are the most a step is given: <c>retries</c> and the workflow's <c>maxRetries</c> can shorten a row and never
-/// lengthen it, and a reasoning step is never retried at step level at all, for its client owns its transient errors.
+/// lengthen it, and a reasoning step is never retried at step level at all, for its client owns its transient errors - save
+/// one nothing of which began (<see cref="FlowStepResult.NothingBegan"/>), its client never asked. One that goes on with an
+/// answer waits by the same row within its attempt, the wait the engine's (<see cref="FlowStepAttempt.GoesOn"/>).
 /// </summary>
 /// <remarks>
 /// <para>
@@ -62,7 +64,7 @@ public static class FlowRetry
             // Incomplete: again at once, then after 5 s, 10 s.
             HarnessExit.Incomplete => [TimeSpan.Zero, TimeSpan.FromSeconds(5), TimeSpan.FromSeconds(10)],
 
-            // A leg's inputs moved or could not be measured: after 10 s, 30 s, 60 s - the tree settles.
+            // A leg's inputs moved or could not be measured, or the machine did not answer (Unanswered): after 10 s, 30 s, 60 s - the tree settles.
             LegExit.InputsMoved => [TimeSpan.FromSeconds(10), TimeSpan.FromSeconds(30), TimeSpan.FromSeconds(60)],
 
             // A build directory another process used, or a leg not admitted: after 30 s, 60 s, 120 s.

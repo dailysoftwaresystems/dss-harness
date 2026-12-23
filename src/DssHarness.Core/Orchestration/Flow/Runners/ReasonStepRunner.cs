@@ -15,6 +15,7 @@ using DssHarness.Core.Json;
 using DssHarness.Core.Orchestration;
 using DssHarness.Core.Output;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
@@ -159,10 +160,61 @@ public sealed class ReasonStepRunner(
     /// </summary>
     /// <param name="run">The step, the instance, the run it belongs to and what the engine read for it.</param>
     /// <param name="cancellationToken">Stops the work.</param>
+    /// <remarks>
+    /// What the machine does not answer before a launch of the attempt begins - git, or a program it has no room to start -
+    /// is tried again by the engine, which waits as the retry table says and keeps the wait in the run's records: a runner
+    /// waits nowhere. Where no launch of the attempt ever began it is a new attempt (<see cref="FlowStepResult.NothingBegan"/>).
+    /// An attempt that goes on with an answer has its conversation, which a new attempt would begin again and pay again: the
+    /// engine runs the same one (<see cref="FlowStepResult.GoesOn"/>).
+    /// </remarks>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
 
+        var launched = new Launched();
+        FlowStepResult result;
+
+        try
+        {
+            result = await RunAskedAsync(run, launched, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception raised) when (!launched.Began && (KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is { } ending)
+        {
+            result = FlowStepResult.Refused(ending);
+        }
+
+        return launched.Began || !result.NotAnswered ? result
+            : run.Answers.Any(given => given.Attempt == run.Attempt) ? result with { GoesOn = true }
+            : result with { NothingBegan = true };
+    }
+
+    /// <summary>
+    /// Names this attempt in the record of <paramref name="agent"/> as the one its tree stands for, once a launch began on the
+    /// message that says it was brought there again. Where the record cannot be read or written the work it answered stands,
+    /// and what comes of it is said here.
+    /// </summary>
+    private void Told(OrchestratorLayout layout, string agent, FlowStepRun run)
+    {
+        try
+        {
+            store.UpdateAgent(layout, agent, current => current with { ReadiedFor = CreateAgentRunner.ReadiedFor(run) });
+        }
+        catch (Exception unwritten) when (KnownCauses.Unplaced(unwritten))
+        {
+            harnessOutput.Warn(Type, $"'{run.Spelling}': that the tree of its agent '{agent}' stands for this attempt could not be written, so another answer in it brings the tree there again: {ReportText.Sentence(unwritten.Message)}");
+        }
+    }
+
+    /// <summary>Whether a launch of the attempt began in one run of it.</summary>
+    private sealed class Launched
+    {
+        /// <summary>One began: its client was asked, and what the run ends in is its own.</summary>
+        public bool Began { get; set; }
+    }
+
+    /// <summary>The step's work, once (<see cref="RunAsync"/>).</summary>
+    private async Task<FlowStepResult> RunAskedAsync(FlowStepRun run, Launched launched, CancellationToken cancellationToken)
+    {
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
         var files = WorkflowNamedFiles.OfRun(fileSystem, platform.PathComparison, layout);
@@ -219,7 +271,7 @@ public sealed class ReasonStepRunner(
         {
             var stoodAt = agentRecord.Base;
 
-            if (await create.ReadyAsync(run, agent, cancellationToken).ConfigureAwait(false) is { } unready)
+            if (await create.ReadyAsync(run, agent, named: goingOn is null, cancellationToken).ConfigureAwait(false) is { } unready)
             {
                 return unready;
             }
@@ -228,10 +280,12 @@ public sealed class ReasonStepRunner(
 
             // Whether the files are still those the work before read: an attempt after the first is never sure of it, for the
             // one before it may have been cut off once it had moved them.
-            movedTo = run.Attempt > 1 || !string.Equals(stoodAt, agentRecord.Base, StringComparison.Ordinal) ? agentRecord.Base : null;
+            movedTo = goingOn is not null || run.Attempt > 1 || !string.Equals(stoodAt, agentRecord.Base, StringComparison.Ordinal) ? agentRecord.Base : null;
 
             if (goingOn is not null)
             {
+                // Its record names nobody until a launch began on the message that says so (Told): a try the machine did not
+                // answer before that, in whichever session, brings the tree again and says it again.
                 broughtAgain = TreeBroughtAgain(run.Step.Commit, agentRecord.Base!);
             }
         }
@@ -345,7 +399,7 @@ public sealed class ReasonStepRunner(
         }
         catch (HarnessException untold) when (KnownCauses.Answerable(untold))
         {
-            return FlowStepResult.Refused(untold, $"'{run.Spelling}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {ReportText.Sentence(untold.Message)}");
+            return FlowStepResult.Refused(Unanswered.Ending(untold) ?? untold, $"'{run.Spelling}' does not start: what its worktree held untracked as the step began cannot be told, so nothing the step makes could be told apart: {ReportText.Sentence(untold.Message)}");
         }
 
         // The operating system's isolation the launch runs under, decided before anything of the step is handed over: a
@@ -696,8 +750,10 @@ public sealed class ReasonStepRunner(
         {
             // A stop, the step's time limit, a handoff past its bound, a refusal, a defect: what the run raised is answered
             // here, as the engine answers what a runner raises, for what its attempt made before it to go with it.
-            raised = ex;
+            raised = counter.Began ? ex : Unanswered.Ending(ex) ?? ex;
         }
+
+        launched.Began = counter.Began;
 
         if (run.Handoff is not null && counter.Began)
         {
@@ -712,6 +768,11 @@ public sealed class ReasonStepRunner(
             // A launch began on the prompt whose first message holds what plan updates told this work: the engine records
             // them told the step in a prompt, on its loop - never where no launch began, for no prompt was sent then.
             run.Events.PlanToldTaken();
+        }
+
+        if (counter.Began && broughtAgain is not null)
+        {
+            Told(layout, agent, run);
         }
 
         // The step's graph, where it was given one, ends with the step, whatever its run came to: its working set written

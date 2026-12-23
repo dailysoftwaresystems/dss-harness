@@ -62,7 +62,7 @@ public sealed class GitLocalVariablesTests
 
         var refused = await Assert.ThrowsAsync<HarnessException>(() => variables.NamesAsync(UnreachedSaid.Nowhere, cancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             "git could not name the variables it reads a repository from ('git rev-parse --local-env-vars': its answer did not name GIT_DIR), "
             + "so nothing was run: a git command started with one of them set could answer for a repository nobody named.",

@@ -343,8 +343,7 @@ public sealed class SyncExclusions
                 // Unreadable is not clean. A status that failed says nothing about whether the rule
                 // still covers the path, and reporting it as covered is the answer that hides a
                 // build tree becoming committable.
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"Whether git still ignores '{path}' could not be established: {status.FailureSentence}");
             }
 

@@ -145,6 +145,7 @@ public sealed class CSharpGenerators(IFileSystem fileSystem, string? installatio
     /// what the record was made of, which keys what its telling reads outside the tree; null where no record tells any.
     /// </param>
     /// <param name="position">The position among the records seen to move this telling is made at (<see cref="CSharpGeneratorsTold.At"/>): 0, before any, where none is kept.</param>
+    /// <param name="telling">The files that may be any of what a telling reads (<see cref="CodeGraphGenerating.Telling"/>), which one of every project looks at; null to look at each.</param>
     public CSharpGeneratorsTold Of(
         string root,
         CSharpGeneratorsTold? told,
@@ -152,7 +153,8 @@ public sealed class CSharpGenerators(IFileSystem fileSystem, string? installatio
         IReadOnlyCollection<string> changed,
         IReadOnlyCollection<string>? moved,
         Func<string, (bool Told, string? Assets, string? Record)>? restores = null,
-        long position = 0)
+        long position = 0,
+        IReadOnlyCollection<string>? telling = null)
     {
         ArgumentNullException.ThrowIfNull(root);
         ArgumentNullException.ThrowIfNull(files);
@@ -163,7 +165,7 @@ public sealed class CSharpGenerators(IFileSystem fileSystem, string? installatio
         var given = new Dictionary<string, CodeGraphFile>(StringComparer.Ordinal);
         var every = told is null;
 
-        foreach (var path in told is null ? files.Keys : changed)
+        foreach (var path in told is null ? telling ?? files.Keys : changed)
         {
             Work.Step();
 

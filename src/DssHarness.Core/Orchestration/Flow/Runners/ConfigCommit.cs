@@ -124,7 +124,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         if (status.FirstOrDefault(OfTheFile) is not { } entry)
         {
             // Committed before the stop, or never written.
-            fileSystem.DeleteFile(layout.ConfigWriteFile);
+            FileHolds.RemoveRecord(fileSystem, layout.ConfigWriteFile);
             return (null, null);
         }
 
@@ -134,7 +134,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         {
             // Put back, or never written, while the index alone holds it.
             await UnstagedAsync(main).ConfigureAwait(false);
-            fileSystem.DeleteFile(layout.ConfigWriteFile);
+            FileHolds.RemoveRecord(fileSystem, layout.ConfigWriteFile);
             return (null, null);
         }
 
@@ -220,7 +220,7 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         {
             // Stopped, or failed, with nothing to say it by: put back where nothing was committed, and else left for the
             // run's next step to settle, which reads what the run kept of the write.
-            if (!settled && string.Equals(await git.ResolveCommitAsync(main, "HEAD", CancellationToken.None).ConfigureAwait(false), head, StringComparison.Ordinal)
+            if (!settled && await StandsAtAsync(main, head).ConfigureAwait(false)
                 && await PutBackAsync(main, file, write).ConfigureAwait(false))
             {
                 Settle();
@@ -230,10 +230,26 @@ internal sealed class ConfigCommit(IConfigStore configs, IGitClient git, IGitPub
         void Settle()
         {
             settled = true;
-            fileSystem.DeleteFile(layout.ConfigWriteFile);
+            FileHolds.RemoveRecord(fileSystem, layout.ConfigWriteFile);
         }
 
         static string Left(bool putBack) => putBack ? "was put back as it was" : "was left as it stands, for it was changed while the commit was made";
+    }
+
+    /// <summary>
+    /// Whether the main checkout stands at <paramref name="head"/> still, so nothing was committed: no where git does not say,
+    /// for a commit may have been made, and the write is then left for the step's next run to settle - what ended it stands.
+    /// </summary>
+    private async Task<bool> StandsAtAsync(string main, string? head)
+    {
+        try
+        {
+            return string.Equals(await git.ResolveCommitAsync(main, "HEAD", CancellationToken.None).ConfigureAwait(false), head, StringComparison.Ordinal);
+        }
+        catch (Exception unread) when (KnownCauses.Answerable(unread) || unread is Processes.ProgramStartException)
+        {
+            return false;
+        }
     }
 
     /// <summary>

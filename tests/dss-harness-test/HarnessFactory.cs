@@ -61,7 +61,7 @@ public sealed class HarnessFactory
         ConfigStore = new JsonConfigStore(FileSystem);
         GitIgnoreManager = new GitIgnoreManager(FileSystem);
         ProjectDetector = new ProjectDetector(FileSystem);
-        VerifyGitService = new VerifyGitService(GitClient);
+        VerifyGitService = new VerifyGitService(GitClient, RepositoryLocator, ConfigStore, FileSystem, Output);
 
         PathBudget = new PathBudget(Platform);
         ProcessContext = new FixedProcessContext();

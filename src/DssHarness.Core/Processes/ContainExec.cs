@@ -321,6 +321,25 @@ public static class ContainExec
         return new StartHeard(placed, null, 0, started) { Program = program };
     }
 
+    /// <summary>
+    /// The system's error of a step that died for want of memory before it could say anything on its channel, or
+    /// <see langword="null"/> where it ended of anything else: read from the code Windows ends such a process with - no memory
+    /// (0xC0000017), the commit limit (0xC000012D), no quota (0xC0000044) - and, on every system, from what the runtime
+    /// writes as it cannot begin or go on without memory: its own error for that, 0x8007000E, or "Out of memory".
+    /// </summary>
+    /// <param name="exitCode">The code the step ended with.</param>
+    /// <param name="said">The first line of its error stream.</param>
+    internal static Win32Exception? NoMemory(int exitCode, string said)
+    {
+        ArgumentNullException.ThrowIfNull(said);
+
+        return (OperatingSystem.IsWindows() && unchecked((uint)exitCode) is 0xC0000017 or 0xC000012D or 0xC0000044 or 0x8007000E)
+            || said.Contains("0x8007000E", StringComparison.OrdinalIgnoreCase)
+            || said.StartsWith("Out of memory", StringComparison.OrdinalIgnoreCase)
+            ? new Win32Exception(OperatingSystem.IsWindows() ? 14 : 12)
+            : null;
+    }
+
     /// <summary>What the step was doing at <paramref name="stage"/>, as a sentence that says it could not names it.</summary>
     internal static string Doing(Stage stage) => stage switch
     {

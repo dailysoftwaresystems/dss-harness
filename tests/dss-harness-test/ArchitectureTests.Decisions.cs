@@ -19,9 +19,9 @@ public sealed partial class ArchitectureTests
     private static readonly string[] Decisions =
     [
         "ApplyPolicy", "ApplyRedirect", "Carry", "CarryTheStop", "CarryWhatWasHeld", "Decide", "DecideRedirect", "DecideRedirectOf", "DecideTheThen",
-        "DrainPendingFixes", "EndAtTheDecision", "EndGroup", "EndGroups", "EndLoop", "FixOf", "GiveUpWhatNothingPlans", "GoOnFromTheRecovery",
+        "DrainPendingFixes", "EndAtTheDecision", "EndGroup", "EndGroups", "EndLoop", "FixOf", "FixUnlessItStands", "GiveAFixOfItsOwn", "GiveUpWhatNothingPlans", "GoOnFromTheRecovery",
         "InstantiateEachScope", "Iterate", "RaiseFor", "RaiseOwedIssues", "RaisePlanner", "RunTheReporterAgain", "SettleEnding", "SettleNamedIssues",
-        "SettleUpdates", "TakeRecovery", "TakeRecoveryOf",
+        "SettleUpdates", "TakeRecovery", "TakeRecoveryOf", "TakeTheFixThatWaited",
     ];
 
     /// <summary>Why each method that calls one of <see cref="Decisions"/> without asking the gate need not.</summary>
@@ -39,19 +39,46 @@ public sealed partial class ArchitectureTests
         ["SettleEnding"] = "MaybeSettle asks the gate, and what it settles is made whole",
         ["DecideRedirect"] = "SettleEnding's, whose caller asked the gate",
         ["FinishTheDecision"] = ALoopsTurn,
+        ["FixUnlessItStands"] = "AfterTheTriage asks the gate before each, and so does whatever calls GiveAFixOfItsOwn",
         ["Follow"] = ALoopsTurn,
         ["GoOnPast"] = ALoopsTurn,
         ["DecideTheThen"] = "SettleUpdates asks the gate before each update's turn",
+        ["GiveAFixOfItsOwn"] = "SettleNamedIssues and GoOnWhereTheRunStood ask the gate before each",
         ["GoOnFromTheRecovery"] = "End asks the gate, and a session's start has met no failed write: what it writes is held",
         ["RunTheReporterAgain"] = "RunTheReportersAgain asks the gate before each",
+        ["TakeTheFixThatWaited"] = "DrainPendingFixes asks the gate before each",
         ["TakeAnswer"] = "what waits beside the asking step is carried only where ApplyAnswer, which asks the gate, carried the answer out",
         ["DrawTheCheckAgain"] = "one draw's decision, of a round that asks the gate before each draw",
         ["CheckThatOpensARoundRaises"] = "the check's own answer, its update written before its planner is raised, which the resume raises from it",
         ["AmendmentHandedOver"] = "a person's amendment, taken as its change begins",
         ["ApplyTheChange"] = "a person's changed answer, whose update is written as its change begins",
-        ["GoOnWhereTheRunStood"] = AtTheStart,
         ["SessionAsync"] = AtTheStart,
     };
+
+    /// <summary>
+    /// A step is sent back for its issues in one place, which names no issue: only <c>RunTheReportersAgain</c> calls
+    /// <c>RunTheReporterAgain</c>, it takes nothing, and what it looks at is every step an issue of which turned - so nothing that
+    /// settles an issue has a step to remember. Red where one settles an issue and says itself which step waited.
+    /// </summary>
+    [Fact]
+    public void AStepIsSentBackForItsIssues_InOnePlace_WhateverSettledThem()
+    {
+        var methods = SourcesUnderSrc()
+            .Where(source => Path.GetFileName(source.Relative.Replace('\\', '/')).StartsWith("FlowCoordinator", StringComparison.Ordinal))
+            .SelectMany(source => CSharpSyntaxTree.ParseText(string.Join('\n', source.Lines)).GetRoot(TestContext.Current.CancellationToken).DescendantNodes().OfType<MethodDeclarationSyntax>())
+            .ToList();
+
+        Assert.Equal(["RunTheReportersAgain"], Calling("RunTheReporterAgain"));
+        Assert.Equal(["RunTheReportersAgain"], Calling("TakeWhatStoppedTurned"));
+        Assert.Equal(["DecideWhatFollows", "End", "GoOnWhereTheRunStood"], Calling("RunTheReportersAgain"));
+        Assert.Empty(Assert.Single(methods, method => method.Identifier.ValueText == "RunTheReportersAgain").ParameterList.Parameters);
+
+        IEnumerable<string> Calling(string name)
+            => methods.Where(method => method.DescendantNodes().OfType<InvocationExpressionSyntax>().Any(call => call.Expression is IdentifierNameSyntax called && called.Identifier.ValueText == name))
+                .Select(method => method.Identifier.ValueText)
+                .Distinct(StringComparer.Ordinal)
+                .Order(StringComparer.Ordinal);
+    }
 
     private const string AnAnswersChange = "part of an answer's change, which ApplyAnswer begins only where the answer is written";
     private const string AFailuresDecision = "part of a failure's or an ending's decision, begun where the gate was asked and made whole";

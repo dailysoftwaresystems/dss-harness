@@ -420,7 +420,7 @@ public static partial class HelpTopics
             + "moved since, or whose configure the configuration now gives otherwise, says so on its row. A leg that cannot "
             + "be swept is said once, above the rows, and never refused; a record that "
             + $"cannot be read is said as a warning. A listing exits {HarnessExit.Success} whatever is pending - it is no gate - "
-            + $"and otherwise as a sweep would: {HarnessExit.CommandFailed} where git could not say what a tree ignores, and "
+            + $"and otherwise as a sweep would: {GitFailure.Exit} where git could not say what a tree ignores, and "
             + $"{LegExit.InputsMoved} where a tree changed while it was read, or a file of it could not be read. --json prints the listing as one JSON document. "
             + StoppedDocument);
         builder.AppendLine();

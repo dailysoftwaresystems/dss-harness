@@ -19,6 +19,7 @@ namespace DssHarness.Tests;
 /// from them to a test, so they are no arm of the registry, whose changes must select what they redden.
 /// </summary>
 /// <param name="tree">The graph of this tree every change is asked of: made once for all.</param>
+[Collection(MemoryMeasured.Name)]
 public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisTree tree) : IClassFixture<AffectedArmsRecordTests.GraphOfThisTree>
 {
     /// <summary>The registry, from the repository's root.</summary>
@@ -28,12 +29,36 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
     public const string TextDirectory = "tests/affected-arms/texts";
 
     /// <summary>
-    /// Every arm of the registry, read and verified as every reader of a registry reads it, is one the proof alone reads,
-    /// is made in this tree as its texts say, and selects the class of every test its C and G rows name - never the suite
-    /// whole, which would prove nothing of the selection.
+    /// The arms by what their changes are of, each group asked by a row of its own that stands alone: a runner that deals the rows out gives
+    /// each its own process. The graph of this tree is made once a process and is the larger part of a row's time, so the groups are few and of
+    /// about as many arms each.
+    /// </summary>
+    private static readonly string[] Topics = ["help-gate-note", "proof-help-miss", "anchor-resource", "gtest-disabled"];
+    private static readonly string[] Services = ["sweep-refusal", "proof-only-arm", "jest-red"];
+
+    /// <summary>
+    /// Each arm of the registry is in one group and one alone, and each group names arms of it alone: no arm is left unasked by the rows
+    /// that ask a group.
     /// </summary>
     [Fact]
-    public async Task EachArmsChange_SelectsTheClassOfEveryTestItsRowsName()
+    public async Task EveryArmOfTheRegistry_IsInOneGroup_AndInNoOther()
+    {
+        var registry = await ReadAsync();
+
+        Assert.NotEmpty(registry.Arms);
+        Assert.Equal(registry.Arms.Select(arm => arm.Id).Order(StringComparer.Ordinal), Topics.Concat(Services).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>The changes of the help topics, a project file and a shard strategy select the class of every test their rows name (<see cref="SelectAsync"/>).</summary>
+    [Fact]
+    public Task EachArmOfTheTopics_SelectsTheClassOfEveryTestItsRowsName() => SelectAsync(Topics);
+
+    /// <summary>The changes of the services and the readers of the proof and its reports select the class of every test their rows name (<see cref="SelectAsync"/>).</summary>
+    [Fact]
+    public Task EachArmOfTheServices_SelectsTheClassOfEveryTestItsRowsName() => SelectAsync(Services);
+
+    /// <summary>The registry, read and verified as every reader of a registry reads it.</summary>
+    private static async Task<MutationRegistry> ReadAsync()
     {
         var cancellationToken = TestContext.Current.CancellationToken;
         var root = Prose.RepositoryRoot();
@@ -46,12 +71,21 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
             cancellationToken);
 
         Assert.True(validation.Valid, string.Join(Environment.NewLine, validation.Refusal(Registry)));
-        Assert.NotEmpty(validation.Registry.Arms);
+        return validation.Registry;
+    }
 
+    /// <summary>
+    /// Every arm <paramref name="group"/> names is one the proof alone reads, is made in this tree as its texts say, and selects the class of
+    /// every test its C and G rows name - never the suite whole, which would prove nothing of the selection.
+    /// </summary>
+    private async Task SelectAsync(IReadOnlyCollection<string> group)
+    {
+        var root = Prose.RepositoryRoot();
+        var registry = await ReadAsync();
         var listing = Listing();
         var problems = new List<string>();
 
-        foreach (var arm in validation.Registry.Arms)
+        foreach (var arm in registry.Arms.Where(arm => group.Contains(arm.Id, StringComparer.Ordinal)))
         {
             if (!arm.OnlyProved)
             {
@@ -100,49 +134,23 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
     }
 
     /// <summary>
-    /// A change whose tests only a run decides chooses none and is said by its own node as one no test is reached from: a template and a
-    /// document a test reads as text, and an option a test sees in what the started tool prints. The suite run whole covers it.
-    /// </summary>
-    /// <param name="site">The file changed.</param>
-    /// <param name="before">What of it is changed, there once.</param>
-    /// <param name="after">What it becomes.</param>
-    /// <param name="node">The node the change is of.</param>
-    [Theory]
-    [InlineData(
-        "src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml",
-        "noTests: 'no work item built in this run kept a test its change affects'",
-        "noTests: 'no work item built in this run kept a test'",
-        "yaml:src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml#steps[9].steps[5].noTests")]
-    [InlineData(
-        "src/DssHarness.Core/Anchors/Templates/anchor-registry.md",
-        "it by its id, for example `{{example}}`.",
-        "it by its id, for example {{example}}.",
-        "markdown:src/DssHarness.Core/Anchors/Templates/anchor-registry.md#{{title}}/How the registries work")]
-    [InlineData(
-        "src/DssHarness.Cli/Commands/UpdateToolCommand.cs",
-        "HelpName = \"directory\",",
-        "HelpName = \"dir\",",
-        "csharp:/dssharness/DssHarness.Cli.Commands.UpdateToolCommand.ToolPathOption")]
-    [InlineData(
-        "docs/architecture.md",
-        "had no start time, when some processes on this machine started, so a process id",
-        "had no start time, when some processes on this machine started, so an id",
-        "markdown:docs/architecture.md#DssHarness architecture/Leg integrity/One run per build directory")]
-    public async Task AChangeOnlyARunTellsTheTestsOf_ChoosesNone_AndIsSaidByName(string site, string before, string after, string node)
-    {
-        var ask = await tree.AskAsync("a-run-decides", [Edited(site, before, after)]);
-
-        Assert.Empty(ask.Answer.Tests);
-        Assert.Equal([(site, node)], ask.Answer.Untested.Select(untested => (untested.Change.Path, untested.Change.Id)));
-    }
-
-    /// <summary>
-    /// A heading of the exit codes' topic chooses the classes whose code calls what renders it (<c>HelpTopics.Render</c>), as the compiler bound
+    /// The changes of this tree that are no arm, each of which the graph alone answers, in one row for they share its graph:
+    /// one whose tests only a run decides chooses none and is said by its own node as one no test is reached from - a template and a
+    /// document a test reads as text, and an option a test sees in what the started tool prints -, for the suite run whole covers it; and a
+    /// heading of the exit codes' topic chooses the classes whose code calls what renders it (<c>HelpTopics.Render</c>), as the compiler bound
     /// them, and never the class that reads the topic from the tool it starts: no reference leads there.
     /// </summary>
     [Fact]
-    public async Task AHelpHeading_ChoosesTheClassesThatRenderIt_NeverTheOneThatStartsTheTool()
+    public async Task AChangeOnlyARunTellsTheTestsOf_ChoosesNone_AndAHelpHeadingTheClassesThatRenderIt()
     {
+        foreach (var (site, before, after, node) in OnlyARunTells)
+        {
+            var answer = (await tree.AskAsync("a-run-decides", [Edited(site, before, after)])).Answer;
+
+            Assert.True(answer.Tests.Count == 0, $"{site}: it chooses {answer.Tests.Count} test(s)");
+            Assert.Equal([(site, node)], answer.Untested.Select(untested => (untested.Change.Path, untested.Change.Id)));
+        }
+
         var ask = await tree.AskAsync(
             "exit-codes-heading",
             [Edited("src/DssHarness.Core/Help/HelpTopics.Overview.cs", "builder.AppendLine(\"  build, test, run, clean\");", "builder.AppendLine(\"  build, test, run and clean\");")]);
@@ -156,6 +164,31 @@ public sealed class AffectedArmsRecordTests(AffectedArmsRecordTests.GraphOfThisT
             (Type rendering) => Assert.Contains(rendering.FullName!, classes));
         Assert.DoesNotContain(typeof(ExitCodeContractTests).FullName!, classes);
     }
+
+    /// <summary>The changes whose tests only a run decides: the file, what of it is changed, there once, what that becomes, and the node the change is of.</summary>
+    private static readonly (string Site, string Before, string After, string Node)[] OnlyARunTells =
+    [
+        (
+            "src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml",
+            "noTests: 'no work item built in this run kept a test its change affects'",
+            "noTests: 'no work item built in this run kept a test'",
+            "yaml:src/DssHarness.Core/Orchestration/Flow/Templates/implementation/implementation.yml#steps[9].steps[5].noTests"),
+        (
+            "src/DssHarness.Core/Anchors/Templates/anchor-registry.md",
+            "it by its id, for example `{{example}}`.",
+            "it by its id, for example {{example}}.",
+            "markdown:src/DssHarness.Core/Anchors/Templates/anchor-registry.md#{{title}}/How the registries work"),
+        (
+            "src/DssHarness.Cli/Commands/UpdateToolCommand.cs",
+            "HelpName = \"directory\",",
+            "HelpName = \"dir\",",
+            "csharp:/dssharness/DssHarness.Cli.Commands.UpdateToolCommand.ToolPathOption"),
+        (
+            "docs/architecture.md",
+            "had no start time, when some processes on this machine started, so a process id",
+            "had no start time, when some processes on this machine started, so an id",
+            "markdown:docs/architecture.md#DssHarness architecture/Leg integrity/One run per build directory"),
+    ];
 
     /// <summary>The file at <paramref name="site"/> with <paramref name="before"/>, which must stand in it once, made <paramref name="after"/>.</summary>
     private static ArmFile Edited(string site, string before, string after)

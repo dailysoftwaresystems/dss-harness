@@ -2021,12 +2021,12 @@ public sealed class OrchestratorServiceTests
         using var temp = new TempDirectory();
         var kit = await OrchestrationKit.PrepareAsync(temp);
         Directory.CreateDirectory(kit.Worktrees);
-        var git = new InterceptingGitClient(kit.Harness.GitClient) { ListWorktreesFailure = new HarnessException(HarnessExit.CommandFailed, "Could not list the worktrees: broken.") };
+        var git = new InterceptingGitClient(kit.Harness.GitClient) { ListWorktreesFailure = DssHarness.Core.Git.GitFailure.Of("Could not list the worktrees: broken.") };
         var service = new OrchestratorService(kit.Harness.ContextLoader, git, kit.Harness.FileSystem, kit.Harness.Platform, kit.Harness.Output, kit.Harness.WorktreeService, kit.Harness.HostCopies, kit.Harness.OrchestrationStore, kit.Harness.OrchestrationLog, kit.Harness.ChildSessions, kit.Harness.Identity, TimeProvider.System);
 
         var failure = await Assert.ThrowsAsync<HarnessException>(() => service.DeleteAsync(kit.Main, "o1", deleteEvidence: false, Token));
 
-        Assert.Equal(HarnessExit.CommandFailed, failure.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failure.ExitCode);
         Assert.True(File.Exists(kit.Layout.RecordFile));
     }
 

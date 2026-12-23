@@ -2,9 +2,11 @@ using System.Text.Json.Nodes;
 using DssHarness.Core.Agents.Runtime;
 using DssHarness.Core.Codebase;
 using DssHarness.Core.Codebase.Languages;
+using DssHarness.Core.FileSystem;
 using DssHarness.Core.Help;
 using DssHarness.Core.Hosts;
 using DssHarness.Core.Orchestration;
+using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using NSubstitute;
@@ -36,7 +38,10 @@ public sealed class CodebaseGraphQueryServiceTests
         tree.Write("b.toy", "class B\nhold\n");
         await tree.CommitAsync();
         tree.Toy.Gate = new ManualResetEventSlim(false);
-        var syncing = tree.SyncAsync();
+
+        // The sync is begun off the test's own thread: where all it awaits is there at once, it runs on to the file it holds on
+        // inside this call, and would hold there the thread that lets it go.
+        var syncing = Task.Run(() => tree.SyncAsync(), Token);
 
         try
         {
@@ -395,7 +400,8 @@ public sealed class CodebaseGraphQueryServiceTests
 
     /// <summary>
     /// A graph whose manifest does not read, a view whose record does not read and a view standing on a base no longer kept
-    /// are each refused (13) saying why - never taken for no graph, nor answered by the base in the view's place.
+    /// are each refused (13) saying why - never taken for no graph, nor answered by the base in the view's place -, the last by a
+    /// process that never synced the view, of a run whose frozen workflow is not there to make it again by.
     /// </summary>
     [Fact]
     public async Task TheVerb_RefusesARecordThatDoesNotRead_SayingWhy()
@@ -403,7 +409,7 @@ public sealed class CodebaseGraphQueryServiceTests
         using var tree = await InitialisedTreeAsync();
         var worktree = await tree.WorktreeAsync("ann");
         await tree.SyncViewAsync("ann", worktree);
-        var service = Service(tree);
+        var service = Service(tree.Restarted());
         var view = File.ReadAllText(tree.Run.GraphViewFile("ann"));
 
         File.WriteAllText(tree.Run.GraphViewFile("ann"), view.Replace(tree.Manifest().Digest, new string('a', 64), StringComparison.Ordinal));
@@ -413,13 +419,221 @@ public sealed class CodebaseGraphQueryServiceTests
         File.WriteAllText(tree.Run.GraphManifestFile, "{");
         var manifest = await service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", null) { Find = "Twice" }, json: false, Token);
 
-        Assert.Equal((HarnessExit.Refused, "the codebase graph's view 'ann' of run 'run' stands on a base the graph no longer keeps; its next whole sync makes it again against the base as it stands"), (stale.ExitCode, stale.Message));
+        Assert.Equal((HarnessExit.Refused, $"the codebase graph's view 'ann' of run 'run' stands on a base the graph no longer keeps; its next whole sync makes it again against the base as it stands. It is not made again here: '{tree.Run.DefinitionFile}', the workflow the run runs, is not there"), (stale.ExitCode, stale.Message));
         Assert.Equal(HarnessExit.Refused, torn.ExitCode);
         Assert.Contains(Path.GetFileName(tree.Run.GraphViewFile("ann")), torn.Message, StringComparison.Ordinal);
         Assert.Null(JsonNode.Parse(Assert.Single(torn.Data))!["answer"]);
         Assert.Equal(HarnessExit.Refused, manifest.ExitCode);
         Assert.Contains(OrchestratorLayout.GraphManifestFileName, manifest.Message, StringComparison.Ordinal);
         Assert.DoesNotContain("has no codebase graph", manifest.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// A view left standing on a base that is gone is made again by the verb, which never synced it, as the run's engine would: by the shape of the
+    /// workflow the run froze - what it excludes is in no answer - and in the worktree its agent's record names. Red where the verb refuses it, or
+    /// makes it in another shape than the run's.
+    /// </summary>
+    [Fact]
+    public async Task TheVerb_MakesAViewWhoseBaseIsGoneAgain_AsTheRunsEngineWould()
+    {
+        using var tree = await InitialisedTreeAsync();
+        await LeftOffItsBaseAsync(tree);
+        var lines = tree.SyncLines().Count;
+
+        var made = await Service(tree.Restarted()).QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: false, Token);
+
+        Assert.Equal((HarnessExit.Success, "graph find of run 'run' (ann)"), (made.ExitCode, made.Message));
+        Assert.Contains("type public static class Extra | src/Extra.cs:3-5", Assert.Single(made.Data), StringComparison.Ordinal);
+        Assert.Equal(["src/Extra.cs"], tree.View("ann").Whole(tree.Manifest().Files).Keys.Except(tree.Manifest().Files.Keys));
+        Assert.Equal(tree.Manifest().Digest, tree.View("ann").Base);
+        Assert.Equal("the read of a view whose base is gone", (string)JsonNode.Parse(Assert.Single(tree.SyncLines().Skip(lines)))!["why"]!);
+    }
+
+    /// <summary>
+    /// Where the run's workflow is gone or does not read, or its agent is not live, such a view is refused, nothing written, naming which it is.
+    /// Red where the verb makes the view by a shape no record gives, or says only that the base is gone.
+    /// </summary>
+    [Fact]
+    public async Task TheVerb_RefusesAViewWhoseBaseIsGone_WhereTheRunsRecordsDoNotTellHowToMakeIt_NamingWhich()
+    {
+        using var tree = await InitialisedTreeAsync();
+        await LeftOffItsBaseAsync(tree);
+        var service = Service(tree.Restarted());
+        var query = new CodebaseGraphQuery("run", "ann") { Find = "Extra" };
+        var before = Snapshot(tree);
+
+        var store = tree.Harness.OrchestrationStore;
+        var live = store.ReadAgent(tree.Run, "ann")!;
+        store.WriteAgent(tree.Run, live with { State = AgentStates.Closed, Abandoned = true, Closing = new AgentClosing { At = DateTimeOffset.UnixEpoch, Evidence = string.Empty, Stamp = "1:1", Held = [] } });
+        var closed = await service.QueryAsync(tree.Tree, query, json: false, Token);
+        store.WriteAgent(tree.Run, live);
+        File.WriteAllText(tree.Run.DefinitionFile, "{");
+        var torn = await service.QueryAsync(tree.Tree, query, json: false, Token);
+        File.Delete(tree.Run.DefinitionFile);
+        var gone = await service.QueryAsync(tree.Tree, query, json: false, Token);
+
+        const string Off = "the codebase graph's view 'ann' of run 'run' stands on a base the graph no longer keeps; its next whole sync makes it again against the base as it stands. It is not made again here: ";
+        Assert.Equal((HarnessExit.Refused, $"{Off}run 'run' has no live agent 'ann'"), (closed.ExitCode, closed.Message));
+        Assert.Equal(HarnessExit.Refused, torn.ExitCode);
+        Assert.StartsWith(Off, torn.Message, StringComparison.Ordinal);
+        Assert.Contains(Path.GetFileName(tree.Run.DefinitionFile), torn.Message, StringComparison.Ordinal);
+        Assert.Equal((HarnessExit.Refused, $"{Off}'{tree.Run.DefinitionFile}', the workflow the run runs, is not there"), (gone.ExitCode, gone.Message));
+        Assert.Equal(before, Snapshot(tree));
+    }
+
+    /// <summary>
+    /// Where the live agent's worktree is gone, or stands with no .git of its own, inside the main checkout that would answer for it, the view is
+    /// refused (13) naming the worktree, in the verb's own document, and nothing is written. Red where git's failure in a directory that is not
+    /// there ends it, or a view with none of the worktree's files is made and answered.
+    /// </summary>
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task TheVerb_RefusesAViewWhoseBaseIsGone_WhereItsWorktreeIsGoneOrNoneOfItsAgents_NamingIt(bool gone)
+    {
+        using var tree = await InitialisedTreeAsync();
+        await LeftOffItsBaseAsync(tree);
+        var worktree = tree.Harness.OrchestrationStore.ReadAgent(tree.Run, "ann")!.WorktreePath(tree.Layout)!;
+
+        if (gone)
+        {
+            Directory.Move(worktree, worktree + "-away");
+        }
+        else
+        {
+            File.Delete(Path.Combine(worktree, ".git"));
+        }
+
+        var service = Service(tree.Restarted());
+        var before = Snapshot(tree);
+        var refused = await service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: true, Token);
+        var document = JsonNode.Parse(Assert.Single(refused.Data))!.AsObject();
+
+        Assert.Equal(HarnessExit.Refused, refused.ExitCode);
+        Assert.EndsWith(
+            $"It is not made again here: the worktree of agent 'ann' of run 'run', '{worktree}', {(gone ? "is gone" : "cannot be read as that agent's: it holds no .git of its own, and git answers for it with the main checkout")}",
+            refused.Message,
+            StringComparison.Ordinal);
+        Assert.Equal((13, "run", refused.Message), (document["exitCode"]!.GetValue<int>(), document["run"]!.GetValue<string>(), document["summary"]!.GetValue<string>()));
+        Assert.NotNull(document["graphDirectory"]);
+        Assert.Equal(before, Snapshot(tree));
+    }
+
+    /// <summary>
+    /// A file of the run the disk would not give, asked for to make the view again, ends the verb as a file failure (16), beside the view's own
+    /// words, its document told with it. Red where it is said as a refusal (13).
+    /// </summary>
+    [Fact]
+    public async Task TheVerb_ThatCannotReadTheRunsWorkflow_EndsAsAFileFailure()
+    {
+        using var tree = await InitialisedTreeAsync();
+        await LeftOffItsBaseAsync(tree);
+        var (files, watch) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
+        watch.Before = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == tree.Run.DefinitionFile)
+            {
+                throw new IOException("the disk is unwell");
+            }
+        };
+        tree.Restarted();
+        var service = new CodebaseGraphQueryService(tree.Harness.ContextLoader, new OrchestrationStore(files, tree.Harness.Output), tree.Service, tree.Harness.GitClient, files, tree.Harness.Platform, TimeProvider.System, tree.Harness.Output);
+
+        var ended = await Assert.ThrowsAsync<HarnessException>(() => service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: true, Token));
+
+        Assert.Equal(HarnessExit.FileFailed, ended.ExitCode);
+        Assert.Contains("stands on a base the graph no longer keeps", ended.Message, StringComparison.Ordinal);
+        Assert.Contains("the disk is unwell", ended.Message, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// The verb waits for a writer in the section that writes the graph's records, and reads what it left: the view it was mending is answered as that
+    /// writer wrote it, and synced by no one else. Red where the verb writes beside a live writer.
+    /// </summary>
+    [Fact]
+    public async Task TheVerb_WaitsForAWriterInItsSection_AndMakesNothingBesideIt()
+    {
+        using var tree = await InitialisedTreeAsync();
+        var whole = await LeftOffItsBaseAsync(tree);
+        var record = tree.Run.GraphViewFile("ann");
+        var lines = tree.SyncLines().Count;
+        using var begun = new ManualResetEventSlim();
+        using var held = new ManualResetEventSlim();
+        using var looked = new ManualResetEventSlim();
+        var (writers, writing) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
+        var (readers, reading) = CodebaseGraphServiceTests.Watched.Over(tree.Harness.FileSystem);
+
+        // The writer is inside the section until the verb has looked at the view it left off its base; it writes it then, and leaves.
+        writing.Before = (_, arguments) =>
+        {
+            if (arguments?.FirstOrDefault() as string == tree.Run.GraphManifestFile && !held.IsSet)
+            {
+                held.Set();
+                Assert.True(looked.Wait(TestBound.Hang));
+                File.WriteAllText(record, whole);
+            }
+        };
+
+        // The verb has begun, and comes to the manifest: it goes on once the writer is in the section.
+        reading.Before = (_, arguments) =>
+        {
+            if (arguments?.FirstOrDefault() as string == tree.Run.GraphManifestFile && !begun.IsSet)
+            {
+                begun.Set();
+                Assert.True(held.Wait(TestBound.Hang));
+            }
+        };
+        reading.After = (method, arguments) =>
+        {
+            if (method == nameof(IFileSystem.OpenRead) && arguments?[0] as string == record)
+            {
+                looked.Set();
+            }
+        };
+
+        var service = Service(tree.WithFiles(readers));
+        var answer = Task.Run(() => service.QueryAsync(tree.Tree, new CodebaseGraphQuery("run", "ann") { Find = "Extra" }, json: false, Token), Token);
+        Assert.True(begun.Wait(TestBound.Hang, Token));
+        _ = await Task.Run(() => new OrchestrationStore(writers, tree.Harness.Output).ReadGraphViewOnItsBase(tree.Run, "ann", Token), Token);
+        var answered = await answer;
+
+        Assert.Equal(HarnessExit.Success, answered.ExitCode);
+        Assert.Contains("type public static class Extra | src/Extra.cs:3-5", Assert.Single(answered.Data), StringComparison.Ordinal);
+        Assert.Equal((lines, whole), (tree.SyncLines().Count, File.ReadAllText(record)));
+    }
+
+    /// <summary>
+    /// The run's graph in the shape its frozen workflow gives, with the view of its live agent 'ann' whose record says a base that is gone: the
+    /// record as it was before is answered.
+    /// </summary>
+    private static async Task<string> LeftOffItsBaseAsync(CodebaseGraphTree tree)
+    {
+        var graph = new FlowCodebaseGraph(Exclude: ["src/LeftOut.cs"]);
+        tree.Harness.OrchestrationStore.WriteDefinition(tree.Run, new WorkflowDefinition("flow", new Dictionary<string, FlowAnswer>(), [], [], [], [new WorkflowStep { Name = "look", Type = "orient" }], "flow.yml") { CodebaseGraph = graph });
+        var agent = new AgentRecord
+        {
+            Kind = AgentRecord.KindName,
+            Name = "ann",
+            Orchestrator = "run",
+            Model = "m",
+            CreatedAt = DateTimeOffset.UnixEpoch,
+            State = AgentStates.Live,
+            Base = await tree.HeadAsync(),
+            Worktree = "run/ann",
+            WorktreesRoot = ".harness-config/worktrees",
+        };
+        tree.Harness.OrchestrationStore.WriteAgent(tree.Run, agent);
+        tree.WorktreesRoot = ".harness-config/worktrees";
+        var worktree = agent.WorktreePath(tree.Layout)!;
+        await tree.RunGitAsync("worktree", "add", "--detach", worktree);
+        CodebaseGraphTree.WriteIn(worktree, "src/Extra.cs", "namespace Demo;\n\npublic static class Extra\n{\n}\n");
+        CodebaseGraphTree.WriteIn(worktree, "src/LeftOut.cs", "namespace Demo;\n\npublic static class LeftOut\n{\n}\n");
+        tree.Shaped(graph.Shape);
+        await tree.SyncAsync();
+        await tree.SyncViewAsync("ann", worktree);
+        var whole = File.ReadAllText(tree.Run.GraphViewFile("ann"));
+        File.WriteAllText(tree.Run.GraphViewFile("ann"), whole.Replace(tree.Manifest().Digest, new string('a', 64), StringComparison.Ordinal));
+        return whole;
     }
 
     /// <summary>

@@ -33,7 +33,7 @@ internal static class TestHost
     /// RUNNER_TEMP, which has no short-name components, is preferred where it exists.
     /// Being short, it also helps the Windows path budget.
     /// </remarks>
-    internal static string TemporaryRoot { get; } = CreateTemporaryRoot();
+    internal static string TemporaryRoot { get; } = OnceAProcess("root", CreateTemporaryRoot);
 
     /// <summary>The system this machine is, as the platform seam says it: what a reader handed the system it runs on is given where a test runs it here.</summary>
     internal static PlatformId System { get; } = new HostPlatform().Current;
@@ -45,7 +45,7 @@ internal static class TestHost
     /// this machine's settings file, its dispatch queue, its other records and the isolation's caches here - unless a test
     /// names a directory of its own to a CLI it starts (<see cref="CliRunner.OwnUserState"/>).
     /// </summary>
-    internal static string UserStateDirectory { get; } = Path.Combine(TemporaryRoot, $"u{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}");
+    internal static string UserStateDirectory { get; } = OnceAProcess("state", () => Path.Combine(TemporaryRoot, $"u{Environment.ProcessId}-{Guid.NewGuid().ToString("N")[..8]}"));
 
     /// <summary>
     /// The account's home the test doubles of the machine give (<see cref="Core.Platform.IHostPlatform.AccountHome"/>), and the
@@ -111,11 +111,14 @@ internal static class TestHost
     {
         // A child does its work from the entry point (TestProgram), never from here: while this runs, no other thread can
         // run this assembly's code. It is left as its parent made it.
-        if (ChildMode is not null)
+        // And what this process is given, it is given once: a test that loads this assembly beside another compiler
+        // runs this again, in a process whose tests are under way.
+        if (ChildMode is not null || AppContext.GetData(OfTheProcess("set up")) is not null)
         {
             return;
         }
 
+        AppContext.SetData(OfTheProcess("set up"), true);
         IsolateGitConfiguration();
         IsolateUserState();
         WithholdTheMachinesClaude();
@@ -295,6 +298,25 @@ internal static class TestHost
         // happens to enclose the temporary directory on one machine.
         Environment.SetEnvironmentVariable("GIT_CEILING_DIRECTORIES", TemporaryRoot);
     }
+
+    /// <summary>
+    /// What <paramref name="make"/> made the first time this process asked for <paramref name="name"/>: this process's, however
+    /// often this assembly is loaded in it, each load with fields of its own - a second would remove the root the tests of the
+    /// first work below, its name being the process's.
+    /// </summary>
+    private static string OnceAProcess(string name, Func<string> make)
+    {
+        if (AppContext.GetData(OfTheProcess(name)) is string made)
+        {
+            return made;
+        }
+
+        made = make();
+        AppContext.SetData(OfTheProcess(name), made);
+        return made;
+    }
+
+    private static string OfTheProcess(string name) => $"dss-harness-test {name}";
 
     private static string CreateTemporaryRoot()
     {

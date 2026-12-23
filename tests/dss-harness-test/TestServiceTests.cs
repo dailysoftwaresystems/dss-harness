@@ -944,6 +944,45 @@ public sealed partial class TestServiceTests
     }
 
     /// <summary>
+    /// A leg whose count pattern is the one init wrote for ctest up to 0.7.2, and whose ctest ends with the summary of CMake
+    /// 4.4 and later, tells no count and warns of it once, though its tests are run again in the run, naming the pattern to
+    /// write; its verdict stands. Nothing is warned of where that pattern read the count, where init's pattern of now does,
+    /// where the pattern is a person's own, and where ctest said no such summary.
+    /// </summary>
+    /// <param name="runner">What the invocation starts.</param>
+    /// <param name="pattern">Its count pattern.</param>
+    /// <param name="summary">The summary its run ends with.</param>
+    /// <param name="count">The count its leg tells.</param>
+    /// <param name="warned">Whether the leg warns.</param>
+    [Theory]
+    [InlineData("ctest", @"tests failed out of (?<total>\d+)", "100% tests passed out of 12", null, true)]
+    [InlineData("ctest", @"tests failed out of (?<total>\d+)", "100% tests passed, 0 tests failed out of 12", 12, false)]
+    [InlineData("ctest", @"tests failed out of (?<total>\d+)", "all tests passed", null, false)]
+    [InlineData("ctest", @"tests (?:passed|failed) out of (?<total>\d+)", "100% tests passed out of 12", 12, false)]
+    [InlineData("ctest", @"tests failed out of (?<total>[0-9]+)", "100% tests passed out of 12", null, false)]
+    [InlineData("dart", @"tests failed out of (?<total>\d+)", "100% tests passed out of 12", null, false)]
+    public async Task ACountTheOldSeededPatternLeavesUnread_IsWarnedOfOnce_NamingThePatternToWrite(string runner, string pattern, string summary, int? count, bool warned)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        var service = Service(factory, new ScriptedRunner(() => Task.CompletedTask, 0, "Test project /work/build", summary));
+        var request = Request(temp, new TestInvocation { Runner = runner, SuccessPattern = "tests passed" }, successPattern: "tests passed", countPattern: pattern);
+
+        for (var run = 0; run < 2; run++)
+        {
+            var result = await service.RunAsync(Config(), request, TestContext.Current.CancellationToken);
+
+            Assert.Equal((LegVerdict.Passed, count), (result.Verdict.Verdict, result.Entry.TestCount));
+        }
+
+        var said = $"{Leg}: its test invocation's countPattern, 'tests failed out of (?<total>\\d+)', as an earlier version's init wrote it, reads no count";
+        var error = factory.StandardError.ToString();
+
+        Assert.Equal(warned ? 1 : 0, error.Split(said).Length - 1);
+        Assert.Equal(warned, error.Contains("Write 'tests (?:passed|failed) out of (?<total>\\d+)' in its place", StringComparison.Ordinal));
+    }
+
+    /// <summary>
     /// Files past the cap are not copied and are named, in the order the cap spends itself: file by file, in the
     /// order of their paths, so the same configuration keeps the same files on every machine.
     /// </summary>
@@ -2114,6 +2153,48 @@ public sealed partial class TestServiceTests
             TestContext.Current.CancellationToken);
 
         Assert.Equal((verdict, detail), (result.Verdict.Verdict, result.Verdict.Detail));
+    }
+
+    /// <summary>
+    /// A dart test that passed in the words of a reporter it chose by where it ran says so in the detail of the unwitnessed
+    /// leg, with the option that names one; no other end does: a red run, one its pattern read, one that said nothing of it.
+    /// </summary>
+    /// <param name="exitCode">What the run exits with.</param>
+    /// <param name="output">What it printed.</param>
+    /// <param name="verdict">The leg's verdict.</param>
+    /// <param name="said">The line its detail names; none where it names none.</param>
+    [Theory]
+    [InlineData(0, "::group::✅ Passing tests\n✅ b\n::endgroup::\n\n🎉 1 test passed, 1 skipped.", LegVerdict.Unwitnessed, "🎉 1 test passed, 1 skipped.")]
+    [InlineData(0, "::warning::3 tests passed, 1 flaky.", LegVerdict.Unwitnessed, "::warning::3 tests passed, 1 flaky.")]
+    [InlineData(0, "+2 ~1: All other tests passed!", LegVerdict.Unwitnessed, "+2 ~1: All other tests passed!")]
+    [InlineData(0, "nothing was said", LegVerdict.Unwitnessed, null)]
+    [InlineData(0, "00:00 +1 ~1: All tests passed!", LegVerdict.Passed, null)]
+    [InlineData(1, "::error::2 tests passed, 2 failed, 2 skipped.", LegVerdict.Failed, null)]
+    public async Task ADartTestThatChoseItsReporter_SaysSoInTheUnwitnessedLegsDetail(int exitCode, string output, LegVerdict verdict, string? said)
+    {
+        using var temp = new TempDirectory();
+        var factory = new HarnessFactory();
+        temp.WriteFile(Fixture, "fixture");
+
+        var result = await Service(factory, new ScriptedRunner(() => Task.CompletedTask, exitCode, output.Split('\n'))).RunAsync(
+            Config(),
+            Request(temp, new TestInvocation { Runner = "dart", Args = ["test"], SuccessPattern = "All tests passed!" }),
+            TestContext.Current.CancellationToken);
+
+        var ended = verdict switch
+        {
+            LegVerdict.Passed => string.Empty,
+            LegVerdict.Failed => "test exited 1",
+            _ => "test exited 0 and its success pattern never matched its output",
+        };
+
+        Assert.Equal(
+            (verdict, said is null
+                ? ended
+                : $"{ended}: it ended '{said}', in the words of a reporter dart test and flutter test choose by themselves where they run - "
+                    + "'github' where GITHUB_ACTIONS is true, 'failures-only' under a coding agent - so its args name the one the "
+                    + "pattern reads: '--reporter=expanded'"),
+            (result.Verdict.Verdict, result.Verdict.Detail));
     }
 
     [Fact]

@@ -552,7 +552,10 @@ public sealed class FlowRunKeptTests
     {
         // What a session holds in memory of an instance: its runner and how it is stopped, its claims, what it was told of its
         // legs while it ran, the scopes it holds and stands in, the
-        // group that took its failure, and what a resume reads once.
+        // group that took its failure, and what a resume reads once. Whether a launch of the run under way began is one of
+        // them: what a record says of it is its measure's, which tells - the answer that lets the attempt go on sets it there
+        // (FlowStepAttempt.GoesOn) and the ending of the run takes it from there, each in the change that is written - and a
+        // crash between the two loses nothing, for the resume reads the launch of the step's own stream, never of this.
         string[] unsaid =
         [
             nameof(FlowInstance.MadeAt),
@@ -566,6 +569,7 @@ public sealed class FlowRunKeptTests
             nameof(FlowInstance.Draining),
             nameof(FlowInstance.HandedOff),
             nameof(FlowInstance.HandoffTakenIn),
+            nameof(FlowInstance.Launch),
             nameof(FlowInstance.TimeLimit),
             nameof(FlowInstance.PastTimeLimit),
             nameof(FlowInstance.Legs),

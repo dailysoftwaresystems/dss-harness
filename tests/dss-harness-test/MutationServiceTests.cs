@@ -785,7 +785,7 @@ public sealed class MutationServiceTests
 
         var refusal = await Assert.ThrowsAsync<HarnessException>(() => service.ReadAsync(context, null, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, refusal.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refusal.ExitCode);
         Assert.Equal(
             $"What git ignores in '{temp.Path}' could not be listed, so a sync cannot tell which files are local to this machine: fatal: the index is locked.",
             refusal.Message);
@@ -1142,7 +1142,7 @@ public sealed class MutationServiceTests
         var harness = new HarnessFactory();
         var git = new InterceptingGitClient(harness.GitClient)
         {
-            IsIgnoredFailure = new HarnessException(HarnessExit.CommandFailed, "fatal: not a git repository: .git"),
+            IsIgnoredFailure = DssHarness.Core.Git.GitFailure.Of("fatal: not a git repository: .git"),
         };
         var inspector = new RecordingInspector(host => new HostReport { Host = host, Os = "linux", Processor = "x86_64" });
         var (service, _) = Prepare(temp, Sweepable(), harness: harness, inspector: inspector, git: git);

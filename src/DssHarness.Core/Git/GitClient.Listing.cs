@@ -78,7 +78,7 @@ public sealed partial class GitClient
 
             if (fields.Length != 4 || fields[0].Length != 1 || !int.TryParse(fields[3], NumberStyles.None, CultureInfo.InvariantCulture, out var stage))
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed an index entry in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed an index entry in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             entries.Add(new GitIndexEntry(fields[0][0], fields[1], fields[2], stage, GitName.FromBytes(record[(tab + 1)..])));
@@ -113,14 +113,14 @@ public sealed partial class GitClient
             if (fields == 0)
             {
                 // Ignored files are not asked for, and a rename is not made with --no-renames: nothing else is listed.
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             var parts = record.Split(' ', fields + 1);
 
             if (parts.Length != fields + 1)
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
+                throw GitFailure.Of($"git listed a change in a form this build cannot read: '{GitName.FromBytes(record).Quoted}'");
             }
 
             // The second column of an ordinary change says whether the working file differs from what the index holds;

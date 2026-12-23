@@ -1165,7 +1165,7 @@ public sealed partial class HelpTests
                 + "into a work item a plan update is bringing to rest - and a failure of its own work, past its steps' retries, does what its onFailure says: pause or stop; the recovery "
                 + "never calls itself. A step that fails again goes to the recovery again by its own onFailure, until it passes, a person is asked, or maxVisits is met (absent, "
                 + $"{FlowRecover.MostVisits} visits of one step's failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound), with the advisor's recommendation of a fix: "
-                + "fix, one more recovery told the solution; more, one more; skip, where the step is skippable; or abort. "
+                + "fix, one more recovery told the solution; more, one more; skip, where the step is skippable - an older issue is then told as being fixed no more, and what is left for a person at the run's end names it, with its solution; or abort. "
                 + $"A refresh or a rebase among the recovery's steps may say of: {WorkflowStep.OfSource}, and nowhere else: never scheduled, it is "
                 + "raised for each step the run is sent back to, at the moment it is sent back - the failed step as the visit ends, or a reporter "
                 + "once its last stopping issue is settled, however late - and works on that step's agent, where it is open; the step runs again "

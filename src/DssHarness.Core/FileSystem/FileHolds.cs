@@ -151,6 +151,86 @@ public static class FileHolds
     }
 
     /// <summary>
+    /// Deletes the file at <paramref name="path"/> once no other open of it forbids that (<see cref="OnceFree"/>): the one
+    /// owner of a deletion that waits - a log's, a record's. A scanner or an indexer opens a file it has just seen made, and
+    /// on Windows one that shares no deletion refuses it for that moment; a caller that took the refusal for its answer would
+    /// end work that was done as a file's failure.
+    /// </summary>
+    /// <param name="fileSystem">Deletes it.</param>
+    /// <param name="path">The file.</param>
+    /// <param name="told">Told each wait, as it begins and while it lasts.</param>
+    /// <param name="clock">Times the waits.</param>
+    /// <param name="cancellationToken">The stop of the work it is deleted for; none as <paramref name="givenNone"/> says.</param>
+    /// <param name="givenNone">What a wait given no stop waits until: the work's stop, else the holder's letting go, whatever stop came.</param>
+    /// <exception cref="IOException">It could not be deleted for any reason but a holder.</exception>
+    /// <exception cref="Results.StoppedLeavingException">The stop ended the wait for a holder; the file stands.</exception>
+    internal static void Delete(IFileSystem fileSystem, string path, Action<WaitTold> told, TimeProvider clock, CancellationToken cancellationToken, GivenNone givenNone = GivenNone.TheWorksStop)
+        => _ = OnceFree<string>(
+            $"'{path}' to be removed",
+            () =>
+            {
+                try
+                {
+                    fileSystem.DeleteFile(path);
+                    return new RetryTry<string>.Done(path);
+                }
+                catch (IOException held) when (HeldElsewhere(held))
+                {
+                    return Held<string>(held.Message);
+                }
+            },
+            told,
+            clock,
+            cancellationToken,
+            givenNone);
+
+    /// <summary>
+    /// Removes the record at <paramref name="path"/>, where one is there: the one removal of a file of this tool's own that
+    /// says how work stands - who holds it, what is asked of it, what an attempt left - once no other program's open of it
+    /// forbids that (<see cref="Delete"/>), for a scanner's look at it that moment is no failure of the work. Where the work's
+    /// stop ends the wait, what holds it is the failure (<see cref="OrAtOnce"/>).
+    /// </summary>
+    /// <param name="fileSystem">Removes it.</param>
+    /// <param name="path">The record.</param>
+    /// <param name="told">Told each wait; the running operation's teller (<see cref="Waits.Told"/>) where null.</param>
+    /// <param name="clock">Times the waits; the system's where null.</param>
+    internal static void RemoveRecord(IFileSystem fileSystem, string path, Action<WaitTold>? told = null, TimeProvider? clock = null)
+        => _ = OrAtOnce(
+            () =>
+            {
+                Delete(fileSystem, path, told ?? Waits.Told, clock ?? TimeProvider.System, CancellationToken.None);
+                return true;
+            },
+            () =>
+            {
+                fileSystem.DeleteFile(path);
+                return true;
+            });
+
+    /// <summary>
+    /// <see cref="OnceFree"/> for an act its caller made without waiting before, on a way out above all: where the stop of the
+    /// work ends the wait, <paramref name="act"/> is made once more, waiting for nothing, and what it meets is its answer - the
+    /// file's own failure, said beside what the work came to, never a stop in that answer's place.
+    /// </summary>
+    /// <typeparam name="T">What the act comes to.</typeparam>
+    /// <param name="waiting">The act, waiting for a holder.</param>
+    /// <param name="act">The act, waiting for none.</param>
+    internal static T OrAtOnce<T>(Func<T> waiting, Func<T> act)
+    {
+        ArgumentNullException.ThrowIfNull(waiting);
+        ArgumentNullException.ThrowIfNull(act);
+
+        try
+        {
+            return waiting();
+        }
+        catch (Results.StoppedLeavingException)
+        {
+            return act();
+        }
+    }
+
+    /// <summary>
     /// <see cref="OnceFree"/> for an act whose other ends are its caller's to answer: made again for as long as another open
     /// holds the file (<see cref="Held"/>), first after <paramref name="firstWait"/>, and ended where its stop - the one
     /// given, else the work's (<see cref="StopOf"/>) where the caller did not choose that it stands (<see cref="GivenNone"/>) -

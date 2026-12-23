@@ -157,13 +157,20 @@ public sealed partial class GitClient(
         string directory,
         CancellationToken cancellationToken = default)
     {
-        var (top, noWorkTree) = await TopOfWorkTreeAsync(directory, cancellationToken).ConfigureAwait(false);
+        var (top, _, noWorkTree) = await TopOfWorkTreeAsync(directory, prefixed: false, cancellationToken).ConfigureAwait(false);
 
-        return noWorkTree is null ? top : throw new HarnessException(HarnessExit.CommandFailed, noWorkTree);
+        return noWorkTree is null ? top : throw GitFailure.Of(noWorkTree);
+    }
+
+    public async Task<(string Root, string Prefix)?> GetRepositoryRootAndPrefixAsync(string directory, CancellationToken cancellationToken = default)
+    {
+        var (top, prefix, noWorkTree) = await TopOfWorkTreeAsync(directory, prefixed: true, cancellationToken).ConfigureAwait(false);
+
+        return noWorkTree is not null ? throw GitFailure.Of(noWorkTree) : top is null ? null : (top, prefix);
     }
 
     public async Task<string?> GetWorkTreeTopAsync(string directory, CancellationToken cancellationToken = default)
-        => (await TopOfWorkTreeAsync(directory, cancellationToken).ConfigureAwait(false)).Top;
+        => (await TopOfWorkTreeAsync(directory, prefixed: false, cancellationToken).ConfigureAwait(false)).Top;
 
     /// <summary>
     /// The top of the work tree git tells of at <paramref name="directory"/> - null where it is inside no repository - or,
@@ -172,12 +179,13 @@ public sealed partial class GitClient(
     /// and so is a place no reader can tell (<see cref="Placed"/>).
     /// </summary>
     /// <param name="directory">The directory git is asked in.</param>
+    /// <param name="prefixed">Whether git is asked, by the same question, how far below that top the directory is too; else the prefix is empty.</param>
     /// <param name="cancellationToken">Stops git.</param>
-    private async Task<(string? Top, string? NoWorkTree)> TopOfWorkTreeAsync(string directory, CancellationToken cancellationToken)
+    private async Task<(string? Top, string Prefix, string? NoWorkTree)> TopOfWorkTreeAsync(string directory, bool prefixed, CancellationToken cancellationToken)
     {
         var result = await RunQueryAsync(
             directory,
-            ["rev-parse", "--show-toplevel"],
+            prefixed ? ["rev-parse", "--show-toplevel", "--show-prefix"] : ["rev-parse", "--show-toplevel"],
             cancellationToken).ConfigureAwait(false);
 
         if (!result.Succeeded)
@@ -186,27 +194,29 @@ public sealed partial class GitClient(
                 && (result.StandardError.Contains(NoWorkTreeAnswer, StringComparison.OrdinalIgnoreCase)
                     || result.StandardError.Contains(UnnamedBareAnswer, StringComparison.OrdinalIgnoreCase)))
             {
-                return (null, CouldNotInspect(directory, result));
+                return (null, string.Empty, CouldNotInspect(directory, result));
             }
 
             EnsureNotAnError(result, directory);
-            return (null, null);
+            return (null, string.Empty, null);
         }
 
-        // Read as git spells it, never trimmed: a name may end in a space.
-        if (result.OutputLines is not [var root, ..])
+        // Read as git spells it, never trimmed: a name may end in a space. By position, for the prefix is an empty line at the top.
+        var lines = prefixed ? GitLines.Of(result.StandardOutput) : result.OutputLines;
+
+        if (lines is not [{ Length: > 0 } root, ..] || prefixed && lines.Count < 2)
         {
             // Older git answers a bare repository with success and no output.
-            return (null, $"git found a repository at '{directory}' but reported no working tree for it.");
+            return (null, string.Empty, $"git found a repository at '{directory}' but reported no working tree for it.");
         }
 
-        return (Placed(root, $"for the top of the work tree of '{directory}'", GitPlaceRemedy.Moving("that work tree")), null);
+        return (Placed(root, $"for the top of the work tree of '{directory}'", GitPlaceRemedy.Moving("that work tree")), prefixed ? lines[1] : string.Empty, null);
     }
 
-    public Task<GitWorktree?> GetMainWorktreeAsync(string directory, CancellationToken cancellationToken = default)
-        => MainWorktreeAsync(directory, top: null, cancellationToken);
+    public async Task<GitWorktree?> GetMainWorktreeAsync(string directory, CancellationToken cancellationToken = default)
+        => (await MainWorktreeAsync(directory, top: null, cancellationToken).ConfigureAwait(false))?.Main;
 
-    public Task<GitWorktree?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default)
+    public Task<(GitWorktree Main, GitWorktreeList Listed)?> GetMainWorktreeAsync(string directory, string top, CancellationToken cancellationToken = default)
     {
         ArgumentException.ThrowIfNullOrWhiteSpace(top);
 
@@ -214,7 +224,7 @@ public sealed partial class GitClient(
     }
 
     /// <summary>The main worktree of the repository at <paramref name="directory"/>, the top of whose work tree is <paramref name="top"/> where the caller asked git for it already.</summary>
-    private async Task<GitWorktree?> MainWorktreeAsync(string directory, string? top, CancellationToken cancellationToken)
+    private async Task<(GitWorktree Main, GitWorktreeList Listed)?> MainWorktreeAsync(string directory, string? top, CancellationToken cancellationToken)
     {
         // Taken from git's worktree list rather than derived from --git-common-dir. Asked
         // from the main checkout, that answer is the relative ".git", so the root would be
@@ -241,16 +251,14 @@ public sealed partial class GitClient(
 
         if (worktrees.Placed.Count == 0 && worktrees.Unplaced.Count == 0 && worktrees.UnplacedMain is null)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git listed no worktrees of '{directory}' (exit code {result.ExitCode}, no answer at all)");
         }
 
         // A main worktree no reader can tell is no main checkout of any: refused, never trimmed into another place.
         if (worktrees.UnplacedMain is { } unplaced)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"{PlatformPaths.Untold($"git lists '{unplaced.Spelled}' as the main worktree of '{directory}'", unplaced.Why)}; {GitPlaceRemedy.Moving("that checkout").For(unplaced.Spelled)}.");
         }
 
@@ -260,11 +268,13 @@ public sealed partial class GitClient(
         // one made apart from its checkout with --separate-git-dir. One that is the top of the work tree asked from is that
         // checkout, whatever else it is: a git directory whose own configuration records itself as its work tree is answered
         // with that same place below, so git need not be asked which it is.
-        return worktrees.Placed.FirstOrDefault() is { IsBare: false } main
+        var told = worktrees.Placed.FirstOrDefault() is { IsBare: false } main
             && !string.Equals(main.Path, top, StringComparison.Ordinal)
             && await IsGitDirectoryAsync(main.Path, cancellationToken).ConfigureAwait(false)
             ? await CheckoutOfAsync(directory, main, worktrees, cancellationToken).ConfigureAwait(false)
             : worktrees.Placed.FirstOrDefault();
+
+        return told is null ? null : (told, worktrees);
     }
 
     /// <summary>
@@ -698,8 +708,7 @@ public sealed partial class GitClient(
 
         if (lines.Count != commits.Count + pairs.Count)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git answered {ReportText.Counted(lines.Count, "line")} for the {commits.Count + pairs.Count} it was asked about {about}, so {untold} cannot be told.");
         }
 
@@ -707,7 +716,7 @@ public sealed partial class GitClient(
         {
             if (!lines[at].StartsWith("commit ", StringComparison.Ordinal))
             {
-                throw new HarnessException(HarnessExit.CommandFailed, $"git cannot read commit {commits[at]}, so {untold} cannot be told: {lines[at]}");
+                throw GitFailure.Of($"git cannot read commit {commits[at]}, so {untold} cannot be told: {lines[at]}");
             }
         }
 
@@ -750,8 +759,7 @@ public sealed partial class GitClient(
         // dropping empty lines would take the git directory for the prefix.
         if (GitLines.Of(result.StandardOutput) is not [var prefix, { Length: > 0 } gitDirectory, ..])
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git did not report where '{directory}' sits in its repository.");
         }
 
@@ -773,8 +781,7 @@ public sealed partial class GitClient(
         // whatever that repository tracks below the directory.
         if (await GetLocationAsync(directory, cancellationToken).ConfigureAwait(false) is not { Prefix.Length: 0 })
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"'{directory}' is not the top of a git repository of its own, so nothing was staged there: git "
                 + "finds it inside another repository's work tree, or in none, and staging would write that "
                 + "repository's index.");
@@ -1092,8 +1099,7 @@ public sealed partial class GitClient(
 
             if (answers.Count != together.Count)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git named {ReportText.Counted(answers.Count, "object")} for the {ReportText.Counted(together.Count, "file")} it was given to read.");
             }
 
@@ -1290,8 +1296,7 @@ public sealed partial class GitClient(
             return null;
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
+        throw GitFailure.Of(
             $"git could not tell whether '{path}' is a repository: {result.FailureSentence}");
     }
 
@@ -1328,13 +1333,12 @@ public sealed partial class GitClient(
 
     public async Task<IReadOnlyList<GitTouch>> CountTouchesAsync(
         string directory,
-        string from,
+        string? from,
         string to,
         IReadOnlyList<string> paths,
         StringComparison comparison,
         CancellationToken cancellationToken = default)
     {
-        ArgumentException.ThrowIfNullOrWhiteSpace(from);
         ArgumentException.ThrowIfNullOrWhiteSpace(to);
         ArgumentNullException.ThrowIfNull(paths);
 
@@ -1351,12 +1355,12 @@ public sealed partial class GitClient(
                 directory,
                 [
                     "--literal-pathspecs", "log", "--name-status", "--find-renames", "-z",
-                    "--no-color", "--no-show-signature", "--no-relative", "--format=@%H", $"{from}..{to}",
+                    "--no-color", "--no-show-signature", "--no-relative", "--format=@%H", from is null ? to : $"{from}..{to}",
                 ],
                 cancellationToken)
             .ConfigureAwait(false);
 
-        Ensure(result, $"count the commits between {from} and {to} that touched {ReportText.Counted(paths.Count, "path")}");
+        Ensure(result, $"count the commits {(from is null ? "up to" : $"between {from} and")} {to} that touched {ReportText.Counted(paths.Count, "path")}");
 
         var watched = paths.ToHashSet(StringComparer.FromComparison(comparison));
         var touches = new List<GitTouch>();
@@ -1375,8 +1379,7 @@ public sealed partial class GitClient(
 
             if (commit is null)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered the commits between {from} and {to} in a shape this build cannot read.");
             }
 
@@ -1388,8 +1391,7 @@ public sealed partial class GitClient(
 
             if (named.Length < takes)
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered the commits between {from} and {to} in a shape this build cannot read.");
             }
 
@@ -1416,8 +1418,7 @@ public sealed partial class GitClient(
         {
             0 when !result.TimedOut => true,
             1 when !result.TimedOut => false,
-            _ => throw new HarnessException(
-                HarnessExit.CommandFailed,
+            _ => throw GitFailure.Of(
                 $"Could not look for a stash in '{gitDirectory}': {result.FailureSentence}"),
         };
     }
@@ -1441,8 +1442,7 @@ public sealed partial class GitClient(
         {
             0 when !result.TimedOut => true,
             1 when !result.TimedOut => false,
-            _ => throw new HarnessException(
-                HarnessExit.CommandFailed,
+            _ => throw GitFailure.Of(
                 $"Could not determine whether '{path}' is ignored: {result.FailureSentence}"),
         };
     }
@@ -1523,7 +1523,7 @@ public sealed partial class GitClient(
 
         if (result.TimedOut || !Answered(await CheckIgnoreAsync(directory, ["."], cancellationToken, consultIndex).ConfigureAwait(false)))
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not ask git {asked}: {result.FailureSentence}");
+            throw GitFailure.Of($"Could not ask git {asked}: {result.FailureSentence}");
         }
 
         var decisions = new List<IgnoreDecision>(paths.Count);
@@ -1552,7 +1552,7 @@ public sealed partial class GitClient(
                 }
                 else if (answer.TimedOut)
                 {
-                    throw new HarnessException(HarnessExit.CommandFailed, $"Could not ask git {asked}: {answer.FailureSentence}");
+                    throw GitFailure.Of($"Could not ask git {asked}: {answer.FailureSentence}");
                 }
                 else
                 {
@@ -1603,8 +1603,7 @@ public sealed partial class GitClient(
 
         if (fields.Length != (paths.Count * 4) + 1)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"git answered which rules decide {ReportText.Counted(paths.Count, "path")} in a form this build cannot read.");
         }
 
@@ -1620,8 +1619,7 @@ public sealed partial class GitClient(
             // git names each path as it was asked, literally.
             if (!string.Equals(answered, Literally(path), StringComparison.Ordinal))
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered about '{answered}' where it was asked about '{Literally(path)}'.");
             }
 
@@ -1633,8 +1631,7 @@ public sealed partial class GitClient(
 
             if (!int.TryParse(fields[(index * 4) + 1], NumberStyles.None, CultureInfo.InvariantCulture, out var line))
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git answered which rule decides '{path}' in a form this build cannot read: "
                     + $"'{fields[(index * 4) + 1]}' is not a line number.");
             }
@@ -1671,8 +1668,7 @@ public sealed partial class GitClient(
             return null;
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
+        throw GitFailure.Of(
             $"Could not resolve '{reference}': {result.FailureSentence}");
     }
 
@@ -1689,7 +1685,7 @@ public sealed partial class GitClient(
 
         if (!result.Succeeded)
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"git could not read the commit {commit}: {result.FailureSentence}");
+            throw GitFailure.Of($"git could not read the commit {commit}: {result.FailureSentence}");
         }
 
         return ParentsNamedBy(result.StandardOutput);
@@ -1744,14 +1740,12 @@ public sealed partial class GitClient(
                             + "and run again.");
 
                 default:
-                    throw new HarnessException(
-                        HarnessExit.CommandFailed,
+                    throw GitFailure.Of(
                         $"git found nothing {named} share, and could not say whether this clone holds their whole history: {answer}");
             }
         }
 
-        throw new HarnessException(
-            HarnessExit.CommandFailed,
+        throw GitFailure.Of(
             $"Could not find where {named} part: {result.FailureSentence}");
     }
 
@@ -1913,7 +1907,7 @@ public sealed partial class GitClient(
     /// <param name="unanswered">The paths git answered "missing" for.</param>
     /// <param name="files">The commit's listing, where it was read already.</param>
     /// <param name="cancellationToken">Stops the question.</param>
-    /// <exception cref="HarnessException">One of them is listed, and could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">One of them is listed, and could not be read (<see cref="GitFailure.Exit"/>).</exception>
     private async Task RefuseListedButUnreadAsync(
         string directory,
         string commit,
@@ -2022,8 +2016,7 @@ public sealed partial class GitClient(
             entry.IndexOf('\t', StringComparison.Ordinal) is var tab and > 0
                 && entry[..tab].Split(' ') is [var mode, var type, var objectId]
                 ? new TreeEntry(mode, type, objectId, GitName.FromBytes(entry[(tab + 1)..]))
-                : throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                : throw GitFailure.Of(
                     $"git listed a tree entry in a form this build cannot read: '{GitName.FromBytes(entry).Quoted}'"))];
     }
 
@@ -2156,12 +2149,12 @@ public sealed partial class GitClient(
     /// no commit: git answers "missing" for a commit it cannot read exactly as it does for a file that was not there, and
     /// an unreadable commit passed off as absent files would pass a check that read nothing.
     /// </summary>
-    /// <exception cref="HarnessException">The commit could not be read (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">The commit could not be read (<see cref="GitFailure.Exit"/>).</exception>
     private static void CommitRead(string? type, string what)
     {
         if (type != "commit")
         {
-            throw new HarnessException(HarnessExit.CommandFailed, $"Could not {what}: git cannot read that commit.");
+            throw GitFailure.Of($"Could not {what}: git cannot read that commit.");
         }
     }
 
@@ -2185,6 +2178,10 @@ public sealed partial class GitClient(
         bool echoOutput = false,
         CancellationToken cancellationToken = default)
         => RunCoreAsync(directory, arguments, echoOutput, cancellationToken);
+
+    /// <inheritdoc/>
+    public Task<GitCommandResult> MakeRepositoryAsync(string directory, IReadOnlyList<string> arguments, CancellationToken cancellationToken = default)
+        => RunCoreAsync(directory, arguments, echoOutput: false, indexFile: null, standardInput: null, cancellationToken, makes: true);
 
     /// <inheritdoc/>
     public Task<GitCommandResult> RunWithinAsync(
@@ -2302,7 +2299,8 @@ public sealed partial class GitClient(
         GitOver? over = null,
         string? outputLog = null,
         IReadOnlyList<(string Name, string Value)>? settings = null,
-        Stream? outputTo = null)
+        Stream? outputTo = null,
+        bool makes = false)
     {
         ArgumentNullException.ThrowIfNull(arguments);
 
@@ -2311,6 +2309,9 @@ public sealed partial class GitClient(
         // front that nobody is watching.
         var environment = new Dictionary<string, string?>(StringComparer.Ordinal);
         UnattendedCommands.Apply(environment);
+
+        // Where the caller asked, whatever git works over below.
+        var comparedIn = GitHooks.SubcommandAt(arguments) is >= 0 and var verb && arguments[verb] == "diff" && !arguments.Contains("--no-index", StringComparer.Ordinal) ? directory : null;
 
         // What a stop of git could not reach or end is said under git, by the command line asked for: the settings the tool
         // adds of its own below name nothing the caller asked.
@@ -2340,7 +2341,8 @@ public sealed partial class GitClient(
                     standardInput: null,
                     cancellationToken,
                     nested: nested,
-                    over: over)
+                    over: over,
+                    makes: makes)
                 .ConfigureAwait(false);
 
             // 1 says that none is set.
@@ -2503,6 +2505,7 @@ public sealed partial class GitClient(
                 StandardOutputEncoding = outputEncoding,
                 Timeout = limit,
                 Isolation = hooks?.Isolation,
+                MakesItsRepository = makes,
 
                 // An answer a caller reads from a file of its own is written there whole as it arrives, and only its tail is
                 // held here: what one cat-file of a commit's every file answers is as large as the commit.
@@ -2524,8 +2527,18 @@ public sealed partial class GitClient(
 
             // git a look could not place is left to its start (IsInstalled), and one that start finds none of is missing in
             // git's words for it (StartedAsync), so a reader over this client says it as over the start.
-            Task<ProcessResult> Started(ProcessRequest starting)
-                => StartedAsync(_processRunner, () => _processRunner.RunAsync(starting, cancellationToken).SayingUnreached(asked, say));
+            async Task<ProcessResult> Started(ProcessRequest starting)
+            {
+                try
+                {
+                    return await StartedAsync(_processRunner, () => _processRunner.RunAsync(starting, cancellationToken).SayingUnreached(asked, say)).ConfigureAwait(false);
+                }
+                catch (HarnessException above) when (KnownCauses.Answerable(above) && above.NoTreeOfItsOwn)
+                {
+                    // As git says it beneath a root it was told: no repository there.
+                    return new ProcessResult(128, string.Empty, $"fatal: not a git repository: '{starting.WorkingDirectory}'", TimeSpan.Zero, TimedOut: false);
+                }
+            }
 
             try
             {
@@ -2627,8 +2640,24 @@ public sealed partial class GitClient(
             }
         }
 
-        return uncarried is null ? answered : throw uncarried;
+        return uncarried is null ? comparedIn is null ? answered : Compared(answered, comparedIn) : throw uncarried;
     }
+
+    /// <summary>The usage git's <c>diff</c> prints where it compares two paths outside a repository: of a command that asked no such thing, that it found none.</summary>
+    private const string PathsAlone = "usage: git diff --no-index";
+
+    /// <summary>
+    /// What a comparison answered in <paramref name="directory"/>: as git gave it, but where git found no repository there. Its <c>diff</c> then takes the
+    /// question for one of two paths outside any (<see cref="PathsAlone"/>), warns, or knows no option it was given, and prints that whole usage where every other question ends in one line: that is said in one line
+    /// too, naming the directory, in words read as git's own are (<see cref="NotARepositoryAnswers"/>).
+    /// </summary>
+    private static GitCommandResult Compared(GitCommandResult answered, string directory)
+        => answered is { Succeeded: false, TimedOut: false } && (SaysNoRepository(answered) || answered.StandardError.Contains(PathsAlone, StringComparison.Ordinal))
+            ? answered with { StandardError = $"'{directory}' is not a git repository: its .git is gone, or holds nothing git can read" }
+            : answered;
+
+    /// <summary>Whether git answered that a directory is in no repository it can open (<see cref="NotARepositoryAnswers"/>): the one reading of it.</summary>
+    private static bool SaysNoRepository(GitCommandResult answered) => NotARepositoryAnswers.Any(answer => answered.StandardError.Contains(answer, StringComparison.OrdinalIgnoreCase));
 
     /// <summary>
     /// What git reaches by the remotes a command line asks of (<see cref="GitMirrors.RemotesAsked"/>), asked of git itself in
@@ -2950,8 +2979,7 @@ public sealed partial class GitClient(
 
             if (field.Length < 4 || field[2] != ' ')
             {
-                throw new HarnessException(
-                    HarnessExit.CommandFailed,
+                throw GitFailure.Of(
                     $"git named a changed path in a form this build cannot read: '{GitName.FromBytes(field).Quoted}'");
             }
 
@@ -2965,7 +2993,7 @@ public sealed partial class GitClient(
             {
                 if (++index >= fields.Length)
                 {
-                    throw new HarnessException(HarnessExit.CommandFailed, $"git named a rename of '{entry.Path.Quoted}' with no path it was renamed from.");
+                    throw GitFailure.Of($"git named a rename of '{entry.Path.Quoted}' with no path it was renamed from.");
                 }
 
                 entry = entry with { Source = GitName.FromBytes(fields[index]) };
@@ -3005,8 +3033,7 @@ public sealed partial class GitClient(
 
         return int.TryParse(text, NumberStyles.None, CultureInfo.InvariantCulture, out var count)
             ? count
-            : throw new HarnessException(
-                HarnessExit.CommandFailed,
+            : throw GitFailure.Of(
                 $"git counted commits in a form this build cannot read: '{text}'");
     }
 
@@ -3043,8 +3070,7 @@ public sealed partial class GitClient(
     {
         if (!result.Succeeded)
         {
-            throw new HarnessException(
-                HarnessExit.CommandFailed,
+            throw GitFailure.Of(
                 $"Could not {what}: {result.FailureSentence}");
         }
     }
@@ -3057,13 +3083,12 @@ public sealed partial class GitClient(
     /// </summary>
     private static void EnsureNotAnError(GitCommandResult result, string directory)
     {
-        if (!result.TimedOut
-            && NotARepositoryAnswers.Any(answer => result.StandardError.Contains(answer, StringComparison.OrdinalIgnoreCase)))
+        if (!result.TimedOut && SaysNoRepository(result))
         {
             return;
         }
 
-        throw new HarnessException(HarnessExit.CommandFailed, CouldNotInspect(directory, result));
+        throw GitFailure.Of(CouldNotInspect(directory, result));
     }
 
     /// <summary>
@@ -3109,7 +3134,7 @@ public sealed partial class GitClient(
     /// <c>filepath.IsAbs(lfsdir)</c>, which on Windows holds only with a volume); else from the root of the drive it is read
     /// on, as git reads one. A drive's letter and colon with no separator after them is read as git reads it either way.
     /// </param>
-    /// <exception cref="HarnessException">That reading makes none of it (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">That reading makes none of it (<see cref="GitFailure.Exit"/>).</exception>
     internal static string Placed(string spelled, string asked, GitPlaceRemedy remedy, bool directory = true, string? from = null, bool rootedBelowFrom = false)
     {
         ArgumentNullException.ThrowIfNull(remedy);
@@ -3121,7 +3146,7 @@ public sealed partial class GitClient(
 
         return PlatformPaths.TryMadeWhole(read, gitOnWindows, directory, out var whole, out var why)
             ? whole
-            : throw new HarnessException(HarnessExit.CommandFailed, $"{PlatformPaths.Untold($"git answered '{spelled}' {asked}", why)}; {remedy.For(read)}.");
+            : throw GitFailure.Of($"{PlatformPaths.Untold($"git answered '{spelled}' {asked}", why)}; {remedy.For(read)}.");
     }
 
     /// <summary>
@@ -3133,7 +3158,7 @@ public sealed partial class GitClient(
     /// <param name="result">git's successful answer.</param>
     /// <param name="asked">What git was asked it for, as the refusal says it: <c>for where it keeps index in 'x'</c>.</param>
     /// <param name="nul">Whether git ends its answer with a NUL; else with a line break.</param>
-    /// <exception cref="HarnessException">git printed no line, or no NUL (<see cref="HarnessExit.CommandFailed"/>).</exception>
+    /// <exception cref="HarnessException">git printed no line, or no NUL (<see cref="GitFailure.Exit"/>).</exception>
     internal static string PlaceAnswered(GitCommandResult result, string asked, bool nul = false)
     {
         string? place;
@@ -3148,7 +3173,7 @@ public sealed partial class GitClient(
             place = result.OutputLines.FirstOrDefault();
         }
 
-        return place ?? throw new HarnessException(HarnessExit.CommandFailed, $"git answered nothing {asked}, so no place of it can be told.");
+        return place ?? throw GitFailure.Of($"git answered nothing {asked}, so no place of it can be told.");
     }
 
     /// <summary>How a command that runs the repository's hooks on purpose runs: inside an isolation or none, and the values its environment is given.</summary>

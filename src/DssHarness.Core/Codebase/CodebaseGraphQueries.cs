@@ -89,8 +89,8 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         _affecting = new(() => new CodebaseAffectedIndex(this));
         _generatedTypes = new(() =>
         {
-            var types = Work.Each(_held.Extracts)
-                .SelectMany(file => (file.Value?.Built?.Types ?? []).Select(type => (Type: type, Path: file.Key)))
+            var types = Work.Each(_held.Answering(GraphFileAnswers.OwnCode))
+                .SelectMany(path => (_held.Extract(path)?.Built?.Types ?? []).Select(type => (Type: type, Path: path)))
                 .Where(type => _held.GeneratedOf(type.Type.Id) is not null)
                 .GroupBy(type => type.Type.Id, StringComparer.Ordinal)
                 .ToDictionary(alike => alike.Key, alike => alike.OrderBy(type => type.Path, StringComparer.Ordinal).First(), StringComparer.Ordinal);
@@ -1214,6 +1214,10 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>The nodes the view holds, by id, its sets of files left out.</summary>
     internal IEnumerable<string> Nodes => _held.Ids;
 
+    /// <summary>The nodes of the kind <paramref name="kind"/> the view holds, by id.</summary>
+    /// <param name="kind">A kind of what an extract declares (<see cref="CodeNodeKinds"/>).</param>
+    internal IEnumerable<string> NodesOf(string kind) => _held.OfKind(kind);
+
     /// <summary>What the walk of what changes affect asks of the view (<see cref="CodebaseAffected"/>), made the first time it is.</summary>
     internal CodebaseAffectedIndex Affecting => _affecting.Value;
 
@@ -1251,6 +1255,29 @@ public sealed partial class CodebaseGraphQueries : IDisposable
     /// <summary>The extract of the file at <paramref name="path"/> as the view holds it; null where it keeps none.</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
     internal FileExtract? ExtractOf(string path) => _held.Extract(path);
+
+    /// <summary>
+    /// Whether its compiler bound the file at <paramref name="path"/> (<see cref="FileExtract.Bound"/>), as the lookups say it of each file the
+    /// view is linked with; of one it keeps out of its links, as its extract says it. Null where the view keeps no extract of it.
+    /// </summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    internal bool? BoundOf(string path) => (_held.Said(path)?.Bound) ?? _held.Extract(path)?.Bound;
+
+    /// <summary>The files, by path, whose extract holds what a question of the whole view looks for: those it reads, and no other.</summary>
+    /// <param name="asked">What it looks for.</param>
+    internal IReadOnlyList<string> Answering(GraphFileAnswers asked) => _held.Answering(asked);
+
+    /// <summary>What the code of the file at <paramref name="path"/> leaves unsaid of what it names (<see cref="GraphFileUnsaid"/>).</summary>
+    /// <param name="path">A file's path, relative to the tree with forward separators.</param>
+    internal GraphFileUnsaid UnsaidOf(string path) => _held.Unsaid(path);
+
+    /// <summary>The files that say what the code of the node <paramref name="id"/> names reaches: those that declare it, and those that say it of a node they do not declare.</summary>
+    /// <param name="id">A node's id, or that of one no file declares.</param>
+    internal IEnumerable<string> SayingOf(string id) => PathsOf(id).Union(_held.Saying(id), StringComparer.Ordinal);
+
+    /// <summary>The files that declare the node <paramref name="id"/> names, a file's own among them; none of a node the view does not hold, nor of one no file declares.</summary>
+    /// <param name="id">A node's id.</param>
+    internal IReadOnlyList<string> PathsOf(string id) => _held.Symbol(id)?.Paths ?? [];
 
     /// <summary>Whether the view lists the file at <paramref name="path"/> as read and holds no extract of it that reads (<see cref="Unheld"/>).</summary>
     /// <param name="path">A file's path, relative to the tree with forward separators.</param>
@@ -2616,9 +2643,6 @@ public sealed partial class CodebaseGraphQueries : IDisposable
         => Affecting.Definitions.SeveralOf(id) is { } several
             ? [.. several.Of.Values.SelectMany(held => held).Select(one => DeclaredIn(one.Id, one.Path)).OfType<NodeAt>().OrderBy(at => at.Path, StringComparer.Ordinal).ThenBy(at => at.Node.Start)]
             : [];
-
-    /// <summary>Every declaration the view holds, at each place it is declared, in no order: a step for each (<see cref="Work.Each{T}"/>).</summary>
-    internal IEnumerable<NodeAt> Declared() => Work.Each(_held.Ids.SelectMany(_held.Declared));
 
     /// <summary>
     /// Whether the graph may miss an edge of a node, so an answer that gives none of it adds a text search: its file carries a

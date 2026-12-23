@@ -152,6 +152,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 // The session says what it started on - the model and the effort - so a run read back from its stream
                 // alone knows both as the run that wrote it did.
                 (_launchBegan, _launchOpened) = (true, started.At);
+                events?.LaunchBegan(Began);
                 _serving = started.Model;
                 Effort = started.Effort ?? Effort;
                 break;
@@ -205,6 +206,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 // passed over untried - before a move, or before the walk's first launch - was never handed a launch, and
                 // changes nothing.
                 _launchBegan = false;
+                events?.LaunchBegan(Began);
 
                 if (_beforeMove is { } before)
                 {
@@ -228,6 +230,7 @@ public sealed class AgentRunSpend(AgentProviders providers, string? serving, IFl
                 if (finished.Status == AgentRunStatus.NotStarted)
                 {
                     _launchBegan = false;
+                    events?.LaunchBegan(Began);
                 }
 
                 break;

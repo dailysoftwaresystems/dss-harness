@@ -397,7 +397,7 @@ public sealed class CommandPipelineTests : IDisposable
             {
                 "answered" => Task.FromResult(CommandOutcome.Ok("done") with { Data = ["""{"exitCode":0,"summary":"done","legs":["a"]}"""], Quiet = true }),
                 "refused" => Task.FromResult(CommandOutcome.Refused("nothing was changed")),
-                _ => throw new HarnessException(HarnessExit.CommandFailed, "git would not answer."),
+                _ => throw DssHarness.Core.Git.GitFailure.Of("git would not answer."),
             },
             CancellationToken.None);
 
@@ -405,7 +405,7 @@ public sealed class CommandPipelineTests : IDisposable
         {
             "answered" => (HarnessExit.Success, "done", new JsonArray("a")),
             "refused" => (HarnessExit.Refused, "nothing was changed", new JsonArray()),
-            "threw" => (HarnessExit.CommandFailed, "git would not answer.", new JsonArray()),
+            "threw" => (HarnessExit.FileFailed, "git would not answer.", new JsonArray()),
             _ => (HarnessExit.UsageError, $"Directory '{Path.Combine(_tree.Path, "not-there")}' does not exist.", new JsonArray()),
         };
 

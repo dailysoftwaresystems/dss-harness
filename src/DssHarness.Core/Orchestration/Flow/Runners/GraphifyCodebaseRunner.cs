@@ -14,7 +14,7 @@ namespace DssHarness.Core.Orchestration.Flow;
 /// agent's view. Its output is that sync's. A graph is a map, never red over what it holds: the step fails over a file it
 /// could not read only where its <c>failOn: incomplete</c> says so (<see cref="HarnessExit.CommandFailed"/>). It is refused
 /// (<see cref="HarnessExit.Refused"/>) where the agent it names has no worktree to list; and it fails where git could not be started (<see cref="HarnessExit.ToolMissing"/>) or
-/// failed to list the tree (<see cref="HarnessExit.CommandFailed"/>). No path of the graph is held to a length: this tool
+/// failed to list the tree (<see cref="Git.GitFailure.Exit"/>). No path of the graph is held to a length: this tool
 /// alone writes and reads it, and reaches a path past Windows' 260 characters as any other.
 /// </summary>
 /// <param name="contextLoader">Finds the repository and its configuration.</param>

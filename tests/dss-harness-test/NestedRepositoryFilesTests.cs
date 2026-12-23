@@ -118,7 +118,7 @@ public sealed class NestedRepositoryFilesTests : IDisposable
         var refused = await Assert.ThrowsAsync<HarnessException>(() => ListAsync(inner));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"git answered 'C:rules' for the excludes file read in '{inner}', which is no whole path, read from wherever each program "
+            (HarnessExit.FileFailed, $"git answered 'C:rules' for the excludes file read in '{inner}', which is no whole path, read from wherever each program "
                 + "reading it starts, so no place of it can be told; set core.excludesFile to one in a directory on a drive or a share whose names Windows "
                 + "keeps as they are spelt."),
             (refused.ExitCode, refused.Message));
@@ -299,7 +299,7 @@ public sealed class NestedRepositoryFilesTests : IDisposable
         Write("own.txt\n", inner, ".git", "info", "exclude");
         _person.Fails = true;
 
-        Assert.Equal(HarnessExit.CommandFailed, (await Assert.ThrowsAsync<HarnessException>(() => ListAsync(inner))).ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, (await Assert.ThrowsAsync<HarnessException>(() => ListAsync(inner))).ExitCode);
         AssertOnlyCopies([]);
     }
 

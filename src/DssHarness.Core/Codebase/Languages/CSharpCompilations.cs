@@ -357,10 +357,16 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     /// The options a build of <paramref name="parsed"/> has its sources parsed with: its command line's, its documentation
     /// comments read as structure where its build writes no documentation file (<see cref="DocumentationMode.None"/>), as the
     /// reading of syntax alone reads them - so a bound file keeps each declaration's summary; what the compiler binds is the
-    /// same either way.
+    /// same either way. The compiler is told to follow no value for whether it may be null (<see cref="NullableAnalysis"/>):
+    /// that says a build's warnings, never what a name is of, and it is much of the work of a bind. A compiler that does
+    /// not know the switch follows them, and answers the same.
     /// </summary>
     internal static CSharpParseOptions OptionsOf(CSharpCommandLineArguments parsed)
-        => parsed.ParseOptions.DocumentationMode == DocumentationMode.None ? parsed.ParseOptions.WithDocumentationMode(DocumentationMode.Parse) : parsed.ParseOptions;
+        => (parsed.ParseOptions.DocumentationMode == DocumentationMode.None ? parsed.ParseOptions.WithDocumentationMode(DocumentationMode.Parse) : parsed.ParseOptions)
+            .WithFeatures([.. parsed.ParseOptions.Features.Where(feature => !string.Equals(feature.Key, NullableAnalysis, StringComparison.OrdinalIgnoreCase)), new(NullableAnalysis, "never")]);
+
+    /// <summary>The compiler's switch for whether it follows each value a body gives for whether it may be null.</summary>
+    private const string NullableAnalysis = "run-nullable-analysis";
 
     /// <summary>
     /// The compilation of each build <paramref name="planned"/> holds of each project <paramref name="only"/> names - every one
@@ -491,8 +497,8 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
     /// <param name="early">The tree of a source parsed already, taken as its own; null where it was not.</param>
     internal (List<SyntaxTree>? Trees, IReadOnlyList<string> Made, string? Why) TreesOf(CSharpPlanned plan, CSharpCommandLineArguments parsed, Func<string, CSharpParseOptions, SyntaxTree?> early)
     {
-        var trees = new List<SyntaxTree>();
         var options = OptionsOf(parsed);
+        var read = new List<(string Path, string? Text, SyntaxTree? Tree)>();
 
         foreach (var source in plan.Sources)
         {
@@ -500,7 +506,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
 
             if (early(source, options) is { } tree)
             {
-                trees.Add(tree);
+                read.Add((source, null, tree));
                 continue;
             }
 
@@ -509,7 +515,7 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
                 return (null, [], NotThere(source, unlooked: null));
             }
 
-            trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(text), options, source));
+            read.Add((source, text, null));
         }
 
         var made = new List<string>();
@@ -520,12 +526,14 @@ public sealed class CSharpCompilations(IFileSystem fileSystem, StringComparer pa
 
             if (TextOf(fileSystem, file) is { } text)
             {
-                trees.Add(CSharpSyntaxTree.ParseText(SourceText.From(text), options, file));
+                read.Add((file, text, null));
                 made.Add(file);
             }
         }
 
-        return (trees, made, null);
+        // Read one after another and parsed at once, as many as a sync reads (CodebaseGraphService.ReadTogether): a
+        // compilation needs every one of them - any may declare what another names - and none's tree needs another's. A parse that fails is thrown as it is, the first of them.
+        return ([.. SideBySide.Each(read, one => one.Tree ?? CSharpSyntaxTree.ParseText(SourceText.From(one.Text!), options, one.Path))], made, null);
     }
 
     /// <summary>The tree of the one file at <paramref name="path"/>, a source or what a generator wrote (<paramref name="generated"/>), parsed under <paramref name="options"/>; null where it is not there.</summary>

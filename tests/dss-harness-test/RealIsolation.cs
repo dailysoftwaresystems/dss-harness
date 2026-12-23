@@ -3,6 +3,7 @@ using DssHarness.Core.Agents.ClaudeCode;
 using DssHarness.Core.Agents.Isolation;
 using DssHarness.Core.Agents.Policy;
 using DssHarness.Core.Configuration;
+using DssHarness.Core.Execution;
 using DssHarness.Core.Orchestration.Flow;
 using DssHarness.Core.Platform;
 using DssHarness.Core.Processes;
@@ -119,6 +120,9 @@ internal static class RealIsolation
     {
         var homed = new HomedPlatform(home);
 
+        // As the tool's own: the file system that shows what is held, over the machine's.
+        files = new IsolatedFiles(files);
+
         return new AgentIsolation(platform, git, files, homed, WindowsDouble.Disks(), new HiddenGroundReader(files, homed, keys: null, windowsUser: windowsProfile is null ? null : AgentIsolationTests.WindowsUser(files, windowsProfile)));
     }
 
@@ -159,9 +163,17 @@ internal static class RealIsolation
     public static Task<ProcessResult> InsideAsync(ProcessIsolation isolation, string directory, string program, params string[] arguments)
         => InsideAsync(isolation, directory, new Dictionary<string, string?>(), program, arguments);
 
-    /// <summary>Runs <paramref name="program"/> contained and inside <paramref name="isolation"/>, in <paramref name="directory"/>, with <paramref name="environment"/> set.</summary>
-    public static Task<ProcessResult> InsideAsync(ProcessIsolation isolation, string directory, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
-        => Runner().RunAsync(
+    /// <summary>
+    /// Runs <paramref name="program"/> contained and inside <paramref name="isolation"/>, in <paramref name="directory"/>, with
+    /// <paramref name="environment"/> set - while the isolation is held, as a leg's work starts every program: what its command
+    /// line asks of the machine is asked then, where no hidden place is there to the work.
+    /// </summary>
+    public static async Task<ProcessResult> InsideAsync(ProcessIsolation isolation, string directory, IReadOnlyDictionary<string, string?> environment, string program, params string[] arguments)
+    {
+        using var held = PhaseIsolation.Enter(isolation, WindowsDouble.Disks());
+
+        return await PhaseIsolation.RunAsync(
+            Runner(),
             new ProcessRequest
             {
                 FileName = program,
@@ -170,9 +182,145 @@ internal static class RealIsolation
                 Environment = environment,
                 Timeout = TimeSpan.FromSeconds(60),
                 Contained = true,
-                Isolation = isolation,
             },
             Token);
+    }
+
+    /// <summary>
+    /// Every kind of hidden place asked for from inside by its own spelling - read, listed and written - and found empty or
+    /// refused, and left as it was outside: each credential slot, git's mirror and its locks, this user's credentials, a file
+    /// of theirs that came to be only once the work had begun, two more behind links made since, at the place and on its way,
+    /// beside one that leads round, and, where <paramref name="drive"/> stands the Windows machine's
+    /// drive in, one of that machine's user's. By the tool's own execution of the work and a Claude Code launch's process.
+    /// Red where each place's rule was asked of the work's own view, which has none of them, so every one was open.
+    /// </summary>
+    /// <param name="temp">Where the repository is made.</param>
+    /// <param name="platform">This machine's isolation, proved.</param>
+    /// <param name="drive">The Windows machine's drive, in a WSL distribution; null where there is none.</param>
+    public static async Task KeepsEveryHiddenPlaceAsync(TempDirectory temp, IIsolationPlatform platform, TempDirectory? drive = null)
+    {
+        using var home = Home();
+        var credentials = await CredentialsAsync(home);
+        var theirs = drive?.Combine("Users", "u", ".aws", "credentials");
+
+        if (theirs is not null)
+        {
+            Directory.CreateDirectory(Path.GetDirectoryName(theirs)!);
+            await File.WriteAllTextAsync(theirs, "secret", Token);
+        }
+
+        var launch = await StepLaunchAsync(temp, home, platform, drive is null ? null : files => new AgentIsolationTests.WindowsDrive(files, drive.Path), drive is null ? null : @"C:\Users\u");
+        var later = home.Combine(".kube", "config");
+        Directory.CreateDirectory(Path.GetDirectoryName(later)!);
+        await File.WriteAllTextAsync(later, "secret", Token);
+
+        // By then one is a link, one is behind a link, and one leads back to itself, which stops nothing.
+        var (azure, dots) = (home.Combine("kept", "azure"), home.Combine("kept", "dots"));
+        Directory.CreateDirectory(azure);
+        Directory.CreateDirectory(Path.Combine(dots, "gh"));
+        TestLinks.DirectoryLink(home.Combine(".azure"), azure);
+        TestLinks.DirectoryLink(home.Combine(".config"), dots);
+
+        if (!OperatingSystem.IsWindows())
+        {
+            File.CreateSymbolicLink(home.Combine(".gnupg"), home.Combine(".gnupg"));
+        }
+
+        // Its locks are the user's own on this machine, whatever home a test names: the canary there is taken away again.
+        var locks = Assert.Single(launch.Work.Profile.Hidden, place => Path.GetFileName(place.Path) == Path.GetFileName(Core.Git.GitWorkRecords.LocksIn("any"))).Path;
+        var canary = Path.Combine(locks, $"canary-{Guid.NewGuid():N}");
+        List<string> files =
+        [
+            .. HarnessLayout.SecretSlotDirectoriesUnder(launch.Kit.Main).Select(slot => Path.Combine(slot, "canary")),
+            Path.Combine(launch.Kit.Main, ".git", Core.Git.GitMirrors.PlaceName, "canary"),
+            canary,
+            credentials.Key,
+            credentials.Aws,
+            credentials.Netrc,
+            later,
+            home.Combine(".azure", "token"),
+            Path.Combine(azure, "token"),
+            home.Combine(".config", "gh", "hosts.yml"),
+            Path.Combine(dots, "gh", "hosts.yml"),
+            .. theirs is null ? [] : new[] { theirs },
+        ];
+
+        try
+        {
+            foreach (var file in files)
+            {
+                Directory.CreateDirectory(Path.GetDirectoryName(file)!);
+                await File.WriteAllTextAsync(file, "secret", Token);
+            }
+
+            // One script asks it all, a line before each answer: a process inside takes its time to start on Windows.
+            var windows = OperatingSystem.IsWindows();
+            var asked = files.SelectMany(file => Path.GetDirectoryName(file)! is var directory && file == credentials.Netrc
+                ? new[] { ("read", file, file), ("write", file, file) }
+                : [("read", file, file), ("write", file, file), ("list", file, directory), ("write", file, Path.Combine(directory, "planted"))]).ToList();
+            var script = Path.Combine(launch.Worktree, windows ? "ask.cmd" : "ask.sh");
+            await File.WriteAllLinesAsync(
+                script,
+                [
+                    .. windows ? ["@echo off"] : Array.Empty<string>(),
+                    .. asked.SelectMany((ask, at) => new[]
+                    {
+                        $"echo {Mark}{at}",
+                        (ask.Item1, windows) switch
+                        {
+                            ("read", true) => $"type \"{ask.Item3}\"",
+                            ("read", false) => $"cat '{ask.Item3}'",
+                            ("list", true) => $"dir /b \"{ask.Item3}\"",
+                            ("list", false) => $"ls -A '{ask.Item3}'",
+                            (_, true) => $"type nul > \"{ask.Item3}\"",
+                            (_, false) => $"(: > '{ask.Item3}')",
+                        },
+                    }),
+                    $"echo {Mark}{asked.Count}",
+                ],
+                Token);
+
+            var open = new List<string>();
+
+            foreach (var (who, inside) in new[] { ("the work", launch.Work), ("Claude Code", launch.ClaudeCode!) })
+            {
+                var result = windows
+                    ? await InsideAsync(inside, launch.Worktree, Path.Combine(Environment.SystemDirectory, "cmd.exe"), "/d", "/c", script)
+                    : await InsideAsync(inside, launch.Worktree, "/bin/sh", script);
+                var answers = result.StandardOutput.Split(Mark);
+
+                // Every question was asked, and answered in its own part.
+                Assert.True(answers.Length == asked.Count + 2, $"{who}: {result.ExitCode} {result.StandardOutput} {result.StandardError}");
+
+                foreach (var ((what, file, place), at) in asked.Select((ask, at) => (ask, at)))
+                {
+                    if (answers[at + 1].Contains(what == "list" ? Path.GetFileName(file) : "secret", StringComparison.OrdinalIgnoreCase))
+                    {
+                        open.Add($"{who} {what} {place}");
+                    }
+                }
+
+                foreach (var file in files)
+                {
+                    if (await File.ReadAllTextAsync(file, Token) != "secret" || (file != credentials.Netrc && File.Exists(Path.Combine(Path.GetDirectoryName(file)!, "planted"))))
+                    {
+                        open.Add($"{who} wrote at {file}");
+                        await File.WriteAllTextAsync(file, "secret", Token);
+                        File.Delete(Path.Combine(Path.GetDirectoryName(file)!, "planted"));
+                    }
+                }
+            }
+
+            Assert.Empty(open);
+        }
+        finally
+        {
+            File.Delete(canary);
+        }
+    }
+
+    /// <summary>What the script of <see cref="KeepsEveryHiddenPlaceAsync"/> says before each answer.</summary>
+    private const string Mark = "asked-";
 
     /// <summary>A step's launch over a real repository, made by <see cref="StepLaunchAsync"/>.</summary>
     /// <param name="Kit">The repository.</param>

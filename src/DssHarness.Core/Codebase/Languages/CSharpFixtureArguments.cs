@@ -30,6 +30,9 @@ public sealed class CSharpFixtureArguments(Func<SyntaxTree, SemanticModel?> mode
     /// <summary>One value a constructor hands up its chain: the parameter of the next constructor it is given to - none for a write of <c>TypeArgs</c> - and what it is (<see cref="Classify"/>).</summary>
     private readonly record struct Hand(int Target, bool Some, int Parameter);
 
+    /// <summary>Held while an answer is told or kept: the files of a bind that ask are read and bound side by side, and each answer is told once.</summary>
+    private readonly Lock _telling = new();
+
     /// <summary>Of each constructor and setter read, by its definition: what reaches the framework's attribute of it.</summary>
     private readonly Dictionary<IMethodSymbol, Handed> _kept = new(SymbolEqualityComparer.Default);
 
@@ -41,6 +44,14 @@ public sealed class CSharpFixtureArguments(Func<SyntaxTree, SemanticModel?> mode
     /// </summary>
     /// <param name="data">The attribute as the compiler binds it.</param>
     internal bool Gives(AttributeData data)
+    {
+        lock (_telling)
+        {
+            return Told(data);
+        }
+    }
+
+    private bool Told(AttributeData data)
     {
         if (data.AttributeConstructor is { } made && Of(made) is var handed
             && (handed.Own || handed.Passed.Any(at => at < data.ConstructorArguments.Length && Gives(data.ConstructorArguments[at]))))

@@ -120,7 +120,8 @@ public sealed partial class AgentPolicy
     private readonly IReadOnlyList<string> _writableRoots;
     private readonly IReadOnlyList<string> _refusalReadRoots;
     private readonly IReadOnlyList<string> _allRoots;
-    private readonly IReadOnlyList<Unreachable> _unreachable;
+    /// <summary>The places no action reaches, as they were as the policy was made (<see cref="Reached"/>).</summary>
+    private readonly Unreaching _start;
     private readonly Isolation.UnplacedPlace? _unplaced;
     private readonly IReadOnlyList<string> _state;
 
@@ -135,7 +136,7 @@ public sealed partial class AgentPolicy
     private readonly string? _reporterRoot;
     private readonly string? _resolvedReporterRoot;
     private readonly IReadOnlyList<string> _gitTrees;
-    private readonly IReadOnlyCollection<string> _guardedNames;
+    private readonly IReadOnlyList<string> _namedElsewhere;
     private readonly Dictionary<string, StringComparison> _permits;
 
     /// <summary>
@@ -170,12 +171,12 @@ public sealed partial class AgentPolicy
         // Every root by its own spelling: a refusal beneath one compares by the key, and a check that lets something
         // through compares as the root's volume does (Permits).
         _allRoots = Resolve(ground.Roots(StringComparison.Ordinal));
-        _unreachable =
+        IReadOnlyList<Unreachable> unreachable =
         [
-            new(Resolve([.. ground.SlotDirectories, .. ground.TreeSlots]), "the credential slots", "is a credential slot of this tool"),
-            new(Resolve(ground.Hidden.ClaudeCodeDirectories), "the Claude Code directories", "lies in a Claude Code directory this run reads"),
-            new(Resolve([.. ground.Hidden.CredentialPlaces.Select(place => place.Path)]), "the user's credentials", "lies in a place the user keeps credentials in"),
-            new([.. ground.Hidden.WindowsUser.Places.Select(place => ResolvedOrSpelt(place.Path)).Distinct(StringComparer.Ordinal)], "the Windows user's credentials", "lies in a place the Windows machine's user keeps credentials in"),
+            Kind([.. ground.SlotDirectories, .. ground.TreeSlots], Resolved, "the credential slots", "is a credential slot of this tool"),
+            Kind(ground.Hidden.ClaudeCodeDirectories, Resolved, "the Claude Code directories", "lies in a Claude Code directory this run reads"),
+            Kind([.. ground.Hidden.CredentialPlaces.Select(place => place.Path)], Resolved, "the user's credentials", "lies in a place the user keeps credentials in"),
+            Kind([.. ground.Hidden.WindowsUser.Places.Select(place => place.Path)], ResolvedOrSpelt, "the Windows user's credentials", "lies in a place the Windows machine's user keeps credentials in"),
         ];
 
         // A place the user keeps credentials in, or a Claude Code directory, that no reader can tell is never resolved: it
@@ -223,19 +224,59 @@ public sealed partial class AgentPolicy
         }
 
         // Every tree whose git's own files no write reaches: the agent's roots, and the trees it touches beyond them, each
-        // spelling once - its names are what a short name may stand for (_guardedNames).
+        // spelling once - its names are what a short name may stand for (Unreaching.Names).
         _gitTrees = [.. _allRoots.Concat(Resolve(ground.Trees ?? [])).Distinct(StringComparer.Ordinal)];
 
         // Every name a guard holds - each segment of a place no agent reaches and of git's own directory of each tree,
         // and each literal segment of a path rule - which a short name may stand for on Windows: each spelling once, for a
         // short name is made of a spelling, and two spellings of one key may shorten apart.
-        _guardedNames = [.. _unreachable.SelectMany(kind => kind.Places).Concat(_state).Concat(_gitTrees.Select(tree => Path.Combine(tree, ".git")))
+        _namedElsewhere = [.. _state.Concat(_gitTrees.Select(tree => Path.Combine(tree, ".git")))
             .Concat(_rules.Where(pair => pair.Rule.Verb is AgentRuleVerb.Read or AgentRuleVerb.Write).Select(pair => pair.Rule.Pattern))
             .Concat(_protectedPaths.Select(pair => pair.Text))
-            .Concat(_worktreePolicyWrites.Select(pair => pair.Text))
-            .SelectMany(place => place.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
-            .Where(name => !name.EndsWith(':') && name.IndexOfAny(['*', '?', '[']) < 0)
-            .Distinct(StringComparer.Ordinal)];
+            .Concat(_worktreePolicyWrites.Select(pair => pair.Text))];
+        _start = new Unreaching(this, unreachable);
+
+        Unreachable Kind(IEnumerable<string> places, Func<string, string> resolved, string rule, string what)
+        {
+            IReadOnlyList<string> given = [.. places.Select(Whole)];
+
+            return new Unreachable([.. given.Select(resolved).Distinct(StringComparer.Ordinal)], rule, what) { Given = given };
+        }
+    }
+
+    /// <summary>
+    /// The places no action reaches, as the call of a tool being answered finds them (<see cref="AgentPolicyCall"/>): a link at one,
+    /// or on its way, may lead elsewhere since the policy was made. As they were then where none is being answered.
+    /// </summary>
+    private Unreaching Reached => AgentPolicyCall.Current?.Of(this, AsTheyStand) ?? _start;
+
+    /// <summary>
+    /// Each of those places where it leads now, the walk made once for all of them; by its own name alone where that cannot be
+    /// followed, for no path can be followed through it either, or where it came to hold a root of the agent's, which is refused
+    /// as it starts and would else refuse it every path from then on.
+    /// </summary>
+    private Unreaching AsTheyStand()
+    {
+        // Asked while the work's own view of the machine may be held, to which no hidden place is there: looked at outside it.
+        using var whole = Execution.PhaseIsolation.Leave();
+        var ways = new Isolation.HiddenWays(_fileSystem);
+        IReadOnlyList<Unreachable> now = [.. _start.Kinds.Select(kind => kind with { Places = [.. kind.Given.Select(place => Stands(kind, place)).Distinct(StringComparer.Ordinal)] })];
+
+        return now.Zip(_start.Kinds).All(kinds => kinds.First.Places.SequenceEqual(kinds.Second.Places, StringComparer.Ordinal)) ? _start : new Unreaching(this, now);
+
+        string Stands(Unreachable kind, string place)
+        {
+            var way = ways.Of(place);
+
+            if ((way.Round ?? way.Why) is not null || way.Real == place)
+            {
+                return place;
+            }
+
+            var real = Plain(way.Real, _ground.WorkingDirectory);
+
+            return !kind.Places.Contains(real, StringComparer.Ordinal) && _allRoots.Append(_workingRoot).Any(root => string.Equals(root, real, PathCase.Compared) || PathContainment.IsBelow(real, root, PathCase.Compared)) ? place : real;
+        }
     }
 
     /// <summary>
@@ -966,7 +1007,7 @@ public sealed partial class AgentPolicy
     {
         foreach (var form in new[] { asked, resolved })
         {
-            foreach (var kind in _unreachable)
+            foreach (var kind in Reached.Kinds)
             {
                 if (kind.Weighed.Holding(WholeOf(form)) is not null)
                 {
@@ -988,14 +1029,44 @@ public sealed partial class AgentPolicy
     /// <param name="Is">What a path inside one is, as a file tool's refusal says it.</param>
     private sealed record Unreachable(IReadOnlyList<string> Places, string Rule, string Is)
     {
-        /// <summary>Its places, resolved: set by its making alone, so <see cref="Weighed"/>, made of them, is never another list's.</summary>
-        public IReadOnlyList<string> Places { get; } = Places;
+        private readonly Lazy<RefusingPlaces> _weighed = new(() => RefusingPlaces.Of(Places));
+
+        /// <summary>Its places as the ground gives them, whole, no link followed.</summary>
+        public IReadOnlyList<string> Given { get; init; } = [];
+
+        /// <summary>Its places, resolved, with <see cref="Weighed"/> made of them.</summary>
+        public IReadOnlyList<string> Places
+        {
+            get;
+            init => (field, _weighed) = (value, new(() => RefusingPlaces.Of(value)));
+        } = Places;
 
         /// <summary>
         /// Its places, weighed as a check that refuses weighs a path (<see cref="RefusingPlaces"/>): in any letter case or
         /// Unicode form, and by both names macOS gives what is on its data volume, at every depth.
         /// </summary>
-        public RefusingPlaces Weighed { get; } = RefusingPlaces.Of(Places);
+        public RefusingPlaces Weighed => _weighed.Value;
+    }
+
+    /// <summary>The places no action reaches at one moment, and what is read of them.</summary>
+    /// <param name="policy">The policy.</param>
+    /// <param name="kinds">The places, by their kind.</param>
+    private sealed class Unreaching(AgentPolicy policy, IReadOnlyList<Unreachable> kinds)
+    {
+        /// <summary>The places, by their kind.</summary>
+        public IReadOnlyList<Unreachable> Kinds { get; } = kinds;
+
+        /// <summary>Every name a guard holds, which a short name may stand for on Windows.</summary>
+        public IReadOnlyCollection<string> Names { get; } =
+        [
+            .. kinds.SelectMany(kind => kind.Places).Concat(policy._namedElsewhere)
+                .SelectMany(place => place.Split(['/', '\\'], StringSplitOptions.RemoveEmptyEntries))
+                .Where(name => !name.EndsWith(':') && name.IndexOfAny(['*', '?', '[']) < 0)
+                .Distinct(StringComparer.Ordinal),
+        ];
+
+        /// <summary>Every place a decision of a path compares it with, by its key (<see cref="Tracked"/>).</summary>
+        public IReadOnlyList<RefusingKey>? Tracked { get; set; }
     }
 
     /// <summary>
@@ -1087,7 +1158,7 @@ public sealed partial class AgentPolicy
     /// <param name="matchers">The patterns the decision asking matches a path by, each of which tells two readings apart (<see cref="Lengthenings"/>); null where none does.</param>
     private IReadOnlyList<string> Spelled(string path, string directory, IReadOnlyList<Matcher>? matchers = null)
     {
-        IReadOnlyList<string> readings = OnWindows && DriveSpelled(path) is { } drive ? [drive, path] : [path];
+        IReadOnlyList<string> readings = OnWindows && PlatformPaths.WindowsDriveOfAMount(path) is { } drive ? [drive, path] : [path];
 
         // A short name the system gave no long one - its path is not there yet - may be any guarded name it could shorten:
         // read one of each way its readings stand to the decisions (Lengthenings), never every one of them.
@@ -1296,27 +1367,6 @@ public sealed partial class AgentPolicy
         => !OnWindows ? path
             : PlatformPaths.WindowsUndeviced(path)
                 ?? throw new NotSupportedException($"'{path}' names a device that is no drive and no share, whose place this cannot tell");
-
-    /// <summary>
-    /// The drive a shell's POSIX spelling of one names - <c>/c/x</c> as Git Bash and MSYS spell
-    /// <c>C:\x</c>, <c>/cygdrive/c/x</c> as Cygwin does, <c>/mnt/c/x</c> as WSL does - as Windows
-    /// spells it; null where the path spells no drive so.
-    /// </summary>
-    private static string? DriveSpelled(string path)
-    {
-        foreach (var mount in new[] { "/", "/cygdrive/", "/mnt/" })
-        {
-            if (path.StartsWith(mount, StringComparison.OrdinalIgnoreCase)
-                && path.Length > mount.Length
-                && char.IsAsciiLetter(path[mount.Length])
-                && (path.Length == mount.Length + 1 || path[mount.Length + 1] == '/'))
-            {
-                return $"{char.ToUpperInvariant(path[mount.Length])}:\\{path[(mount.Length + 1)..].TrimStart('/')}";
-            }
-        }
-
-        return null;
-    }
 
     /// <summary>Whether the platform is Windows, whose paths take a device prefix and a shell's spelling of a drive.</summary>
     private bool OnWindows => _platform.Current is PlatformId.Windows;

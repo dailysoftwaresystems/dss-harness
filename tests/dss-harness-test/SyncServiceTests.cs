@@ -1172,7 +1172,7 @@ public sealed class SyncServiceTests
         {
             var failing = SyncKit.Transport(harness, git: new InterceptingGitClient(harness.GitClient)
             {
-                CopyFailure = asked => asked == run ? new HarnessException(HarnessExit.CommandFailed, "fatal: the repository is corrupt") : null,
+                CopyFailure = asked => asked == run ? DssHarness.Core.Git.GitFailure.Of("fatal: the repository is corrupt") : null,
             });
 
             await transport.InitialiseRepositoryAsync(copy.Path, GitHistoryWanted.DefaultObjectFormat, cancellationToken);
@@ -1199,7 +1199,7 @@ public sealed class SyncServiceTests
 
         Assert.Equal(HarnessExit.Refused, refused.ExitCode);
         Assert.EndsWith($". The copy at '{copy.Path}' cannot be made until git answers there.", refused.Message, StringComparison.Ordinal);
-        Assert.Equal(HarnessExit.CommandFailed, Assert.IsType<HarnessException>(refused.InnerException).ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, Assert.IsType<HarnessException>(refused.InnerException).ExitCode);
         Assert.Same(refused, KnownCauses.RefusalOfTheRun(refused));
     }
 
@@ -9502,7 +9502,7 @@ public sealed class SyncServiceTests
             "pack" => "Could not pack HEAD for a copy: fatal: bad object",
             _ => null,
         };
-        var unanswered = said is null ? null : new HarnessException(HarnessExit.CommandFailed, said);
+        var unanswered = said is null ? null : DssHarness.Core.Git.GitFailure.Of(said);
         var git = new InterceptingGitClient(harness.GitClient)
         {
             BeforeReadStatus = asked == "status" ? _ => throw unanswered! : null,

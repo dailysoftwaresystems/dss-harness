@@ -76,6 +76,9 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     /// <summary>A rule is a mount alone: one whose place is not there is skipped, and a mount made over such a path puts a file of bubblewrap's own there, so an absent file is held by no rule.</summary>
     public bool HoldsAnAbsentFile => false;
 
+    /// <summary>The first process of the namespace bubblewrap makes, itself: it reaps what the program started, and goes once none is left, after the one waited for has.</summary>
+    public string? EndsAfter => "bwrap";
+
     /// <summary>
     /// The bound bubblewrap holds its command line to (<c>MAX_ARGS</c> of bubblewrap.c's <c>parse_args_recurse</c>, 9000 in 0.8.0 and
     /// in its main branch, read 2026-12-22): every argument after its own name, the program's after <c>--</c> among them, and one
@@ -90,7 +93,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
     public bool OwnTemp => false;
 
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
@@ -121,6 +124,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
         }
 
         var hiddenDirectories = new List<string>();
+        var held = new List<string>();
 
         // A mount made anew: an empty tmpfs, then every name listed there bound or made again at that one name, and what a
         // hidden place leaves read, before it is made read-only. The places left out of it are the names it is not given.
@@ -151,6 +155,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             }
 
             line.AddRange(["--remount-ro", mount.Point]);
+            held.AddRange(mount.LeftOut);
         }
 
         // Every other hidden place by its own rule, one on a mount made anew that it was not left out of among them - the outer
@@ -169,6 +174,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             if (!hidden.Directory)
             {
                 line.AddRange(["--ro-bind", "/dev/null", hidden.Path]);
+                held.Add(hidden.Path);
                 continue;
             }
 
@@ -187,6 +193,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
             }
 
             line.AddRange(["--remount-ro", hidden.Path]);
+            held.Add(hidden.Path);
         }
 
         // Every other socket it reaches - in the system's temporary directory, which is the child's own inside - bound last.
@@ -204,7 +211,7 @@ public sealed record Bubblewrap(string Program, string Version, IReadOnlyList<Is
 
         line.AddRange(["--", program, .. arguments]);
 
-        return (Program, line);
+        return new IsolatedCommand(Program, line, held);
     }
 
     /// <summary>

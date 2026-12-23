@@ -6,6 +6,7 @@ using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Git;
 using DssHarness.Core.Output;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Repository;
 using DssHarness.Core.Results;
 using DssHarness.Core.Runs;
@@ -484,7 +485,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
         var file = Path.Combine(ask.Directory, OrchestratorLayout.ProofFileName);
         var records = Path.Combine(ask.Directory, OrchestratorLayout.ProofDirectoryName);
 
-        _fileSystem.DeleteFile(file);
+        FileHolds.RemoveRecord(_fileSystem, file);
         _fileSystem.DeleteDirectory(records);
 
         var red = ask.Lines.Where(line => FlowLegVerdicts.ClassOf(line.Verdict) == FlowLegClass.Red).ToList();
@@ -782,7 +783,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 // None for a step of no work item, which has no changes of its own (ItemChanges.HasOwn).
                 own = await owner._changes.OfAsync(ask.Place, ask.Context, ask.Instance, ask.Items, reach: false, sides: true, cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            catch (Exception unread) when (KnownCauses.Answerable(unread) || unread is ProgramStartException)
             {
                 unknown = $"what the work item changed itself could not be told: {HarnessException.CauseOf(unread).TrimEnd('.')}";
             }
@@ -947,7 +948,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 {
                     folded = await owner._changes.FoldedAsync(ask.Place, ask.Context, items, tried, [], cancellationToken).ConfigureAwait(false);
                 }
-                catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+                catch (Exception unread) when (KnownCauses.Answerable(unread) || unread is ProgramStartException)
                 {
                     foreach (var item in tried)
                     {
@@ -1076,7 +1077,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
                 rest = await owner._changes.FoldedAsync(ask.Place, ask.Context, run, null, except, cancellationToken).ConfigureAwait(false);
                 restUntold = rest.Untold is { } why ? $"which other work items folded changes could not be told: {why}" : null;
             }
-            catch (HarnessException unread) when (KnownCauses.Answerable(unread))
+            catch (Exception unread) when (KnownCauses.Answerable(unread) || unread is ProgramStartException)
             {
                 restUntold = $"what the other work items changed themselves could not be told: {HarnessException.CauseOf(unread).TrimEnd('.')}";
             }
@@ -1260,7 +1261,7 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
                 view = await owner._copies.ViewAsync(layout, ask.Context.Layout.MainCheckoutRoot, ask.Tree, ask.Agent, commit, without, AnchorIdRules.From(ask.Context.Config.Anchors), cancellationToken).ConfigureAwait(false);
             }
-            catch (HarnessException refused) when (KnownCauses.Answerable(refused) && KnownCauses.RefusalOfTheRun(refused) is null)
+            catch (Exception refused) when (refused is ProgramStartException || (KnownCauses.Answerable(refused) && KnownCauses.RefusalOfTheRun(refused) is null))
             {
                 // A copy git could not make tells nothing of the tree without them; one whose making a refusal of the run
                 // stopped - a place the walk could not see past among them (13) - is the harness unable to prove, never a
@@ -1346,7 +1347,18 @@ public sealed class RedProof(ItemChanges changes, RerunTree copies, IGitClient g
 
             _runs.Add(new FlowProofRun(number, tree, why, [.. asks.Keys], build, skipBuild, kept));
 
-            var result = await run(new RedRun(tree, asks, build, skipBuild, kept), cancellationToken).ConfigureAwait(false);
+            LegRunResult? result;
+
+            try
+            {
+                result = await run(new RedRun(tree, asks, build, skipBuild, kept), cancellationToken).ConfigureAwait(false);
+            }
+            catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is ProgramStartException) && Unanswered.Ending(raised) is not null)
+            {
+                // The machine did not answer what the run was asked with: none of it ran, and each test is told so.
+                result = null;
+                _runs[^1] = _runs[^1] with { Why = $"{why}; nothing of it ran: {HarnessException.CauseOf(raised).TrimEnd('.')}" };
+            }
 
             cancellationToken.ThrowIfCancellationRequested();
 

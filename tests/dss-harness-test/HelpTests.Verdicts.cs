@@ -322,18 +322,19 @@ public sealed partial class HelpTests
             StringComparison.Ordinal);
         Assert.Contains(
             "| 16 | The harness could not do its work on this machine: a file it met itself failed and no catch answered it (a full disk, a denied path, "
-            + "a pipe that closed, the system's abort of a call), said in its own words, or its own memory ran out; nothing "
-            + "asked about failed; free or allow what it names, then run again (`HarnessExit.FileFailed`, the code "
-            + "`KnownCauses.UnplacedCode` gives such a failure of a file and `KnownCauses.Meaning` memory that ran out, `KnownCauses.OutOfMemory`) |",
+            + "a pipe that closed, the system's abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; nothing "
+            + "asked about failed; free, allow or repair what it names, then run again (`HarnessExit.FileFailed`, the code "
+            + "`KnownCauses.UnplacedCode` gives such a failure of a file, `GitFailure.Exit` git's and `KnownCauses.Meaning` memory that ran out, `KnownCauses.OutOfMemory`) |",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
-            "| 20 | The wrapped command ran and failed |",
+            "| 20 | The wrapped command ran and failed - git or gh only where a commit, a push, a pull request or a workflow's fetch was the work asked for |",
             architecture,
             StringComparison.Ordinal);
         Assert.Contains(
             "The harness could not do its work on this machine: a file it met itself failed (a full disk, a denied path, a pipe that closed, the system's "
-            + "abort of a call), said in its own words, or its own memory ran out; nothing asked about failed: free or allow what it names, then run again.",
+            + "abort of a call), said in its own words, git did not answer what the harness asked it for itself, or its own memory ran out; "
+            + "nothing asked about failed: free, allow or repair what it names, then run again.",
             Prose.Words(HelpTopics.Render(HelpTopicNames.ExitCodes)),
             StringComparison.Ordinal);
         Assert.Contains(
@@ -344,6 +345,17 @@ public sealed partial class HelpTests
             architecture,
             StringComparison.Ordinal);
     }
+
+    /// <summary>The verdicts topic says a leg stopped as git did not answer the harness, or a program found no room to start, is unmeasured, and how a run takes it: again, no agent asked.</summary>
+    [Fact]
+    public void VerdictsTopic_SaysALegGitDidNotAnswerFor_IsUnmeasured_AndItsStepRunAgain()
+        => Assert.Contains(
+            "A leg stopped because git did not answer what the harness asked it for itself, or because the system had no room to start a program - no "
+            + "process, memory or open file left - is unmeasured too, never failed: neither says anything of the work. A step of a run stopped so "
+            + "before its legs is run again after 10, 30 and 60 s, saying why, and no agent is asked to mend it; once a leg told what it reached, "
+            + "that stands. A shard with no room to start is unmeasured itself, and a red shard beside it is the leg's still.",
+            Prose.Words(HelpTopics.Render(HelpTopicNames.Verdicts)),
+            StringComparison.Ordinal);
 
     /// <summary>
     /// The architecture says the floor's stop of a build is read as every stop is, however it was raised, and said as every

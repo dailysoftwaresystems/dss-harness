@@ -2442,7 +2442,7 @@ public sealed class FlowRunRecords : IFlowRecords, IDisposable
 
         if (step.Handoff is null && _fileSystem.KindOf(handoff) == PathKind.File)
         {
-            _fileSystem.DeleteFile(handoff);
+            FileHolds.RemoveRecord(_fileSystem, handoff);
         }
     }
 

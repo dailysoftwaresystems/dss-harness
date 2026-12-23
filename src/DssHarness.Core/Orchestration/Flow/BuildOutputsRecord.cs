@@ -74,8 +74,9 @@ public sealed record BuildOutputsAsked(string Project, string System);
 /// <param name="Entries">The file found for each system so far.</param>
 /// <param name="Lists">The files each leg's build directory held, where its list was kept.</param>
 /// <param name="ModelAsked">Whether a model was asked, which it is once for the run.</param>
+/// <param name="Proposed">What the model answered, kept before anything of it is checked and until it was: one git did not answer the checking of is checked again, never asked again.</param>
 /// <param name="Unfound">Why the model's answer left a system out, where it was asked and did; null otherwise.</param>
-public sealed record BuildOutputsOfProject(string Project, IReadOnlyList<BuildOutputsEntry> Entries, IReadOnlyList<BuildOutputsListed> Lists, bool ModelAsked = false, string? Unfound = null);
+public sealed record BuildOutputsOfProject(string Project, IReadOnlyList<BuildOutputsEntry> Entries, IReadOnlyList<BuildOutputsListed> Lists, bool ModelAsked = false, string? Unfound = null, BuildOutputsProposal? Proposed = null);
 
 /// <summary>One file, for one system, and who named it.</summary>
 /// <param name="System">The operating system.</param>

@@ -495,7 +495,12 @@ public static partial class HelpTopics
             $"countPattern is matched against each line the tests print: its named group '{TestService.TotalGroup}' "
             + $"captures how many ran, from the first line it matches; or, where it has no such group, its group "
             + $"'{TestService.PartGroup}' how many of one part ran, each time it matches, added up, as dotnet test on VSTest "
-            + "counts each project's alone.");
+            + "counts each project's alone. ctest from CMake 4.4 on ends a run in which nothing failed with '100% tests passed out "
+            + $"of 12', without the failed: the pattern init writes, '{Ctest.CountPattern}', reads both, and one written by an "
+            + $"earlier version, '{Ctest.CountPatternBefore}', reads no count there until it is changed to it, which its leg "
+            + "warns of once a run, its verdict standing. dart test and flutter test, given no reporter, choose one by where they "
+            + "run, and end in other words where GITHUB_ACTIONS is true or a coding agent runs them: name it in args, as init does "
+            + $"for dart test, '{DartTest.ReporterArg}', and one pattern reads them everywhere.");
         builder.AppendLine();
         builder.AppendLine("A test count countPattern reads that differs from the other legs of the same project");
         builder.AppendLine("and test set is marked on its own - 'test count differs', and testCountDiffers and");

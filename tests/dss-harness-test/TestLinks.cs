@@ -178,7 +178,7 @@ internal static class TestLinks
     /// it: on Linux and macOS by its mode, searched alone (0100); on Windows by a denial of its listing, and of reading the
     /// attributes of each of its <paramref name="entries"/> or passing through one - the entry itself, a link never
     /// followed, so what one leads to keeps them. Null, nothing left closed, where this user lists it all the same, as root
-    /// reads past a mode.
+    /// reads past a mode, and an elevated process with the right to back files up past an access list.
     /// </summary>
     /// <param name="directory">The directory, by a whole path.</param>
     /// <param name="entries">The names of the entries in it denied on Windows.</param>
@@ -212,19 +212,29 @@ internal static class TestLinks
     }
 
     /// <summary>
-    /// Denies this user, on Windows, removing each of <paramref name="entries"/> in <paramref name="directory"/> while the
-    /// scope lasts: the entry's own deletion - the entry itself, a link never followed - and the directory's of what it
-    /// holds, which grants it otherwise; the entries are still looked at, and the directory listed.
+    /// Has Windows deny the removal of the directory or junction at <paramref name="path"/> - a link itself, never what it
+    /// leads to - while the scope lasts, whoever asks: it is read-only, which the file system refuses to remove (access
+    /// denied) whatever the account may do. An access list denies nothing to a process holding the right to restore files,
+    /// as an administrator's elevated one does where what started it turned that right on - Git's bash, as on a CI machine.
     /// </summary>
-    /// <param name="directory">The directory, by a whole path.</param>
-    /// <param name="entries">The names of the entries in it denied.</param>
+    /// <param name="path">What is not to be removed, by a whole path.</param>
     [SupportedOSPlatform("windows")]
-    public static IDisposable Undeletable(string directory, params string[] entries)
+    public static IDisposable Undeletable(string path)
     {
-        ArgumentNullException.ThrowIfNull(directory);
-        ArgumentNullException.ThrowIfNull(entries);
+        ArgumentNullException.ThrowIfNull(path);
 
-        return WindowsDenied(directory, entries, FileSystemRights.DeleteSubdirectoriesAndFiles, FileSystemRights.Delete);
+        var attributes = File.GetAttributes(path);
+
+        File.SetAttributes(path, attributes | FileAttributes.ReadOnly);
+
+        return new Ending(() =>
+        {
+            // Gone where the denial did not hold, which is the test's to say.
+            if (Directory.Exists(path))
+            {
+                File.SetAttributes(path, attributes);
+            }
+        });
     }
 
     /// <summary><see cref="Unlisted"/> on Linux and macOS: the directory's mode search alone, its own mode back after.</summary>
@@ -239,7 +249,7 @@ internal static class TestLinks
     }
 
     /// <summary>
-    /// The denials of <see cref="Unlisted"/> and <see cref="Undeletable"/> on Windows: <paramref name="ofDirectory"/> of the
+    /// The denials of <see cref="Unlisted"/> on Windows: <paramref name="ofDirectory"/> of the
     /// directory, and <paramref name="ofEntries"/> of each entry, whose own security is read and written by a handle to it
     /// opened as itself (<c>FILE_FLAG_OPEN_REPARSE_POINT</c>) - the runtime's own way of setting it follows a link - and kept
     /// open, so its security is put back by the right it was opened with, whatever was denied since.

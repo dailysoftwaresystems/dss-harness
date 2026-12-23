@@ -49,7 +49,7 @@ public sealed class SandboxExecTests
             Sockets = ["/var/run/agent.sock"],
         };
 
-        var (program, arguments) = mechanism.Command(profile, "/usr/bin/git", ["add", "a.txt"]);
+        var (program, arguments, _) = mechanism.Command(profile, "/usr/bin/git", ["add", "a.txt"]);
 
         Assert.Equal(("/usr/bin/sandbox-exec", "sandbox-exec", "15.3"), (program, mechanism.Name, mechanism.Version));
         Assert.Equal(
@@ -198,7 +198,7 @@ public sealed class SandboxExecTests
             [],
             [new IsolatedWrite("/r/s1", Directory: true, Writable: false), new IsolatedWrite("/r/s1/claude-tmp/claude-1a2b-cwd", Directory: false, Writable: true)]);
 
-        var (text, parameters) = mechanism.Policy(profile);
+        var (text, parameters, _) = mechanism.Policy(profile);
 
         Assert.Equal(
             [
@@ -228,7 +228,7 @@ public sealed class SandboxExecTests
             Sockets = ["/Users/u/.ssh/agent"],
         };
 
-        var (text, parameters) = mechanism.Policy(profile);
+        var (text, parameters, _) = mechanism.Policy(profile);
 
         Assert.Equal(
             [
@@ -466,6 +466,17 @@ public sealed class SandboxExecTests
         Assert.Equal(
             ["secret", "known", "Host *", "secret", "secret"],
             await Task.WhenAll(new[] { credentials.Key, credentials.KnownHosts, credentials.Config, credentials.Aws, credentials.Netrc }.Select(file => File.ReadAllTextAsync(file, Token))));
+    }
+
+    /// <summary>Every kind of hidden place is read, listed and written by no command inside, started as a leg starts one (<see cref="RealIsolation.KeepsEveryHiddenPlaceAsync"/>).</summary>
+    [Fact]
+    public async Task ACommandInside_ReadsListsAndWritesNoHiddenPlaceOfAnyKind()
+    {
+        using var temp = new TempDirectory();
+        var platform = RealIsolation.Platform();
+        await ProvedAsync(platform, temp.Path);
+
+        await RealIsolation.KeepsEveryHiddenPlaceAsync(temp, platform);
     }
 
     /// <summary>

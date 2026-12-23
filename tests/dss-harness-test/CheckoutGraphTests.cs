@@ -303,13 +303,13 @@ public sealed class CheckoutGraphTests
     {
         using var tree = await CheckoutAsync();
         var graph = Substitute.For<ICodebaseGraphService>();
-        graph.SyncAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<CodebaseGraphSynced>(new HarnessException(HarnessExit.CommandFailed, "git could not list the tree.")));
+        graph.SyncAsync(Arg.Any<CodebaseGraphSync>(), Arg.Any<CancellationToken>()).Returns(Task.FromException<CodebaseGraphSynced>(DssHarness.Core.Git.GitFailure.Of("git could not list the tree.")));
 
         var raised = await Assert.ThrowsAsync<HarnessException>(() => Service(tree, graph).QueryAsync(tree.Tree, new CodebaseGraphQuery(null, null) { Find = "Alpha" }, json: true, Token));
         var document = JsonNode.Parse(RaisedDocuments.Of(raised, CodebaseGraphQueryService.CommandName, raised.ExitCode, raised.Message)!)!;
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, CheckoutGraph.LayoutOf(tree.Tree).GraphDirectory, "find"),
+            (HarnessExit.FileFailed, CheckoutGraph.LayoutOf(tree.Tree).GraphDirectory, "find"),
             (document["exitCode"]!.GetValue<int>(), document["graphDirectory"]!.GetValue<string>(), document["op"]!.GetValue<string>()));
     }
 

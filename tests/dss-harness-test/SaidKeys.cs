@@ -231,6 +231,12 @@ internal static class SaidKeys
         Assert.True(failed.Count == 0 && found.Count == 0, string.Join("\n", [.. failed, .. found]));
     }
 
+    /// <summary>
+    /// What the engines the test under way made so far fail over, each read whole now by what looks at it (<see cref="WholeRead"/>)
+    /// and not again at the test's end: asked by a test of many runs as each ends, so what fails is said of that run.
+    /// </summary>
+    public static IReadOnlyList<string> EnginesSoFar() => UnderWay() is { } test && Reads.TryRemove(test, out var reads) ? [.. reads.Select(read => read.AtTheTestsEnd()).OfType<string>()] : [];
+
     /// <summary>Everything the test under way has said so far that names a key, taken for a test of this guard to ask: none of it fails the test.</summary>
     public static IReadOnlyList<string> Taken() => UnderWay() is { } test ? FoundOf(test) : [];
 

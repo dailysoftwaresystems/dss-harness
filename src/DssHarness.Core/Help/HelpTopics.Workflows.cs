@@ -177,7 +177,9 @@ public static partial class HelpTopics
         builder.AppendLine("failures, or of one issue's, each counted on its own); past it the run asks (recoveryBound),");
         builder.AppendLine("with the advisor's recommendation of a fix:");
         builder.AppendLine("fix, one more recovery told the solution; more, one more; skip, where the");
-        builder.AppendLine("step is skippable; or abort. A refresh or a rebase among the recovery's steps may say");
+        builder.AppendLine("step is skippable - an older issue is then told as being fixed no more, and what is left for");
+        builder.AppendLine("a person at the run's end names it, with its solution; or abort.");
+        builder.AppendLine("A refresh or a rebase among the recovery's steps may say");
         builder.AppendLine("of: source, and nowhere else: never scheduled, it is raised for each step the run is sent");
         builder.AppendLine("back to, at the moment it is sent back - the failed step as the visit ends, or a reporter");
         builder.AppendLine("once its last stopping issue is settled, however late - and works on that step's agent,");
@@ -412,6 +414,8 @@ public static partial class HelpTopics
         builder.AppendLine("save where that issue's fix was done before the duplicate's issue was met: it did not hold, the");
         builder.AppendLine("triage's look marks it so, and an answer naming it a duplicate fails the step, for the issue is");
         builder.AppendLine("fixed again. A workaround a person chose is no such fix: a repeat of its issue is a duplicate.");
+        builder.AppendLine("A step whose issue a person ignored or had planned was told to go on: it does not run again where");
+        builder.AppendLine("that issue is fixed later all the same, under another title.");
         builder.AppendLine();
         builder.AppendLine("An issue sent to fix is the recovery's at once, its visit beside any other at work - save one a");
         builder.AppendLine("step of a visit of the recovery reported, which waits for that visit to end, for the recovery");

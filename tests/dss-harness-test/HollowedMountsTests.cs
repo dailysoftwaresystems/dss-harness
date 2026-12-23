@@ -48,18 +48,21 @@ public sealed class HollowedMountsTests : IDisposable
     /// <summary>
     /// What a mount opens that nothing tells is said, never guessed: a letter where that machine told none, and a share whose
     /// machine is not told - and what stands on it at the end of a place's path is hidden all the same, as no better word is
-    /// there; the place's own drive, whose letter is one with the place's, is told. Red where such a path was read.
+    /// there, which is said too, of no place that is not there; the place's own drive, whose letter is one with the place's, is told.
+    /// Red where such a path was read, and where a folder of the user's own was empty to the work with nothing said.
     /// </summary>
     [Fact]
     public void AMountNothingTells_IsSaid_AndThePlacesOwnDriveIsHeld()
     {
-        Make($"{Ssh}/id", "/mnt/s/id", "/mnt/n/.ssh/id", "/mnt/n/doc");
+        Make($"{Ssh}/id", "/mnt/s/id", "/mnt/n/.ssh/id", "/mnt/n/doc", "/mnt/n/gcloud/tool");
 
-        var made = Of([Ssh], [("/mnt/c", @"C:\"), ("/mnt/s", @"S:\"), ("/mnt/n", @"\\nas\home")], over: null);
+        // Of one that is not there nothing on that mount is taken: what stands there by its name is something else.
+        var made = Of([Ssh, "/mnt/c/Users/u/gcloud"], [("/mnt/c", @"C:\"), ("/mnt/s", @"S:\"), ("/mnt/n", @"\\nas\home")], over: null);
 
-        Assert.Equal([new(Ssh, Ssh, Whole: false), new HollowedOpening(Ssh, "/mnt/n/.ssh", Whole: false)], made.Openings);
+        Assert.Equal([new(Ssh, Ssh, Whole: false), new HollowedOpening(Ssh, "/mnt/n/.ssh", Whole: false) { Guessed = true }], made.Openings.Where(opening => !opening.Absent));
         Assert.Equal(["'/mnt/n' mounts '", "'/mnt/s' mounts '"], made.Untold.Select(why => why[..17]).Order(StringComparer.Ordinal));
         Assert.Contains("told no letters", made.Untold[0], StringComparison.Ordinal);
+        Assert.EndsWith(", so '/mnt/n/.ssh', spelt as one ends, is hidden from it, whatever it is", Assert.Single(made.Untold, why => why.StartsWith("'/mnt/n'", StringComparison.Ordinal)), StringComparison.Ordinal);
     }
 
     /// <summary>
@@ -84,11 +87,12 @@ public sealed class HollowedMountsTests : IDisposable
     }
 
     /// <summary>
-    /// A path that cannot be held gives up itself alone, saying why: what the work needs is on its mount, or its mount is inside
-    /// what the work writes, which is then not made anew; a name of it is a short one; or a directory on its way cannot be listed.
+    /// A path no mount is made anew for is hidden at its own spelling, saying why another reads it: what the work needs is on its
+    /// mount, or its mount is inside what the work writes; a name of it is a short one; or a directory on its way cannot be listed.
+    /// Red where each such path was read.
     /// </summary>
     [Fact]
-    public void APathThatCannotBeHeld_GivesUpItselfAlone_SayingWhy()
+    public void APathWhoseMountIsNotMadeAnewForIt_IsHiddenAtItsOwnSpellingAlone_SayingWhy()
     {
         Make($"{Ssh}/id", "/mnt/c/Users/v/.ssh/id", "/mnt/c/Users/longname/.aws/key", "/home/me/repo/win/.ssh/id", "/mnt/w/Users/u/.ssh/id", "/mnt/w/tree/file");
 
@@ -109,7 +113,9 @@ public sealed class HollowedMountsTests : IDisposable
                 ("/home/me/repo/win/.ssh", "'/home/me/repo/win', a mount that reaches them, is inside '/home/me/repo', which the work writes"),
                 ("/mnt/w/Users/u/.ssh", "the work writes '/mnt/w/tree', on a mount that reaches them"),
             ],
-            made.Openings.Select(opening => (opening.Path, opening.Why)).Where(opening => !opening.Path.StartsWith("/mnt/w/Users/", StringComparison.Ordinal) || opening.Path == "/mnt/w/Users/u/.ssh").OrderBy(opening => opening.Path == Ssh ? 0 : opening.Path.StartsWith("/mnt/c", StringComparison.Ordinal) ? 1 : 2).ThenBy(opening => opening.Path, StringComparer.Ordinal).ToList());
+            made.Openings.Select(opening => (opening.Path, opening.Covered)).Where(opening => !opening.Path.StartsWith("/mnt/w/Users/", StringComparison.Ordinal) || opening.Path == "/mnt/w/Users/u/.ssh").OrderBy(opening => opening.Path == Ssh ? 0 : opening.Path.StartsWith("/mnt/c", StringComparison.Ordinal) ? 1 : 2).ThenBy(opening => opening.Path, StringComparer.Ordinal).ToList());
+
+        Assert.DoesNotContain(made.Openings, opening => opening.Why is not null);
 
         var mount = Assert.Single(made.Mounts);
 
@@ -155,33 +161,239 @@ public sealed class HollowedMountsTests : IDisposable
     }
 
     /// <summary>
-    /// A command line over what the mechanism takes on one, the program's own arguments counted, gives up the largest mount made
-    /// anew that may be, says it once, and starts; one whose arguments fit gives up none; and one no giving up makes fit starts
-    /// nothing. A listing of 300 names is 900 arguments. Red where the program's arguments were not counted.
+    /// A directory of more names than the command line has room for is known by its listing alone: only the name on the way is
+    /// looked at, it is read as it stands, and the place in it - no other on the drive - is hidden at its own spelling, saying
+    /// so. Red where each of its names was looked at, and where every place on the drive was then read.
     /// </summary>
     [Fact]
-    public void ACommandLineWithTheProgramsArguments_ThatDoesNotFit_GivesUpTheLargestMount_AndSaysIt()
+    public void ADirectoryOfMoreNamesThanTheCommandLineTakes_IsKnownByItsListingAlone_AndNoOtherPlaceIsReadForIt()
     {
-        HollowedMount Mount(string point, int names) => new(point, [.. Enumerable.Range(0, names).Select(at => new HollowedEntry($"{point}/{at}", HollowedAs.Read, null))])
-        {
-            LeftOut = [$"{point}/.ssh"],
-            Less = new HollowedLess(null, [$"{point}/.ssh"], [$"read at {point}"]),
-        };
+        Make($"{Ssh}/id", "/mnt/c/Users/u/big/keys/id", "/mnt/c/Users/u/doc");
+
+        var files = new Distribution(_root.Path) { Full = ("/mnt/c/Users/u/big", 70000) };
+        var made = Of([Ssh, "/mnt/c/Users/u/big/keys"], [("/mnt/c", @"C:\")], over: null, files, bounds: Bounds(room: 8900));
+        var mount = Assert.Single(made.Mounts);
+
+        Assert.Equal(
+            [(Ssh, null, null), ("/mnt/c/Users/u/big/keys", null, "'/mnt/c/Users/u/big' holds more names than bubblewrap takes on one command line")],
+            made.Openings.Select(opening => (opening.Path, opening.Why, opening.Covered)));
+        Assert.Contains(new HollowedEntry("/mnt/c/Users/u/big", HollowedAs.Read, null), mount.Entries);
+        Assert.Equal([Ssh], mount.LeftOut);
+        Assert.Equal(["/mnt/c/Users/u/big/keys"], files.Looked.Where(path => path.StartsWith("/mnt/c/Users/u/big/", StringComparison.Ordinal)).Distinct());
+    }
+
+    /// <summary>
+    /// A directory made anew name by name is said to slow a start where it holds some hundred names, with how many and the place
+    /// it is for; one of fewer, one read as it stands and one with no place in it, which is one name, are not. Red where none was said.
+    /// </summary>
+    /// <param name="more">How many names it lists beside the place.</param>
+    /// <param name="room">How many arguments there is room for.</param>
+    /// <param name="said">Whether it is said.</param>
+    [Theory]
+    [InlineData(299, 8900, false)]
+    [InlineData(300, 8900, true)]
+    [InlineData(300, 600, false)]
+    public void ADirectoryOfHundredsOfNames_IsSaidToSlowAStart_WithHowMany(int more, int room, bool said)
+    {
+        Make("/mnt/c/big/keys/id", "/mnt/c/other/doc");
+
+        var made = Of(["/mnt/c/big/keys"], [("/mnt/c", @"C:\")], over: null, new Distribution(_root.Path) { Full = ("/mnt/c/big", more) }, bounds: Bounds(room));
+
+        Assert.Equal(said ? [new HollowedSlow("/mnt/c/big", more + 1, "/mnt/c/big/keys")] : [], made.Slow);
+        Assert.Contains(new HollowedEntry("/mnt/c/other", HollowedAs.Read, null), made.Mounts[0].Entries);
+    }
+
+    /// <summary>
+    /// Where the names of every directory on the way together are more than there is room for, the largest is read as it stands,
+    /// one on no way to this user's own place before one that is on it, and no more of them than need be. Red where the whole
+    /// mount was given up.
+    /// </summary>
+    [Fact]
+    public void DirectoriesOfMoreNamesTogetherThanThereIsRoomFor_AreGivenUpOneByOne_ThisUsersOwnLast()
+    {
+        Make("/mnt/c/a/keys/id", "/mnt/c/b/keys/id", "/mnt/c/own/keys/id");
+        Make([.. Enumerable.Range(0, 20).Select(at => $"/mnt/c/a/{at}"), .. Enumerable.Range(0, 10).Select(at => $"/mnt/c/b/{at}"), .. Enumerable.Range(0, 40).Select(at => $"/mnt/c/own/{at}")]);
+
+        HollowedMounts With(int room) => Of(["/mnt/c/own/keys", "/mnt/c/a/keys", "/mnt/c/b/keys"], [("/mnt/c", @"C:\")], over: null, bounds: Bounds(room, own: "/mnt/c/own/keys"));
+        static string Covered(HollowedMounts made) => string.Join(' ', made.Openings.Where(opening => opening.Covered is not null).Select(opening => opening.Path));
+
+        Assert.Equal(
+            ["", "/mnt/c/a/keys", "/mnt/c/a/keys /mnt/c/b/keys", "/mnt/c/own/keys"],
+            new[] { 4 + 9 + 210, 4 + 9 + 209, 4 + 9 + 150 + 3, 4 + 9 + 119 + 8 }.Select(room => Covered(With(room))));
+
+        var whole = With(4 + 9 + 210);
+
+        Assert.DoesNotContain(whole.Mounts[0].Entries, entry => entry.Path.EndsWith("/keys", StringComparison.Ordinal));
+        Assert.Contains("'/mnt/c/a' holds 21 names, more than bubblewrap's command line has room for beside the others", With(4 + 9 + 209).Openings.Select(opening => opening.Covered));
+        Assert.All(With(-1).Openings, opening => Assert.Equal((null, "'/mnt/c' holds more names than bubblewrap takes on one command line"), (opening.Why, opening.Covered)));
+        Assert.Empty(With(-1).Mounts);
+    }
+
+    /// <summary>
+    /// A directory the work has no business in is empty inside where a place is in it, and never listed; and no rule is laid at
+    /// or below it, for nothing is there. Red where it was made anew name by name.
+    /// </summary>
+    [Fact]
+    public void ADirectoryTheWorkHasNoBusinessIn_IsEmptyInside_AndNeverListed()
+    {
+        const string temporary = "/mnt/c/Users/u/AppData/Local/Temp";
+        Make($"{temporary}/deep/keys/id", $"{temporary}/other", "/mnt/c/Users/u/doc");
+
+        var files = new Distribution(_root.Path) { Unlisted = temporary };
+        var made = Of([$"{temporary}/deep/keys"], [("/mnt/c", @"C:\")], over: null, files, bounds: Bounds(room: null, idle: temporary));
+        var mount = Assert.Single(made.Mounts);
+
+        Assert.Equal((null, null, temporary), (made.Openings[0].Why, made.Openings[0].Covered, Assert.Single(made.Emptied)));
+        Assert.Equal(temporary, mount.Entries[^1].Path);
+        Assert.Equal(HollowedAs.Way, mount.Entries[^1].As);
+        Assert.Contains(temporary, mount.LeftOut);
+    }
+
+    /// <summary>
+    /// What a directory on the way lists, and what stands at its names, is asked of the Windows machine once for the process, and
+    /// again once the directory is written: a name made since is there for the next leg, and one removed is not. Red where each
+    /// leg asked every name again.
+    /// </summary>
+    [Fact]
+    public void WhatIsOnTheWay_IsLookedAtOnce_UntilItsDirectoryIsWritten()
+    {
+        Make($"{Ssh}/id", "/mnt/c/Users/u/doc", "/mnt/c/Users/u/old", "/mnt/c/tools/tool");
+
+        var files = new Distribution(_root.Path);
+        var listings = new WindowsListings(files);
+        List<string> Read() => [.. Assert.Single(Of([Ssh], [("/mnt/c", @"C:\\")], over: null, files, listings: listings).Mounts).Entries.Where(entry => entry.As == HollowedAs.Read).Select(entry => entry.Path).Order(StringComparer.Ordinal)];
+
+        Assert.Equal(["/mnt/c/Users/u/doc", "/mnt/c/Users/u/old", "/mnt/c/tools"], Read());
+        files.Looked.Clear();
+        Assert.Equal(3, Read().Count);
+        Assert.Equal([Ssh], files.Looked.Where(path => path != "/mnt/c").Distinct());
+
+        File.Delete(_root.Path + "/mnt/c/Users/u/old");
+        Make("/mnt/c/Users/u/new");
+        Directory.SetLastWriteTimeUtc(_root.Path + "/mnt/c/Users/u", DateTime.UtcNow.AddMinutes(1));
+
+        Assert.Equal(["/mnt/c/Users/u/doc", "/mnt/c/Users/u/new", "/mnt/c/tools"], Read());
+
+        // A FAT folder's date is the same whatever is made in it: a mount no link was seen on is listed each time.
+        var dated = Directory.GetLastWriteTimeUtc(_root.Path + "/mnt/c/Users/u");
+        Make("/mnt/c/Users/u/unsaid");
+        Directory.SetLastWriteTimeUtc(_root.Path + "/mnt/c/Users/u", dated);
+        files.Listings = 0;
+
+        Assert.Contains("/mnt/c/Users/u/unsaid", Read());
+        Assert.Equal(3, files.Listings);
+
+        // One a link was seen on dates its folders, and is listed once.
+        TestLinks.DirectoryLink(_root.Path + "/mnt/c/Documents and Settings", _root.Path + "/mnt/c/Users");
+        Directory.SetLastWriteTimeUtc(_root.Path + "/mnt/c", DateTime.UtcNow.AddMinutes(2));
+        _ = Read();
+        files.Listings = 0;
+        _ = Read();
+
+        Assert.Equal(0, files.Listings);
+    }
+
+    /// <summary>
+    /// A full directory on the way to this user's own place, on one drive, takes nothing from a place on another: it is over the
+    /// room by itself, so it is read as it stands first, and the other drive's are held as if it were not there. Red where every
+    /// directory on no way to an own place was given up before it.
+    /// </summary>
+    [Fact]
+    public void AFullDirectoryOnTheWayToThisUsersOwnPlace_GivesUpNoPlaceOfAnotherDrive()
+    {
+        Make($"{Ssh}/id", "/mnt/d/archive/2024/id", "/mnt/d/doc");
+
+        var files = new Distribution(_root.Path) { Full = ("/mnt/d/archive", 3500) };
+        var made = Of(["/mnt/d/archive/2024", Ssh], [("/mnt/c", @"C:\"), ("/mnt/d", @"D:\")], over: null, files, bounds: Bounds(8900, own: "/mnt/d/archive/2024"));
+
+        Assert.Equal(
+            [("/mnt/d/archive/2024", null, "'/mnt/d/archive' holds more names than bubblewrap takes on one command line"), (Ssh, null, null)],
+            made.Openings.Where(opening => !opening.Absent).Select(opening => (opening.Path, opening.Why, opening.Covered)));
+        Assert.Equal(["/mnt/c", "/mnt/d"], made.Mounts.Select(mount => mount.Point).Order(StringComparer.Ordinal));
+    }
+
+    /// <summary>
+    /// A mount's own point is a directory as any other: of more names than there is room for, the mount is left as it is, and a
+    /// place in it is hidden at its own spelling, saying so. Red where nothing in it was hidden.
+    /// </summary>
+    [Fact]
+    public void AMountsOwnPointOfTooManyNames_LeavesAPlaceInItHiddenAtItsOwnSpelling()
+    {
+        Make("/win/.ssh/id");
+
+        var made = Of(["/win/.ssh"], [("/win", @"C:\Users\u")], over: null, new Distribution(_root.Path) { Full = ("/win", 3200) }, bounds: Bounds(8900));
+
+        Assert.Empty(made.Mounts);
+        Assert.Equal(("/win/.ssh", null, "'/win' holds more names than bubblewrap takes on one command line"), (made.Openings[0].Path, made.Openings[0].Why, made.Openings[0].Covered));
+    }
+
+    /// <summary>
+    /// A command line over what the mechanism takes on one, the program's own arguments counted, gives up what must be of the
+    /// directories made anew and no more, each hidden place keeping its own rule, says it once, and starts; one whose arguments
+    /// fit gives up nothing; and one that fits with nothing made anew neither starts nothing. A hidden place that is gone as the
+    /// line is made has no rule on it, and one that is another kind by then has that one's. Red where the program's arguments
+    /// were not counted, and where the whole mount and its rules went.
+    /// </summary>
+    [Fact]
+    public void ACommandLineWithTheProgramsArguments_ThatDoesNotFit_GivesUpADirectoryAlone_AndSaysIt()
+    {
+        Make(["/mnt/c/.ssh/id", "/mnt/d/.ssh/id", "/mnt/d/npmrc", .. Enumerable.Range(0, 300).Select(at => $"/mnt/c/{at}")]);
+
+        var made = Of(["/mnt/c/.ssh", "/mnt/d/.ssh"], [("/mnt/c", @"C:\"), ("/mnt/d", @"D:\")], over: null, bounds: Bounds(8900));
+        HollowedShorter? Shorter(HollowedMounts from, int over) => from.Within!(from.Taken - over) is var less
+            ? new(less.Mounts, [.. less.Openings.Where(opening => opening.Covered is not null).Select(opening => opening.Path)], less.Within is null ? null : more => Shorter(less, more)) : null;
 
         var said = new List<string>();
-        var profile = new IsolationProfile([new("/mnt/c/.ssh", Directory: true), new("/mnt/d/.ssh", Directory: true)], []) { Hollowed = [Mount("/mnt/d", 10), Mount("/mnt/c", 300)] };
+        var profile = new IsolationProfile([new("/mnt/c/.ssh", Directory: true), new("/mnt/d/.ssh", Directory: true)], []) { Hollowed = made.Mounts, Shorter = over => Shorter(made, over) };
         var isolation = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), profile) { Says = said.Add };
+        var bare = isolation.Mechanism.Command(IsolationProfile.Nothing, "program", []).Arguments.Count;
         var none = isolation.Command("program", []).Arguments.Count;
 
-        Assert.Equal(900 + 30 + (2 * 4), none - isolation.Mechanism.Command(IsolationProfile.Nothing, "program", []).Arguments.Count);
+        Assert.Equal((900 + 3 + (2 * 4), 900 + 3 + (2 * 4)), (none - bare, made.Taken));
         Assert.Equal(9000, isolation.Command("program", [.. Enumerable.Repeat("a", 9000 - none)]).Arguments.Count);
         Assert.Empty(said);
 
         var line = isolation.Command("program", [.. Enumerable.Repeat("a", 9001 - none)]).Arguments;
 
-        Assert.Equal((9001 - 904, 1), (line.Count, said.Count));
-        Assert.Equal(("read at /mnt/c", true, false), (said[0], line.Contains("/mnt/d/9"), line.Any(argument => argument.StartsWith("/mnt/c", StringComparison.Ordinal))));
+        // The mount's 904 arguments for the place's own rule.
+        Assert.Equal((9001 - 900, "/mnt/c/.ssh"), (line.Count, Assert.Single(said)));
+        Assert.Equal((true, true, false), (line.Contains("/mnt/d/npmrc"), string.Join(' ', line).Contains("--tmpfs /mnt/c/.ssh --remount-ro /mnt/c/.ssh", StringComparison.Ordinal), line.Contains("/mnt/c")));
         Assert.Contains("more than the 9000 bubblewrap takes on one", Assert.Throws<ProgramStartException>(() => isolation.Command("program", [.. Enumerable.Repeat("a", 9000)])).Message, StringComparison.Ordinal);
+
+        var now = isolation with { Profile = profile with { Hollowed = [], Shorter = null, Standing = () => place => place.Path == "/mnt/c/.ssh" ? HiddenNow.NothingThere("gone") : HiddenNow.Held([new HiddenRule(place with { Directory = false })]) } };
+
+        var stands = string.Join(' ', now.Command("program", []).Arguments);
+
+        Assert.Contains("--ro-bind /dev/null /mnt/d/.ssh", stands, StringComparison.Ordinal);
+        Assert.DoesNotContain("/mnt/c/.ssh", stands, StringComparison.Ordinal);
+    }
+
+    /// <summary>
+    /// However many places come to be in one directory while the work runs, each directory on their way is listed once for a command
+    /// line, and the mounts looked at once, on a drive whose folders' dates tell nothing. Red where each place listed them again.
+    /// </summary>
+    [Fact]
+    public void PlacesThatCameToBe_ListEachDirectoryOnTheirWayOnce_ForOneCommand()
+    {
+        string[] places = [.. Enumerable.Range(0, 12).Select(at => $"/mnt/c/Users/u/place{at}")];
+        Make([.. places.Select(place => $"{place}/id")]);
+
+        var files = new Distribution(_root.Path);
+        var listings = new WindowsListings(files);
+
+        for (var command = 1; command <= 2; command++)
+        {
+            var (once, listed) = (new HollowedOnce(), listings.ForOneCommand());
+            files.Looked.Clear();
+
+            foreach (var place in places)
+            {
+                Assert.Equal([place], Of([place], [("/mnt/c", @"C:\")], over: null, files, listings: listed, late: "late", once: once).Openings.Select(opening => opening.Path));
+            }
+
+            Assert.Equal(3 * command, files.Listings);
+            Assert.Single(files.Looked, path => path == "/mnt/c");
+        }
     }
 
     private HollowedMounts Of(
@@ -190,7 +402,11 @@ public sealed class HollowedMountsTests : IDisposable
         string? over,
         Distribution? files = null,
         IReadOnlyList<string>? stands = null,
-        IReadOnlyList<string>? written = null)
+        IReadOnlyList<string>? written = null,
+        HollowedBounds? bounds = null,
+        WindowsListings? listings = null,
+        string? late = null,
+        HollowedOnce? once = null)
     {
         files ??= new Distribution(_root.Path);
 
@@ -210,8 +426,11 @@ public sealed class HollowedMountsTests : IDisposable
             ? SpeltPath.FromWhatItsLetterStandsFor(there, letters) ?? there
             : TreeMachines.PlaceOnWindows(files, table, path, () => told);
 
-        return HollowedMounts.Of(files, table, places, OnWindows, stands ?? [], written ?? [], unseen: _ => false);
+        return HollowedMounts.Of(files, listings ?? new WindowsListings(files), table, places, OnWindows, stands ?? [], written ?? [], unseen: _ => false, bounds ?? Bounds(room: null), late, once: once);
     }
+
+    /// <summary>What bubblewrap takes: <paramref name="room"/> arguments of names, <paramref name="own"/> this user's own place and <paramref name="idle"/> a directory the work has no business in.</summary>
+    private static HollowedBounds Bounds(int? room, string? own = null, string? idle = null) => new("bubblewrap", room, place => place == own, directory => directory == idle);
 
     private void Make(params string[] paths)
     {
@@ -234,9 +453,24 @@ public sealed class HollowedMountsTests : IDisposable
         /// <summary>A directory's short name, which nothing lists, and its long one.</summary>
         public (string Name, string Long) Short { get; init; } = ("/none", "/none");
 
+        /// <summary>A directory that lists so many names more than are there.</summary>
+        public (string Directory, int Names) Full { get; init; }
+
+        /// <summary>Each path that was looked at.</summary>
+        public System.Collections.Concurrent.ConcurrentQueue<string> Looked { get; } = new();
+
         public override string ResolveLinks(string path) => path;
 
-        public override PathKind KindOf(string path) => path == Unread && !base.IsLink(At(path)) ? throw Denied() : base.KindOf(At(path));
+        public override PathKind KindOf(string path)
+        {
+            Looked.Enqueue(path);
+
+            return Kind(path);
+        }
+
+        private PathKind Kind(string path) => path == Unread && !base.IsLink(At(path)) ? throw Denied() : base.KindOf(At(path));
+
+        public override DateTime DirectoryLastWriteTimeUtc(string path) => base.DirectoryLastWriteTimeUtc(At(path));
 
         public override bool DirectoryExists(string path) => base.DirectoryExists(At(path));
 
@@ -244,7 +478,18 @@ public sealed class HollowedMountsTests : IDisposable
 
         public override string? SymbolicLinkTarget(string path) => path == Unread ? throw Denied() : base.SymbolicLinkTarget(At(path));
 
-        public override IEnumerable<string> EnumerateFiles(string path, bool recursive) => Named(path, base.EnumerateFiles(At(path), recursive));
+        /// <summary>How many times a directory was listed.</summary>
+        public int Listings { get; set; }
+
+        public override IEnumerable<string> EnumerateFiles(string path, bool recursive)
+        {
+            Listings++;
+
+            return FilesIn(path, recursive);
+        }
+
+        private IEnumerable<string> FilesIn(string path, bool recursive) => Named(path, base.EnumerateFiles(At(path), recursive))
+            .Concat(path == Full.Directory ? Enumerable.Range(0, Full.Names).Select(at => $"{path}/n{at}") : []);
 
         public override IEnumerable<string> EnumerateDirectories(string path) => Named(path, base.EnumerateDirectories(At(path)));
 

@@ -78,7 +78,7 @@ public sealed partial class HelpTests
     {
         var result = HelpText.Of("worktrees");
 
-        foreach (var text in new[] { "delete-worktree", "uncommitted changes", "skip-worktree", "locked", "--force", "--delete-evidence", "--discard-uncommitted", $"exits {HarnessExit.Refused}", $"exits {HarnessExit.CommandFailed}" })
+        foreach (var text in new[] { "delete-worktree", "uncommitted changes", "skip-worktree", "locked", "--force", "--delete-evidence", "--discard-uncommitted", $"exits {HarnessExit.Refused}", $"exits {HarnessExit.FileFailed}" })
         {
             Assert.Contains(text, result.StandardOutput, StringComparison.Ordinal);
         }
@@ -587,7 +587,7 @@ public sealed partial class HelpTests
             + "delete, or a worker an earlier version of this tool kept beside an agent's worktree, which clean --former-workers "
             + "removes - --force "
             + $"or not ({HarnessExit.Refused}), nor any directory with no .git of its own while git cannot list its worktrees "
-            + $"({HarnessExit.CommandFailed}); a worktree's own submodules are never taken for worktrees. A worktree git records at another "
+            + $"({HarnessExit.FileFailed}); a worktree's own submodules are never taken for worktrees. A worktree git records at another "
             + "place that holds none now - as after the checkout, or the worktrees in it, were moved by hand, its .git file and git's record "
             + "still naming where they were - is a worktree with its work in it, never a directory to delete: list-worktree, delete-worktree, "
             + "delete-orchestrator and every agent verb name 'git -C <main checkout> worktree repair <path>', which points the record and the "
@@ -690,7 +690,7 @@ public sealed partial class HelpTests
             "Close what holds it and run delete-worktree again, from outside the worktree where it is this command's own.",
             "A watcher on a directory, as an editor keeps, holds nothing; --force looks for nothing, and goes as far as it can.",
             "or, on Windows, a directory in it cannot be looked through for what holds it, nothing is deleted and it exits "
-                + $"{HarnessExit.CommandFailed} where git failed, {HarnessExit.FileFailed} where a file could not be read or looked in.",
+                + $"{HarnessExit.FileFailed}.",
         })
         {
             Assert.Contains(said, text, StringComparison.Ordinal);

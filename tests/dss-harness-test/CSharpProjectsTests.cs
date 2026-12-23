@@ -3273,7 +3273,7 @@ public sealed class CSharpProjectsTests
             ]).Single(one => one.Project == lib);
         Assert.Equal([(app, "it references this project in turn, so it is compiled after it")], Left(round.Unreferenced));
 
-        var bound = CSharpBinder.Bind([failed], temp.Path, new HashSet<string>(["App/Shop.cs"], StringComparer.Ordinal), CSharpAssemblies.Of([], temp.Path, CSharpWriters.Of([], PathCase.In(Files, temp.Path)))).Files;
+        var bound = CSharpBinder.Bind([failed], temp.Path, new HashSet<string>(["App/Shop.cs"], StringComparer.Ordinal), CSharpAssemblies.Of([], temp.Path, CSharpWriters.Of([], PathCase.In(Files, temp.Path))), cancellationToken: TestContext.Current.CancellationToken).Files;
 
         var without = " - its build is compiled without the project 'Lib/Lib.csproj' it references: its build for net10.0 is not compiled: its source 'Lib/Gone.cs' is not there";
         var errors = bound["App/Shop.cs"].Dynamic.Where(mark => mark.Kind == CodeGraphResolverMarks.InError).ToList();
@@ -3312,12 +3312,12 @@ public sealed class CSharpProjectsTests
             ]);
         var why = Assert.Single(compiled, one => one.Compilation is null).Why;
 
-        var bound = CSharpBinder.Bind(compiled, temp.Path, new HashSet<string>(["Lib/Pages.cs"], StringComparer.Ordinal), assemblies).Files;
+        var bound = CSharpBinder.Bind(compiled, temp.Path, new HashSet<string>(["Lib/Pages.cs"], StringComparer.Ordinal), assemblies, cancellationToken: TestContext.Current.CancellationToken).Files;
 
         Assert.StartsWith("its compiler command line does not read: ", why, StringComparison.Ordinal);
         Assert.Equal([new ExtractDynamic(1, $"its build for net48 is not compiled: {why}", CodeGraphResolverMarks.PartlyBound)], bound["Lib/Pages.cs"].Dynamic);
         Assert.Equal(["csharp:/Pages/Pages.B()"], bound["Lib/Pages.cs"].References.Where(reference => reference.Name == "B").SelectMany(reference => reference.Targets!));
-        Assert.Empty(CSharpBinder.Bind([.. compiled.Where(one => one.Compilation is not null)], temp.Path, new HashSet<string>(["Lib/Pages.cs"], StringComparer.Ordinal), assemblies).Files["Lib/Pages.cs"].Dynamic);
+        Assert.Empty(CSharpBinder.Bind([.. compiled.Where(one => one.Compilation is not null)], temp.Path, new HashSet<string>(["Lib/Pages.cs"], StringComparer.Ordinal), assemblies, cancellationToken: TestContext.Current.CancellationToken).Files["Lib/Pages.cs"].Dynamic);
     }
 
     /// <summary>

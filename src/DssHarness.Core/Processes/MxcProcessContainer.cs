@@ -100,21 +100,26 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
     /// <summary>The container meets a place by its path alone, granting a sealed one read alone there or not, so a file that is not there is held against its creation.</summary>
     public bool HoldsAnAbsentFile => true;
 
+    /// <summary>Windows makes no container that is denied a place whose own directory is not there (0x80070003, asked of MXC 1.3.0 on 2026-12-23).</summary>
+    public bool HoldsBelowNothing => false;
+
     /// <summary>MXC gives every container a temporary directory of its own, removed with it.</summary>
     public bool OwnTemp => true;
 
     /// <inheritdoc/>
-    public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+    public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
     {
         ArgumentNullException.ThrowIfNull(profile);
         ArgumentException.ThrowIfNullOrWhiteSpace(program);
         ArgumentNullException.ThrowIfNull(arguments);
 
         var line = new List<string>(self.Prefix) { CommandName };
+        var held = new List<string>();
 
         foreach (var hidden in profile.Hidden)
         {
             line.AddRange([HiddenOption, hidden.Path]);
+            held.Add(hidden.Path);
         }
 
         foreach (var write in profile.Writes)
@@ -129,7 +134,7 @@ public sealed class MxcProcessContainer(string version, (string Program, IReadOn
 
         line.AddRange([Separator, program, .. arguments]);
 
-        return (self.Program, line);
+        return new IsolatedCommand(self.Program, line, held);
     }
 
     /// <summary>

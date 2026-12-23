@@ -150,6 +150,9 @@ internal sealed class CSharpSdkResolver(IProcessRunner runner, IFileSystem fileS
     }
 
     /// <inheritdoc/>
+    public bool ReadsEach => true;
+
+    /// <inheritdoc/>
     public bool IsProjectFile(CodeGraphFile file)
     {
         ArgumentNullException.ThrowIfNull(file);

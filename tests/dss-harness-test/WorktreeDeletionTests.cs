@@ -1019,7 +1019,7 @@ public sealed class WorktreeDeletionTests
 
         var failed = await new WorktreeService(harness.ContextLoader, git, harness.FileSystem, harness.PathBudget, harness.Platform, harness.Output, harness.HostCopies, harness.LocalTransport, harness.RunLock, harness.ProcessContext).DeleteAsync(temp.Path, "withsub", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, failed.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, failed.Outcome.ExitCode);
         Assert.Equal(
             "git could not remove worktree 'withsub': error: could not lock the worktree's record. It stopped part way: its files are already "
             + $"gone, and its .git file and git's record of it are still there, so it is still a worktree: 'git -C {path} checkout -- .' puts back "
@@ -1130,7 +1130,7 @@ public sealed class WorktreeDeletionTests
 
         var outcome = await harness.WorktreeService.DeleteAsync(temp.Path, "corrupt", force: false, deleteEvidence: false, cancellationToken: cancellationToken);
 
-        Assert.Equal(HarnessExit.CommandFailed, outcome.Outcome.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, outcome.Outcome.ExitCode);
         Assert.Contains("git does not read", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.Contains("Nothing was deleted", outcome.Outcome.Message, StringComparison.Ordinal);
         Assert.True(Directory.Exists(path));

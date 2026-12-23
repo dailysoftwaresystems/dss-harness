@@ -3,6 +3,7 @@ using System.Runtime.ExceptionServices;
 using DssHarness.Core.Execution;
 using DssHarness.Core.FileSystem;
 using DssHarness.Core.Platform;
+using DssHarness.Core.Processes;
 using DssHarness.Core.Results;
 
 namespace DssHarness.Core.Agents.Isolation;
@@ -45,7 +46,7 @@ namespace DssHarness.Core.Agents.Isolation;
 /// </param>
 public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
 {
-    private readonly ConditionalWeakTable<HeldIsolation, HiddenPlaces> _hidden = [];
+    private readonly ConditionalWeakTable<HeldIsolation, Told> _hidden = [];
 
     /// <inheritdoc/>
     public bool FileExists(string path) => Is(path, whole.FileExists, reach => reach.Kind == PathKind.File);
@@ -511,14 +512,30 @@ public sealed class IsolatedFiles(IFileSystem whole) : IFileSystem
     /// which the whole file system says.
     /// </summary>
     private HiddenPlaces? Held(string path)
-        => PhaseIsolation.Held is { } held && !string.IsNullOrWhiteSpace(path) && !path.Contains('\0', StringComparison.Ordinal) ? _hidden.GetValue(held, OfHeld) : null;
+        => PhaseIsolation.Held is { } held && !string.IsNullOrWhiteSpace(path) && !path.Contains('\0', StringComparison.Ordinal) ? OfHeld(held) : null;
 
+    /// <summary>
+    /// The hidden places by each name of them, and by where each has come to lead as the last command line was made: told again only
+    /// where that is another (<see cref="HiddenSince"/>).
+    /// </summary>
     private HiddenPlaces OfHeld(HeldIsolation held)
     {
         var profile = held.Isolation.Profile;
+        var since = profile.Since.Places;
 
-        return new HiddenPlaces(whole, held.Windows, profile.Hidden, [.. profile.Writes.Select(write => write.Path), .. profile.Reads]);
+        if (_hidden.TryGetValue(held, out var told) && ReferenceEquals(told.Since, since))
+        {
+            return told.Places;
+        }
+
+        told = new Told(since, new HiddenPlaces(whole, held.Windows, [.. profile.Hidden, .. profile.Watched, .. since], [.. profile.Writes.Select(write => write.Path), .. profile.Reads]));
+        _hidden.AddOrUpdate(held, told);
+
+        return told.Places;
     }
+
+    /// <summary>The hidden places as they were told, and what of them had come to be since the start by then.</summary>
+    private sealed record Told(IReadOnlyList<IsolatedPath> Since, HiddenPlaces Places);
 
     /// <summary>
     /// What <paramref name="answer"/> says of where <paramref name="path"/> leads, walked, each link the walk follows told to

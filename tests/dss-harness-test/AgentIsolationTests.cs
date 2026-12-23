@@ -215,7 +215,7 @@ public sealed class AgentIsolationTests
             Sockets = ["/tmp/ssh-x/agent.1", "/run/user/1000/keyring/ssh"],
         };
 
-        var (program, arguments) = mechanism.Command(profile, "/usr/bin/git", ["add", "a.txt"]);
+        var (program, arguments, _) = mechanism.Command(profile, "/usr/bin/git", ["add", "a.txt"]);
 
         Assert.Equal("/usr/bin/bwrap", program);
         Assert.Equal(
@@ -1954,17 +1954,25 @@ public sealed class AgentIsolationTests
     [InlineData("the drive", AgentIsolationMode.Required)]
     [InlineData("the drive", AgentIsolationMode.Preferred)]
     [InlineData("the drive, written", AgentIsolationMode.Required)]
+    [InlineData("a drive nothing hidden is on", AgentIsolationMode.Required)]
+    [InlineData("a drive nothing hidden is on", AgentIsolationMode.Preferred)]
     [InlineData("the home", AgentIsolationMode.Required)]
     [InlineData("the home", AgentIsolationMode.Preferred)]
+    [InlineData("round on the drive", AgentIsolationMode.Required)]
     public async Task AHiddenPlaceALinkLeadsToWhereNothingIs_FailsNoWork_AndIsHiddenOrSaid(string where, string mode)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
 
         using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"D:\");
         var beside = on.File(0, "Users", "v", "doc");
-        var led = where == "the home" ? on.Home.Combine("gone", "aws") : Path.Combine(on.Points[0], "Users", "v", "gone");
+        var led = where == "the home" ? on.Home.Combine("gone", "aws") : where == "a drive nothing hidden is on" ? Path.Combine(on.Points[1], "gone") : Path.Combine(on.Points[0], "Users", "v", "gone");
         var link = on.Home.Combine(".aws");
         File.CreateSymbolicLink(link, led);
+
+        if (where == "round on the drive")
+        {
+            File.CreateSymbolicLink(led, led);
+        }
 
         using var isolated = await on.IsolatedAsync(mode, writable: where == "the drive, written" ? Path.GetDirectoryName(on.File(0, "made", "file")) : null);
         var profile = Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile;
@@ -1975,19 +1983,26 @@ public sealed class AgentIsolationTests
         // This test's home is in the system's temporary directory, which the child sees its own in the place of.
         if (where != "the home")
         {
-            Assert.Equal(where == "the drive" ? "none" : "read", on.Inside(isolated, Path.Combine(led, "credentials")));
+            Assert.Equal(where == "the drive, written" ? "read" : "none", on.Inside(isolated, Path.Combine(led, "credentials")));
         }
 
         Assert.Equal("read", on.Inside(isolated, beside));
         Assert.Null(isolated.Notice);
 
-        if (where == "the drive")
+        // The one place on a drive has it made anew too, so nothing that comes to be there is there inside: nothing to say.
+        if (where is "the drive" or "a drive nothing hidden is on")
         {
             Assert.Empty(isolated.HiddenOnADrive);
         }
+        else if (where == "round on the drive")
+        {
+            Assert.Equal(
+                $"the links at '{link}' lead back to '{led}', so nothing is read through them, and the agents' work can read what comes to be there while it runs: where a link put right will lead cannot be told",
+                Assert.Single(isolated.HiddenOnADrive));
+        }
         else
         {
-            Assert.StartsWith($"nothing is at '{led}', where '{link}' leads, and the agents' work can read what comes to be there while it runs: ", Assert.Single(isolated.HiddenOnADrive), StringComparison.Ordinal);
+            Assert.StartsWith($"nothing is at '{led}', where '{link}' leads, and the agents' work can read what comes to be there while {(where == "the home" ? "a command of it runs" : "it runs")}: ", Assert.Single(isolated.HiddenOnADrive), StringComparison.Ordinal);
             Assert.Equal(isolated.HiddenOnADrive, isolated.Record.Readable);
         }
     }
@@ -2004,6 +2019,8 @@ public sealed class AgentIsolationTests
     [InlineData("written there", AgentIsolationMode.Preferred)]
     [InlineData("unsaid", AgentIsolationMode.Required)]
     [InlineData("too many", AgentIsolationMode.Required)]
+    [InlineData("one full folder", AgentIsolationMode.Required)]
+    [InlineData("one full folder", AgentIsolationMode.Preferred)]
     public async Task WhatTheWindowsMachinesUserKeepsCredentialsIn_ThatCannotBeHidden_IsSaid_AndTheWorkIsIsolatedAsBefore(string why, string mode)
     {
         Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
@@ -2021,18 +2038,30 @@ public sealed class AgentIsolationTests
         };
         var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode } };
         var ground = ExecutionGrounds.OfLegs(config, kit.Main, kit.Main);
-        var isolation = OnADrive(files, home, windowsUser: WindowsUser(files, @"C:\Users\u"), mostArguments: why == "too many" ? -1 : null);
+        var isolation = OnADrive(files, home, windowsUser: WindowsUser(files, @"C:\Users\u"), mostArguments: why switch
+        {
+            "too many" => -1,
+            "one full folder" => 2000,
+            _ => null,
+        });
+
+        for (var at = 0; why == "one full folder" && at < 700; at++)
+        {
+            File.WriteAllText(Path.Combine(drive, "Users", "u", $"n{at}"), string.Empty);
+        }
+
         using var isolated = await isolation.ForExecutionAsync(config, why == "written there" ? ground with { WritableRoots = [.. ground.WritableRoots, made] } : ground, kit.Main, Token);
 
         // A mount that does not say what it mounts gives up itself alone: what the drive's opens is hidden all the same.
-        Assert.Equal(why == "unsaid" ? [drive] : [], Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile.Hollowed.Select(mount => mount.Point));
+        Assert.Equal(why is "unsaid" or "one full folder" ? [drive] : [], Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile.Hollowed.Select(mount => mount.Point));
         Assert.Null(isolated.Notice);
         Assert.StartsWith(
             why switch
             {
                 "unsaid" => "the agents' work may read more of what the Windows machine's user keeps credentials in than what is hidden from it: '/mnt/x' mounts",
-                "written there" => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}': the work writes '{made}', on a mount that reaches them",
-                _ => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}': the directories on the way to them hold more names than test takes on one command line",
+                "written there" => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}' by another spelling of a name on its way: the work writes '{made}', on a mount that reaches them",
+                "one full folder" => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}' by another spelling of a name on its way: '{Path.GetDirectoryName(aws)}' holds more names than test takes on one command line",
+                _ => $"the agents' work can read what the Windows machine's user keeps credentials in at '{aws}' by another spelling of a name on its way: '{drive}' holds more names than test takes on one command line",
             },
             Assert.Single(isolated.HiddenOnADrive),
             StringComparison.Ordinal);
@@ -2040,6 +2069,426 @@ public sealed class AgentIsolationTests
         // In the record too, which a commit's and a push's step answers with and nothing else of theirs says it.
         Assert.Equal(isolated.HiddenOnADrive, isolated.Record.Readable);
         Assert.Equal(isolated.HiddenOnADrive[0], isolated.Record.ToOutput()["readable"]![0]!.GetValue<string>());
+    }
+
+    /// <summary>
+    /// A hidden place whose link leads to where nothing is, or back to itself, is hidden by no rule of a mechanism that finds
+    /// nothing there to lie on, refuses no work, under either mode, and is said, naming the link and where it leads - on every
+    /// system. Red where links that lead round were a place whose spellings cannot be told, which every launch is refused for.
+    /// </summary>
+    /// <param name="round">Whether it leads back to itself.</param>
+    /// <param name="mode">The mode.</param>
+    [Theory]
+    [InlineData(false, AgentIsolationMode.Required)]
+    [InlineData(false, AgentIsolationMode.Preferred)]
+    [InlineData(true, AgentIsolationMode.Required)]
+    [InlineData(true, AgentIsolationMode.Preferred)]
+    public async Task AHiddenPlaceWhoseLinkOpensNothing_IsSaid_AndTheWorkIsIsolated(bool round, string mode)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var at = kit.Harness.FileSystem.FinalPathAt(home.Path);
+        // ssh's and GnuPG's directories have hidden places inside them, whose way leads through the link too.
+        var link = Path.Combine(at, round ? ".gnupg" : ".aws");
+        string[] places = round ? [Path.Combine(link, "private-keys-v1.d"), Path.Combine(link, "secring.gpg")] : [link];
+        var led = round ? Path.Combine(at, "back") : Path.Combine(at, "gone", "aws");
+
+        TestLinks.OrSkip(() =>
+        {
+            Directory.CreateSymbolicLink(link, led);
+
+            if (round)
+            {
+                Directory.CreateSymbolicLink(led, link);
+            }
+        });
+
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode } };
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0") { HoldsAnAbsentFile = false })),
+            new HarnessFactory().GitClient,
+            kit.Harness.FileSystem,
+            new HomedPlatform(at),
+            _ => null);
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        Assert.Null(isolated.Notice);
+        Assert.DoesNotContain(Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile.Hidden, place => place.Path == led || place.Path == link);
+        Assert.Equal(
+            places.Select(place => round ? $"the links at '{place}' lead back to '{link}', so nothing is read through them, and the agents' work can read what comes to be there while it runs: where a link put right will lead cannot be told"
+                : $"nothing is at '{led}', where '{link}' leads, and the agents' work can read what comes to be there while a command of it runs: test holds no path that is not there").Order(StringComparer.Ordinal),
+            isolated.HiddenOnADrive.Order(StringComparer.Ordinal));
+        Assert.Equal(isolated.HiddenOnADrive, isolated.Record.Readable);
+
+        if (!round)
+        {
+            // Hidden from the next command on, once it is there.
+            Directory.CreateDirectory(led);
+            Assert.Contains($"--tmpfs {led} --remount-ro {led}", string.Join(' ', new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), isolated.Profile!).Command("program", []).Arguments), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A hidden place that is gone when a command line is made has no rule on it, and one that is another kind by then has that
+    /// kind's, under a mechanism that holds no path that is not there; every other keeps its own. Red where bubblewrap was told to
+    /// hide a file the user had removed since the work started, and where the look was the work's own, which finds no hidden
+    /// place there, so none had a rule.
+    /// </summary>
+    [Fact]
+    public async Task AHiddenPlaceGoneWhileTheWorkRuns_HasNoRuleOnTheNextCommandLine()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var at = kit.Harness.FileSystem.FinalPathAt(home.Path);
+        var (npmrc, aws) = (Path.Combine(at, ".npmrc"), Path.Combine(at, ".aws"));
+        await File.WriteAllTextAsync(npmrc, "token", Token);
+        Directory.CreateDirectory(aws);
+
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0") { HoldsAnAbsentFile = false })),
+            new HarnessFactory().GitClient,
+            new IsolatedFiles(kit.Harness.FileSystem),
+            new HomedPlatform(at),
+            _ => null);
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+
+        // The tool starts what the work runs while it holds the work's own view, to which no hidden place is there.
+        using var held = PhaseIsolation.Enter(isolated.ForProcess!, WindowsDouble.Disks());
+        var profile = Assert.IsType<ProcessIsolation>(isolated.ForProcess).Profile;
+        IReadOnlyList<string> Hidden()
+            => new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), profile).Command("program", []).Arguments is var line
+                ? [.. line.Where((argument, place) => (argument == npmrc && line[place - 1] == "/dev/null") || (argument == aws && line[place - 1] is "--tmpfs" or "/dev/null")).Select((argument, place) => argument)] : [];
+
+        Assert.Equal([aws, npmrc], Hidden().Distinct().Order(StringComparer.Ordinal));
+
+        // Every other hidden place that stands keeps its rule: the slots' secrets and the mirrors among them.
+        var all = profile.Hidden.Where(place => Directory.Exists(place.Path) || File.Exists(place.Path)).Select(place => place.Path).ToList();
+        var laid = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), profile).Command("program", []).Arguments;
+
+        Assert.True(all.Count > 3);
+        Assert.All(all, place => Assert.Contains(place, laid));
+
+        File.Delete(npmrc);
+        Directory.Delete(aws);
+        await File.WriteAllTextAsync(aws, "key", Token);
+
+        Assert.Equal([aws], Hidden());
+
+        // The one with no rule is said, with what that leaves read, and once there again has its rule again.
+        var said = new List<string>();
+        var bubblewrap = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), profile) { Says = said.Add };
+
+        _ = bubblewrap.Command("program", []);
+        Assert.Equal($"nothing is at '{npmrc}' any more, and the agents' work can read what comes to be there while a command of it runs: test holds no path that is not there", Assert.Single(said));
+
+        await File.WriteAllTextAsync(npmrc, "token", Token);
+        said.Clear();
+        _ = bubblewrap.Command("program", []);
+        Assert.Equal([aws, npmrc], Hidden().Distinct().Order(StringComparer.Ordinal));
+        Assert.Empty(said);
+    }
+
+    /// <summary>
+    /// A hidden place where nothing was as the work began has a rule on the first command line made once something is there, and
+    /// the tool reads nothing there for the work. Red where such a place had no rule for as long as the work ran.
+    /// </summary>
+    [Fact]
+    public async Task AHiddenPlaceThatCameToBeWhileTheWorkRuns_HasItsRuleOnTheNextCommandLine()
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var at = kit.Harness.FileSystem.FinalPathAt(home.Path);
+        var npmrc = Path.Combine(at, ".npmrc");
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        var files = new IsolatedFiles(kit.Harness.FileSystem);
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0") { HoldsAnAbsentFile = false })),
+            new HarnessFactory().GitClient,
+            files,
+            new HomedPlatform(at),
+            _ => null);
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        using var held = PhaseIsolation.Enter(isolated.ForProcess!, WindowsDouble.Disks());
+        var said = new List<string>();
+        var bubblewrap = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), isolated.Profile!) { Says = said.Add };
+
+        Assert.DoesNotContain(npmrc, bubblewrap.Command("program", []).Arguments);
+
+        await File.WriteAllTextAsync(npmrc, "token", Token);
+
+        Assert.Contains($"--ro-bind /dev/null {npmrc}", string.Join(' ', bubblewrap.Command("program", []).Arguments), StringComparison.Ordinal);
+        Assert.False(files.FileExists(npmrc));
+        Assert.Empty(said);
+    }
+
+    /// <summary>
+    /// What a hidden place is on the next command line, once the user made it, removed it or put a link in its place: hidden where
+    /// it leads by then, ssh's known_hosts and config read in a ~/.ssh made later; and where it cannot be told, that is said and
+    /// never taken for nothing there, of a place that was not there as the work began too. Red where only where it led as the
+    /// work began was hidden, where a ~/.ssh made later hid those two files, and where a look that failed was silence. What the tool
+    /// reads for the work follows each command line, and a link to what holds the tree starts nothing, never hiding the tree. Red
+    /// where the tool still read by its own path what no command could, and where every command found its tree empty.
+    /// </summary>
+    /// <param name="what">What happens to it.</param>
+    [Theory]
+    [InlineData("a link is put in its place")]
+    [InlineData("its link leads elsewhere")]
+    [InlineData("a link is made")]
+    [InlineData("a link is made to what holds the tree")]
+    [InlineData("ssh is made")]
+    [InlineData("a link that cannot be followed is made")]
+    [InlineData("what is made may not be looked at")]
+    public async Task AHiddenPlaceThatChangesWhileTheWorkRuns_IsHiddenWhereItIsByThen_OrSaid(string what)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var at = kit.Harness.FileSystem.FinalPathAt(home.Path);
+        var (aws, ssh, first, next) = (Path.Combine(at, ".aws"), Path.Combine(at, ".ssh"), Path.Combine(at, "first"), Path.Combine(at, "next"));
+        Directory.CreateDirectory(first);
+        Directory.CreateDirectory(next);
+
+        if (what == "a link is put in its place")
+        {
+            Directory.CreateDirectory(aws);
+        }
+        else if (what == "its link leads elsewhere")
+        {
+            TestLinks.DirectoryLink(aws, first);
+        }
+
+        var files = new Untellable(kit.Harness.FileSystem);
+        var reading = new IsolatedFiles(files);
+        await File.WriteAllTextAsync(Path.Combine(next, "id"), "secret", Token);
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0") { HoldsAnAbsentFile = false })),
+            new HarnessFactory().GitClient,
+            reading,
+            new HomedPlatform(at),
+            _ => null);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings };
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        using var held = PhaseIsolation.Enter(isolated.ForProcess!, WindowsDouble.Disks());
+        var said = new List<string>();
+        var bubblewrap = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), isolated.Profile!) { Says = said.Add };
+        string Line() => string.Join(' ', bubblewrap.Command("program", []).Arguments);
+
+        Assert.DoesNotContain(next, Line(), StringComparison.Ordinal);
+        Assert.DoesNotContain(ssh, Line(), StringComparison.Ordinal);
+        Assert.Empty(said);
+
+        if (what == "ssh is made")
+        {
+            Directory.CreateDirectory(ssh);
+            Assert.Contains($"--tmpfs {ssh} --ro-bind-try {Path.Combine(ssh, "known_hosts")} {Path.Combine(ssh, "known_hosts")} --ro-bind-try {Path.Combine(ssh, "config")}", Line(), StringComparison.Ordinal);
+            Assert.Empty(said);
+            return;
+        }
+
+        if (Directory.Exists(aws))
+        {
+            Directory.Delete(aws);
+        }
+
+        var tree = Path.GetDirectoryName(kit.Harness.FileSystem.ResolveLinks(kit.Main))!;
+        TestLinks.DirectoryLink(aws, what == "a link is made to what holds the tree" ? tree : next);
+
+        if (what == "a link is made to what holds the tree")
+        {
+            Assert.StartsWith($"the agents' work can read what is hidden at '{aws}': it leads to '{tree}' now, which holds '", Assert.Throws<ProgramStartException>(() => Line()).Message, StringComparison.Ordinal);
+            return;
+        }
+
+        files.Unfollowed = what is "a link that cannot be followed is made" or "what is made may not be looked at" ? aws : null;
+        files.Unlooked = what == "what is made may not be looked at" ? aws : null;
+
+        if (files.Unfollowed is null)
+        {
+            Assert.True(reading.FileExists(Path.Combine(next, "id")));
+            Assert.Contains($"--tmpfs {next} --remount-ro {next}", Line(), StringComparison.Ordinal);
+            Assert.Empty(said);
+            Assert.False(reading.FileExists(Path.Combine(next, "id")));
+
+            Directory.Delete(aws);
+            _ = Line();
+            Assert.True(reading.FileExists(Path.Combine(next, "id")));
+            return;
+        }
+
+        Assert.DoesNotContain(aws, Line(), StringComparison.Ordinal);
+        Assert.StartsWith(files.Unlooked is not null ? $"whether anything is at '{aws}' now" : $"where '{aws}' leads now could not be told", Assert.Single(said), StringComparison.Ordinal);
+    }
+
+    /// <summary>The machine's file system, one link of which cannot be followed, and one name of which may not be looked at.</summary>
+    private sealed class Untellable(IFileSystem inner) : PassThroughFileSystem(inner)
+    {
+        public string? Unfollowed { get; set; }
+
+        public string? Unlooked { get; set; }
+
+        public override string ResolveLinks(string path) => path == Unfollowed ? throw new IOException("the share does not answer") : base.ResolveLinks(path);
+
+        public override PathKind KindOf(string path) => path == Unlooked ? throw new UnauthorizedAccessException("no") : base.KindOf(path);
+
+        public override PathKind KindOf(string path, bool linkKind) => path == Unlooked ? throw new UnauthorizedAccessException("no") : base.KindOf(path, linkKind);
+    }
+
+    /// <summary>
+    /// A place of this user's own that comes to be on a drive that finds a name in any case is never held by one spelling in
+    /// silence: on a drive made anew for another place it is not there to the work, whose next command starts; one that ~/.aws
+    /// is made a link to on another drive is hidden at its own spelling and said, or, where such a place must be held, the next
+    /// command does not start. Red where the next command line had the one spelling's rule alone, and where a rule with no name to lie on stopped
+    /// every later command.
+    /// </summary>
+    /// <param name="mode">The mode.</param>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required)]
+    [InlineData(AgentIsolationMode.Preferred)]
+    public async Task AHiddenPlaceThatComesToBeOnAWindowsDrive_IsHeldByItsMount_OrSaid_OrStopsTheNextCommand(string mode)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"D:\");
+        _ = on.File(0, "Users", "u", ".ssh", "id");
+        var keys = Path.Combine(on.Points[0], "keys");
+        var other = Path.Combine(on.Points[1], "other");
+        _ = on.File(1, "sdk", "sdk.h");
+
+        using var isolated = await on.IsolatedAsync(mode, hiddenPlaces: [keys]);
+        var said = new List<string>();
+        var bubblewrap = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), isolated.Profile!) { Says = said.Add };
+
+        _ = on.File(0, "keys", "id");
+        Assert.DoesNotContain(keys, bubblewrap.Command("program", []).Arguments);
+        Assert.Empty(said);
+
+        _ = on.File(1, "other", "credentials");
+        File.CreateSymbolicLink(on.Home.Combine(".aws"), other);
+
+        if (mode == AgentIsolationMode.Required)
+        {
+            Assert.Contains($"'{other}' by another spelling", Assert.Throws<ProgramStartException>(() => bubblewrap.Command("program", [])).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Contains($"--tmpfs {other} --remount-ro {other}", string.Join(' ', bubblewrap.Command("program", []).Arguments), StringComparison.Ordinal);
+            Assert.StartsWith($"the agents' work can read what is hidden at '{other}' by another spelling of a name on its way: it came to be there", Assert.Single(said), StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// A drive of the Windows machine mounted once more while the work runs opens what is hidden there by a path of its own, which
+    /// the next command has hidden, and says. Red where the mounts were read as the work began alone, and that path was open in silence.
+    /// </summary>
+    [Fact]
+    public async Task ADriveMountedWhileTheWorkRuns_OpensNoHiddenPlaceOnTheNextCommand()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\", @"D:\");
+        _ = on.File(0, "Users", "u", ".ssh", "id");
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required);
+        var said = new List<string>();
+        var bubblewrap = new ProcessIsolation(new Bubblewrap("bwrap", "0.8.0", []), isolated.Profile!) { Says = said.Add };
+
+        _ = bubblewrap.Command("program", []);
+        Assert.Empty(said);
+
+        // The same files at a point more, as a mount of the drive has them.
+        var more = on.Points[1] + "-more";
+        var ssh = Path.Combine(more, "Users", "u", ".ssh");
+        Directory.CreateDirectory(ssh);
+        on.Files.Table = table => table + $"70 25 0:70 / {more} rw,noatime - 9p C:\\134 rw,aname=drvfs;path=C:\\\n";
+
+        Assert.Contains($"--tmpfs {ssh}", string.Join(' ', bubblewrap.Command("program", []).Arguments), StringComparison.Ordinal);
+        Assert.Contains(said, line => line.Contains($"at '{ssh}' too", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// No hidden place falls between: one the mechanism lays no rule at is said as one the work can read, by its path, and where
+    /// it is this user's own and must be held, the work has no isolation, as with any place that cannot be held. Red where a rule
+    /// lost on the way to the command line was told by nobody.
+    /// </summary>
+    /// <param name="mode">Whether isolation is required.</param>
+    /// <param name="late">Whether the rule is lost only once the work runs.</param>
+    [Theory]
+    [InlineData(AgentIsolationMode.Required, false)]
+    [InlineData(AgentIsolationMode.Preferred, false)]
+    [InlineData(AgentIsolationMode.Required, true)]
+    [InlineData(AgentIsolationMode.Preferred, true)]
+    public async Task AHiddenPlaceTheMechanismLaysNoRuleAt_IsSaid_AndRefusedWhereItMustBeHeld(string mode, bool late)
+    {
+        using var temp = new TempDirectory();
+        using var home = new TempDirectory();
+        var kit = await OrchestrationKit.PrepareAsync(temp);
+        var aws = Path.Combine(kit.Harness.FileSystem.FinalPathAt(home.Path), ".aws");
+        Directory.CreateDirectory(aws);
+        var config = new HarnessConfig { Worktrees = OrchestrationKit.Settings, AgentPolicy = new() { Isolation = mode } };
+        var loses = !late;
+        var isolation = IsolationOver.Environment(
+            new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism("test", "1.0") { Loses = place => loses && place == aws })),
+            new HarnessFactory().GitClient,
+            kit.Harness.FileSystem,
+            new HomedPlatform(home.Path),
+            _ => null);
+        using var isolated = await isolation.ForExecutionAsync(config, ExecutionGrounds.OfLegs(config, kit.Main, kit.Main), kit.Main, Token);
+        var said = $"the agents' work can read '{aws}', which is to be hidden from it: no rule of test's is at it";
+        var told = new List<string>();
+        isolated.Told = told.Add;
+        loses = true;
+
+        if (mode == AgentIsolationMode.Preferred)
+        {
+            _ = isolated.ForProcess!.Command("program", []);
+
+            Assert.Equal(late ? [said] : [], told);
+            Assert.Contains(said, isolated.Record.Readable!);
+            Assert.Equal(!late, isolated.HiddenOnADrive.Contains(said));
+        }
+        else if (late)
+        {
+            Assert.Contains(said, Assert.Throws<ProgramStartException>(() => isolated.ForProcess!.Command("program", [])).Message, StringComparison.Ordinal);
+        }
+        else
+        {
+            Assert.Null(isolated.ForProcess);
+            Assert.Contains(said, isolated.Notice ?? isolated.Without, StringComparison.Ordinal);
+        }
+    }
+
+    /// <summary>
+    /// The Windows machine's temporary directory is empty to the work where a hidden place is in it, and that is said; where a
+    /// directory of <c>PATH</c> is in it, it is read but for the place. Red where it was made anew name by name.
+    /// </summary>
+    /// <param name="onPath">Whether a directory of <c>PATH</c> is in it.</param>
+    /// <param name="linked">Whether <c>PATH</c> names it by a link in the home.</param>
+    [Theory]
+    [InlineData(false, false)]
+    [InlineData(true, false)]
+    [InlineData(true, true)]
+    public async Task AHiddenPlaceInTheWindowsMachinesTemporaryDirectory_LeavesItEmpty_UnlessAProgramIsFoundThere(bool onPath, bool linked)
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\");
+        var secret = on.File(0, "Users", "u", "AppData", "Local", "Temp", "keys", "id");
+        var tool = on.File(0, "Users", "u", "AppData", "Local", "Temp", "bin", "tool");
+        var temporary = Path.GetDirectoryName(Path.GetDirectoryName(tool))!;
+        on.Variables = name => name == "PATH" && onPath ? $"/usr/bin:{(linked ? on.Home.Combine("bin") : Path.GetDirectoryName(tool))}" : null;
+
+        if (linked)
+        {
+            TestLinks.DirectoryLink(on.Home.Combine("bin"), Path.GetDirectoryName(tool)!);
+        }
+
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required, [@"C:\Users\u\AppData\Local\Temp\keys"]);
+
+        Assert.Equal(("none", onPath ? "read" : "none"), (on.Inside(isolated, secret), on.Inside(isolated, tool)));
+        Assert.Equal(!onPath, isolated.HiddenOnADrive.Any(said => said.StartsWith($"'{temporary}' is empty to the agents' work, for a hidden place is in it", StringComparison.Ordinal)));
     }
 
     /// <summary>
@@ -2073,6 +2522,33 @@ public sealed class AgentIsolationTests
         using var isolated = await on.IsolatedAsync(mode, how == "hiddenPlaces" ? [place + "/"] : null);
 
         Assert.Equal(("none", "none", "read"), (on.Inside(isolated, keys), on.Inside(isolated, secret), on.Inside(isolated, beside)));
+        Assert.DoesNotContain(isolated.HiddenOnADrive, said => said.Contains("each start takes longer", StringComparison.Ordinal));
+    }
+
+    /// <summary>
+    /// Where a folder of hundreds of names is laid name by name for a hidden place in it, the start's line says how many, for
+    /// which place, and what makes a start quick; its record of what is readable does not, for nothing more is. Red where a
+    /// start took its minute unsaid.
+    /// </summary>
+    [Fact]
+    public async Task AFolderOfHundredsOfNamesLaidForAHiddenPlace_IsSaidAsTheWorkStarts()
+    {
+        Assert.SkipUnless(OperatingSystem.IsLinux(), "Only Linux runs in a WSL distribution.");
+
+        using var on = await OnWindowsFiles.PrepareAsync(@"C:\");
+        var aws = Path.GetDirectoryName(on.File(0, "Users", "u", ".aws", "credentials"))!;
+
+        for (var at = 0; at < 400; at++)
+        {
+            on.File(0, "Users", "u", $"n{at}");
+        }
+
+        using var isolated = await on.IsolatedAsync(AgentIsolationMode.Required);
+
+        Assert.Equal(
+            $"'{Path.GetDirectoryName(aws)}' holds 401 names, and test lays each by itself to keep '{aws}' hidden, so each start takes longer: with no hidden place in it, or fewer names, a start is quick",
+            Assert.Single(isolated.HiddenOnADrive));
+        Assert.Null(isolated.Record.Readable);
     }
 
     /// <summary>
@@ -2174,6 +2650,9 @@ public sealed class AgentIsolationTests
         /// <summary>What each drive letter of the Windows machine stands for: a disk of its own until a test says otherwise.</summary>
         public WindowsDouble Letters { get; } = WindowsDouble.Disks();
 
+        /// <summary>This user's environment.</summary>
+        public Func<string, string?>? Variables { get; set; }
+
         public static async Task<OnWindowsFiles> PrepareAsync(params string[] places)
         {
             // The mounts outside the system's temporary directory, which the child sees its own in the place of.
@@ -2211,7 +2690,7 @@ public sealed class AgentIsolationTests
             var user = new WindowsUserPlaces(Files, new HomedPlatform("home", current: PlatformId.Linux), windows);
             var ground = ExecutionGrounds.OfLegs(config, Kit.Main, Kit.Main);
 
-            return await OnADrive(Files, Home, windowsUser: user).ForExecutionAsync(
+            return await OnADrive(Files, Home, Variables, windowsUser: user).ForExecutionAsync(
                 config,
                 writable is null ? ground : ground with { WritableRoots = [.. ground.WritableRoots, writable] },
                 Kit.Main,
@@ -3048,18 +3527,19 @@ public sealed class AgentIsolationTests
         var records = SideTaskLayout.Of(layout, "one").Directory;
         var clock = new TimerClock();
         var holding = false;
-        using var listed = new ManualResetEventSlim();
+        var listed = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
         var git = new InterceptingGitClient(kit.Harness.GitClient)
         {
             // Once the launch is made, the listing git answers is held until the test lets it go: a git that takes long.
-            AfterRun = (arguments, result) =>
+            // Held awaited, never by a thread: the thread that would be held may be the row's own, which lets it go.
+            RunInstead = async (arguments, token) =>
             {
                 if (Volatile.Read(ref holding) && arguments.Contains("for-each-ref"))
                 {
-                    listed.Wait(TestContext.Current.CancellationToken);
+                    await listed.Task.WaitAsync(token);
                 }
 
-                return result;
+                return null;
             },
         };
         var isolation = IsolationOver.Environment(new FixedIsolationPlatform(IsolationAvailability.Of(new PassThroughMechanism())), git, kit.Harness.FileSystem, new HomedPlatform(home.Path), _ => null, clock: clock);
@@ -3074,7 +3554,7 @@ public sealed class AgentIsolationTests
 
         clock.Advance(DssHarness.Core.Waiting.Waits.SaidEvery);
         await clock.WaitingAsync().WaitAsync(ClockDrive.Within, Token);
-        listed.Set();
+        listed.SetResult();
 
         Assert.Null(await afterward.WaitAsync(ClockDrive.Within, Token));
         Assert.Contains("git to list the replacements of", Assert.Single(told).Subject, StringComparison.Ordinal);
@@ -3145,8 +3625,8 @@ public sealed class AgentIsolationTests
 
         public bool OwnTemp => false;
 
-        public (string Program, IReadOnlyList<string> Arguments) Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
-            => (program, [.. arguments, "inside"]);
+        public IsolatedCommand Command(IsolationProfile profile, string program, IReadOnlyList<string> arguments)
+            => new(program, [.. arguments, "inside"], [.. profile.Hidden.Select(place => place.Path)]);
     }
 
     /// <summary>
@@ -3202,7 +3682,7 @@ public sealed class AgentIsolationTests
     internal sealed class WindowsDrive(IFileSystem inner, params string[] points) : PassThroughFileSystem(inner)
     {
         /// <summary>What the table of mounts is read as, from what it says.</summary>
-        public Func<string, string> Table { get; init; } = table => table;
+        public Func<string, string> Table { get; set; } = table => table;
 
         /// <summary>The place of the Windows machine mounted at each point, in their order; the drives and the folder this double says where left out.</summary>
         public IReadOnlyList<string> Places { get; init; } = [@"C:\", @"C:\Users", @"D:\"];

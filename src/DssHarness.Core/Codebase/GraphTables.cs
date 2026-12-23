@@ -24,7 +24,7 @@ internal static class GraphTablesForm
     public static ReadOnlySpan<byte> Mark => "dssgraph"u8;
 
     /// <summary>The revision of the form this build writes, and the one it reads.</summary>
-    public const int Revision = 4;
+    public const int Revision = 6;
 
     /// <summary>How many bytes of entries a block is closed at, a longer entry being a block of its own: what one read of a lookup costs.</summary>
     public const int BlockBytes = 16 * 1024;

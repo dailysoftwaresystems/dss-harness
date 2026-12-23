@@ -61,9 +61,28 @@ public sealed class CommitStepRunner(
     public string Type => "commit";
 
     /// <inheritdoc/>
+    /// <remarks>
+    /// What git, or its start, does not answer the step asks around the commit is no end of the commit's: it is unmeasured, to
+    /// be run again as the retry table waits (<see cref="Unanswered"/>), and the next run settles what this one staged or
+    /// committed. A commit that stands whose id could not be read is said so, in its own code.
+    /// </remarks>
     public async Task<FlowStepResult> RunAsync(FlowStepRun run, CancellationToken cancellationToken)
     {
         ArgumentNullException.ThrowIfNull(run);
+
+        try
+        {
+            return await RunAskedAsync(run, cancellationToken).ConfigureAwait(false);
+        }
+        catch (Exception raised) when ((KnownCauses.Answerable(raised) || raised is Processes.ProgramStartException) && raised is not HarnessException { ExitCode: HarnessExit.Incomplete } && Unanswered.Ending(raised) is { } ending)
+        {
+            throw ending;
+        }
+    }
+
+    /// <summary>The step's work (<see cref="RunAsync"/>).</summary>
+    private async Task<FlowStepResult> RunAskedAsync(FlowStepRun run, CancellationToken cancellationToken)
+    {
 
         var (place, context) = await FlowStepRunners.PlaceOf(run, contextLoader, platform, cancellationToken).ConfigureAwait(false);
         var layout = OrchestratorLayout.Of(context.Layout, place.Run);
@@ -297,6 +316,11 @@ public sealed class CommitStepRunner(
                 && await AsStagedAsync(main, left.Paths, cancellationToken).ConfigureAwait(false)
                 && (await FoldLedger.DifferingAsync(git, fileSystem, main, paths, cancellationToken).ConfigureAwait(false)).Count == 0)
             {
+                if (left.Strayed is null && await SweptAsync(run, layout, main, left, head, paths, cancellationToken).ConfigureAwait(false) is { } swept)
+                {
+                    return swept;
+                }
+
                 ledger.Committed(layout, left.Id, head);
                 return Done(committed: true, head, paths, FoldLedger.IgnoredOf(store.ReadFolds(layout), upstream), tree.Waited);
             }
@@ -312,6 +336,38 @@ public sealed class CommitStepRunner(
         }
 
         return null;
+    }
+
+    /// <summary>
+    /// What a commit found to hold the staged set <paramref name="left"/> took besides, said once as one just made is: the
+    /// attempt that made it may have ended before it read what it made. The commit is the first since the set was staged that
+    /// took a path of it - one made on it since, a person's or another step's, is none of the set's - and it is held to its own
+    /// parent, for one made between the staging and it is no part of it; one of several parents is a merge, which no staging
+    /// makes. The set stays staged
+    /// with what that commit took kept beside it (<see cref="FlowCommitEntry.Strayed"/>), so the next attempt settles it from
+    /// what the person made of it. Null where it took nothing besides.
+    /// </summary>
+    private async Task<FlowStepResult?> SweptAsync(FlowStepRun run, OrchestratorLayout layout, string main, FlowCommitEntry left, string head, IReadOnlyList<string> paths, CancellationToken cancellationToken)
+    {
+        // git lists the newest first.
+        if ((await git.CountTouchesAsync(main, left.Head, head, paths, StringComparison.Ordinal, cancellationToken).ConfigureAwait(false)).LastOrDefault()?.Commit is not { } took
+            || await git.ParentsOfAsync(main, took, cancellationToken).ConfigureAwait(false) is not { Count: <= 1 } parents)
+        {
+            return null;
+        }
+
+        if (await _commits.StrayAsync(main, parents.SingleOrDefault(), took, paths, $"the run's {OrchestratorLayout.FoldsFileName}", cancellationToken).ConfigureAwait(false) is not { Besides.Count: > 0 } stray)
+        {
+            return null;
+        }
+
+        ledger.Strayed(layout, left.Id, new FlowCommitStray(took, stray.Besides, stray.Without));
+
+        return FlowStepResult.Ended(
+            passed: false,
+            HarnessExit.CommandFailed,
+            $"what '{run.Spelling}' staged is in {ReportText.Commit(took)}, and that is not what its folds left alone: {stray.Said}."
+            + $" The commit is left as it is: keep it, or undo it{(string.Equals(took, head, StringComparison.Ordinal) ? string.Empty : ", and every commit made after it,")} with {stray.Undo}, then resume, which settles it.");
     }
 
     /// <summary>

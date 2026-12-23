@@ -437,6 +437,25 @@ public sealed record FlowStepMeasure(
     public FlowStepMeasure RetryingIn(int attempt, double seconds)
         => With(attempt, entry => entry with { RetryAfter = seconds });
 
+    /// <summary>This measure with attempt <paramref name="attempt"/> going on itself, no launch of it begun since the answer that let it (<see cref="FlowStepAttempt.GoesOn"/>).</summary>
+    /// <param name="attempt">The attempt.</param>
+    public FlowStepMeasure GoingOn(int attempt)
+        => With(attempt, entry => entry with { Again = FlowStepAttempt.GoesOn });
+
+    /// <summary>This measure with attempt <paramref name="attempt"/> going on itself no more, for it failed.</summary>
+    /// <param name="attempt">The attempt.</param>
+    public FlowStepMeasure GoingOnNoMore(int attempt)
+        => With(attempt, entry => entry.Launched());
+
+    /// <summary>
+    /// This measure with attempt <paramref name="attempt"/> going on itself once <paramref name="seconds"/> have passed
+    /// (<see cref="FlowStepAttempt.GoesOn"/>): one more time the machine did not answer it.
+    /// </summary>
+    /// <param name="attempt">The attempt.</param>
+    /// <param name="seconds">The wait, in seconds.</param>
+    public FlowStepMeasure GoingOnIn(int attempt, double seconds)
+        => With(attempt, entry => entry with { Again = FlowStepAttempt.GoesOn, RetryAfter = seconds, Unanswered = (entry.Unanswered ?? 0) + 1 });
+
     /// <summary>This measure with what the attempt after <paramref name="attempt"/> does (<see cref="FlowStepAttempt.Again"/>) written onto its entry.</summary>
     /// <param name="attempt">The attempt that put right what kept the step from its verdict.</param>
     /// <param name="writes">Whether the next one writes into config.json.</param>
@@ -710,7 +729,7 @@ internal sealed class FlowStepEntries : IReadOnlyList<FlowStepAttempt>
                 Ran + Seconds(runs),
                 WithRan + (runs.Ended > 0 ? 1 : 0),
                 entry.RedFirsts is null ? RedFirsts : RedFirsts.Add(entry.N),
-                PutRight + (entry.Again is null ? 0 : 1));
+                PutRight + (entry.PutRight ? 1 : 0));
         }
 
         /// <summary>These sums with <paramref name="entry"/>, one they were made with, taken out.</summary>
@@ -729,7 +748,7 @@ internal sealed class FlowStepEntries : IReadOnlyList<FlowStepAttempt>
                 Ran - Seconds(runs),
                 WithRan - (runs.Ended > 0 ? 1 : 0),
                 entry.RedFirsts is null ? RedFirsts : RedFirsts.Remove(entry.N),
-                PutRight - (entry.Again is null ? 0 : 1));
+                PutRight - (entry.PutRight ? 1 : 0));
         }
 
         /// <summary>
@@ -1122,7 +1141,13 @@ public sealed record FlowStepSpan(
 /// <param name="Again">
 /// Of an attempt that put right what kept its step from its verdict (<see cref="FlowStepResult.Again"/>), what the next one
 /// does: <see cref="FlowStepAttempt.RunsAgain"/>, or <see cref="FlowStepAttempt.Writes"/>. Such an attempt is none of the
-/// step's retries. Null for every other.
+/// step's retries. Or, of a reasoning step's attempt an answer let go on, that no launch of its work began since that answer
+/// (<see cref="FlowStepAttempt.GoesOn"/>), so this very attempt goes on whichever session runs it next: taken back once one
+/// began, or once it ends otherwise. Null for every other.
+/// </param>
+/// <param name="Unanswered">
+/// How many times in a row the machine did not answer this attempt before a launch of it began: what its next wait is read
+/// by. Null once it answered, and where it always did.
 /// </param>
 public sealed record FlowStepAttempt(
     int N,
@@ -1156,13 +1181,29 @@ public sealed record FlowStepAttempt(
     IReadOnlyList<FlowStepRedFirst>? RedFirsts = null,
     bool? SpendOwed = null,
     double? Ran = null,
-    string? Again = null)
+    string? Again = null,
+    int? Unanswered = null)
 {
     /// <summary>What <see cref="Again"/> says where the next attempt works as any does.</summary>
     internal const string RunsAgain = "runs";
 
     /// <summary>What <see cref="Again"/> says where the next attempt writes into config.json, holding the main tree whole.</summary>
     internal const string Writes = "writes";
+
+    /// <summary>
+    /// What <see cref="Again"/> says of a reasoning step's attempt from the answer that let it go on until a launch of its
+    /// work began since: whatever ends the session between the two - a wait, a pause, a stop, a crash - the attempt itself
+    /// goes on, its conversation with it, for nothing touched that conversation since the answer.
+    /// </summary>
+    internal const string GoesOn = "goesOn";
+
+    /// <summary>Whether it put right what kept its step from its verdict, so the next attempt is none of the step's retries.</summary>
+    [JsonIgnore]
+    public bool PutRight => Again is RunsAgain or Writes;
+
+    /// <summary>This entry once a launch of its work began: it goes on itself no more, and the machine answered it.</summary>
+    internal FlowStepAttempt Launched()
+        => Again == GoesOn ? this with { Again = null, Unanswered = null } : this;
 
     /// <summary>The exact sum of the turns' dollars behind <see cref="Usd"/>, carried as they are charged (<see cref="Charged"/>).</summary>
     [JsonIgnore]
@@ -1184,6 +1225,7 @@ public sealed record FlowStepAttempt(
         => N < 1 ? $"its number is {N.ToString(CultureInfo.InvariantCulture)}, and the first is 1"
             : FlowStepTotals.CostProblem("it", Usd) is { } usd ? usd
             : RetryAfter is < 0 ? $"it waited {RetryAfter?.ToString("0.0", CultureInfo.InvariantCulture)} seconds to run again"
+            : Unanswered is < 1 ? $"the machine did not answer it {Unanswered?.ToString(CultureInfo.InvariantCulture)} times"
             : Reports is < 0 ? $"it was charged {Reports?.ToString(CultureInfo.InvariantCulture)} usage reports"
             : Runs is { } runs && runs.Take(runs.Count - 1).Any(run => run.FinishedAt is null) ? "a run of it before its last never ended"
             : Runs?.Any(run => run.FinishedAt is { } ended && ended < run.StartedAt) == true ? "a run of it ended before it began"

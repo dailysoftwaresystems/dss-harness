@@ -20,11 +20,15 @@ public sealed class RepositoryLocatorTests
 
     private readonly IGitClient _git = Substitute.For<IGitClient>();
 
+    /// <summary>What git tells of the main worktree, alone in its list.</summary>
+    private static Task<(GitWorktree Main, GitWorktreeList Listed)?> Told(GitWorktree? main)
+        => Task.FromResult<(GitWorktree Main, GitWorktreeList Listed)?>(main is null ? null : (main, new GitWorktreeList(main.Path, [main], [])));
+
     [Fact]
     public async Task LocateAsync_ReturnsNull_OutsideARepository()
     {
-        _git.GetRepositoryRootAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<string?>(null));
+        _git.GetRepositoryRootAndPrefixAsync(Arg.Any<string>(), Arg.Any<CancellationToken>())
+            .Returns(Task.FromResult<(string Root, string Prefix)?>(null));
 
         Assert.Null(await new RepositoryLocator(_git, Substitute.For<IFileSystem>()).LocateAsync(Main, TestContext.Current.CancellationToken));
     }
@@ -32,9 +36,9 @@ public sealed class RepositoryLocatorTests
     [Fact]
     public async Task LocateAsync_PairsTheTreeWithItsMainCheckout()
     {
-        _git.GetRepositoryRootAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<string?>(Worktree));
+        _git.GetRepositoryRootAndPrefixAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<(string Root, string Prefix)?>((Worktree, string.Empty)));
         _git.GetMainWorktreeAsync(Worktree, Worktree, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<GitWorktree?>(new GitWorktree(Main, "abc", "main", IsMain: true, IsBare: false)));
+            .Returns(Told(new GitWorktree(Main, "abc", "main", IsMain: true, IsBare: false)));
 
         var layout = await new RepositoryLocator(_git, Substitute.For<IFileSystem>()).LocateAsync(Worktree, TestContext.Current.CancellationToken);
 
@@ -48,22 +52,22 @@ public sealed class RepositoryLocatorTests
     {
         // Inside a worktree that guess is wrong, and worktrees, the run lock and ssh
         // secrets would all resolve inside the worktree.
-        _git.GetRepositoryRootAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<string?>(Worktree));
-        _git.GetMainWorktreeAsync(Worktree, Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<GitWorktree?>(null));
+        _git.GetRepositoryRootAndPrefixAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<(string Root, string Prefix)?>((Worktree, string.Empty)));
+        _git.GetMainWorktreeAsync(Worktree, Worktree, Arg.Any<CancellationToken>()).Returns(Told(null));
 
         var exception = await Assert.ThrowsAsync<HarnessException>(() =>
             new RepositoryLocator(_git, Substitute.For<IFileSystem>()).LocateAsync(Worktree, TestContext.Current.CancellationToken));
 
-        Assert.Equal(HarnessExit.CommandFailed, exception.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, exception.ExitCode);
     }
 
     [Fact]
     public async Task LocateAsync_RefusesAWorktreeOfABareRepository()
     {
         // A bare repository has no checkout to keep harness state in.
-        _git.GetRepositoryRootAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<string?>(Worktree));
+        _git.GetRepositoryRootAndPrefixAsync(Worktree, Arg.Any<CancellationToken>()).Returns(Task.FromResult<(string Root, string Prefix)?>((Worktree, string.Empty)));
         _git.GetMainWorktreeAsync(Worktree, Worktree, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<GitWorktree?>(new GitWorktree(Main, null, null, IsMain: true, IsBare: true)));
+            .Returns(Told(new GitWorktree(Main, null, null, IsMain: true, IsBare: true)));
 
         var exception = await Assert.ThrowsAsync<HarnessException>(() =>
             new RepositoryLocator(_git, Substitute.For<IFileSystem>()).LocateAsync(Worktree, TestContext.Current.CancellationToken));
@@ -88,9 +92,9 @@ public sealed class RepositoryLocatorTests
         var agent = temp.Combine("agent");
         Directory.CreateDirectory(Path.Combine(agent, ".git"));
         File.WriteAllText(Path.Combine(agent, ".git", "config"), $"[harness]\n\tmainCheckout = {main}\n\tagent = o1/a1\n");
-        _git.GetRepositoryRootAsync(agent, Arg.Any<CancellationToken>()).Returns(Task.FromResult<string?>(agent));
+        _git.GetRepositoryRootAndPrefixAsync(agent, Arg.Any<CancellationToken>()).Returns(Task.FromResult<(string Root, string Prefix)?>((agent, string.Empty)));
         _git.GetMainWorktreeAsync(agent, agent, Arg.Any<CancellationToken>())
-            .Returns(Task.FromResult<GitWorktree?>(new GitWorktree(temp.Combine("AGENT"), "abc", "main", IsMain: true, IsBare: false)));
+            .Returns(Told(new GitWorktree(temp.Combine("AGENT"), "abc", "main", IsMain: true, IsBare: false)));
         _git.GetMainWorktreeAsync(main, Arg.Any<CancellationToken>())
             .Returns(Task.FromResult<GitWorktree?>(new GitWorktree(main, "abc", "main", IsMain: true, IsBare: false)));
         _git.RunAsync(main, Arg.Is<IReadOnlyList<string>>(arguments => arguments.Contains("--git-common-dir")), Arg.Any<bool>(), Arg.Any<CancellationToken>())
@@ -193,7 +197,7 @@ public sealed class AgentRepositoryMarkTests
 
         var refused = Assert.Throws<HarnessException>(() => AgentRepositoryMark.Read(Files(), repository, Written));
 
-        Assert.Equal(HarnessExit.CommandFailed, refused.ExitCode);
+        Assert.Equal(HarnessExit.FileFailed, refused.ExitCode);
         Assert.Equal(
             $"The configuration of the repository at '{repository}' could not be read: '{Path.Combine(repository, ".git", "config")}' is none git reads: "
             + "a value's quote is not closed on its line.",
@@ -349,7 +353,7 @@ public sealed class AgentRepositoryMarkTests
         var refused = await Assert.ThrowsAsync<HarnessException>(() => AgentRepositoryMark.CommonDirectoryAsync(_git, tree, "keeps its git directory", TestContext.Current.CancellationToken));
 
         Assert.Equal(
-            (HarnessExit.CommandFailed, $"git answered '.git' for the common directory of '{tree}', which is no whole path, read from wherever each program reading it "
+            (HarnessExit.FileFailed, $"git answered '.git' for the common directory of '{tree}', which is no whole path, read from wherever each program reading it "
                 + "starts, so no place of it can be told; run a git that answers it as a whole path."),
             (refused.ExitCode, refused.Message));
     }
@@ -674,6 +678,9 @@ public sealed class HarnessContextLoaderTests
     private HarnessContextLoader Loader(IHostPlatform? platform = null, IHostSecretsStore? secrets = null, CommandOrigin? origin = null)
     {
         var output = new ConsoleHarnessOutput(new StringWriter(), _errors, verbose: false);
+
+        // No link is on the way to any place here: each leads where it is spelt.
+        _fileSystem.ResolveLinks(Arg.Any<string>()).Returns(call => call.Arg<string>());
 
         return new HarnessContextLoader(
             _locator,

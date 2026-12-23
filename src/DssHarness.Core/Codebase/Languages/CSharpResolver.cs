@@ -202,8 +202,12 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             request.Changed,
             moved,
             project => Stored(place, project) is { } record ? (true, record.Read.Assets, record.Inputs) : (false, null, null),
-            position));
+            position,
+            request.Telling));
     }
+
+    /// <inheritdoc/>
+    public bool ReadsEach => true;
 
     /// <inheritdoc/>
     public bool IsProjectFile(CodeGraphFile file)
@@ -1116,7 +1120,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
         if (!(await generation.HeldToAsync(request.Tree, cancellationToken).ConfigureAwait(false) && stands))
         {
-            return ReadOtherwise(place, bound!, held);
+            return ReadOtherwise(place, bound!, request.Tree, held);
         }
 
         Hold(request.Tree, bound!, state, compilations, listing.Projects, judged.MovedInputs, keptReads, listed: true, anew: judged.Index is null);
@@ -1140,6 +1144,9 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var (root, place, entries, held) = (request.Root, request.Place, request.Entries, request.Held);
         var (paths, listing, compilations) = (judged.Paths, judged.Listing, judged.Compilations);
         var records = state.Records;
+
+        // Each project asked again whose build tool gave each build the command line its record holds, told before that is kept anew.
+        var alike = Work.Each(asked).Where(project => judged.Stored(project.Key) is { } before && SameBuilds(before.Read, project.Value.Read)).Select(project => project.Key).ToHashSet(StringComparer.Ordinal);
 
         // The tree's index stands for no tree before a record or a generated file of this bind is written (WriteIndex).
         WriteIndex(place, state.Index, null, anew: false);
@@ -1244,7 +1251,8 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var files = new SortedSet<string>(changed.Where(linked.Contains), StringComparer.Ordinal);
 
         // Those of them other builds may compile now: of a project whose record was made again, or builds of which compile now
-        // or no more. Any other's builds compile what they did.
+        // or no more. Any other's builds compile what they did, and so do those of one asked again whose command lines and key
+        // are what they were - a file of its folder edited that no build compiles -, of whose files no extract is read for it.
         var retaken = new SortedSet<string>(StringComparer.Ordinal);
 
         foreach (var full in keyed)
@@ -1252,11 +1260,12 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             Work.Step();
 
             var project = state.ProjectAt[full];
+            var asItWas = alike.Contains(project) && state.Keys.GetValueOrDefault(full) == keys[full];
             state.Key(full, keys[full], edges.GetValueOrDefault(full));
             IReadOnlyList<string> compiles = [.. state.FilesOf.GetValueOrDefault(full) ?? [], .. state.Compile(full, builds.GetValueOrDefault(full) ?? [], listing, entries)];
             files.UnionWith(compiles);
 
-            if (asked.ContainsKey(project) || state.UncompiledOf(project) != UncompiledOf(records[project], builds))
+            if ((asked.ContainsKey(project) && !asItWas) || state.UncompiledOf(project) != UncompiledOf(records[project], builds))
             {
                 retaken.UnionWith(compiles);
             }
@@ -1279,7 +1288,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
         if (!(await generation.HeldToAsync(request.Tree, cancellationToken).ConfigureAwait(false) && stands))
         {
-            return ReadOtherwise(place, made, held);
+            return ReadOtherwise(place, made, request.Tree, held);
         }
 
         Hold(request.Tree, made, state, compilations, those.Keys.Concat(judged.Reached), judged.MovedInputs, FrozenSet<string>.Empty, listed: false, anew: false);
@@ -1455,13 +1464,34 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         {
             Work.Step();
 
-            if (linked.Contains(path) && !told.Contains(path) && held(path) is { } extract
+            if (!linked.Contains(path) || told.Contains(path))
+            {
+                continue;
+            }
+
+            // One read again though its text is as it was - by another version of its reader -, whose extract is left to the bind: what it showed is not told.
+            if (tree.IsLeft(path))
+            {
+                if (BuildsOf(path, state, builds, root).Count > 0)
+                {
+                    binding.Moved.Add((path, null, true));
+                }
+
+                continue;
+            }
+
+            if (held(path) is { } extract
                 && !BuildsOf(path, state, builds, root).SequenceEqual(extract.Surface?.Builds ?? [], StringComparer.Ordinal))
             {
                 binding.Moved.Add((path, extract, IsUntold(extract)));
             }
         }
     }
+
+    /// <summary>Whether the build tool said of a project as <paramref name="now"/> what it did as <paramref name="was"/> of what each of its builds compiles: the same frameworks in the same order, each with the same command line.</summary>
+    private static bool SameBuilds(CSharpProjectRead was, CSharpProjectRead now)
+        => was.Why is null && now.Why is null && was.Builds.Count == now.Builds.Count
+            && was.Builds.Zip(now.Builds).All(pair => (pair.First.TargetFramework, pair.First.Why) == (pair.Second.TargetFramework, pair.Second.Why) && Work.Each(pair.First.Arguments).SequenceEqual(pair.Second.Arguments, StringComparer.Ordinal));
 
     /// <summary>Whether a file bound to <paramref name="now"/> shows what it did as <paramref name="was"/>, wherever in it, to the builds it did.</summary>
     private static bool ShowsAlike(FileExtract was, FileExtract? now)
@@ -1674,7 +1704,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
 
         // Each build of each project bound again, by the project's full path, as the compiler that compiles it says it compiled
         // it - here, or another SDK's (CompilerBound.Builds).
-        var bound = BoundBy(compiling, compiled, root, state, again, files, new CompilerKnown(given, known));
+        var bound = BoundBy(compiling, compiled, root, state, again, files, new CompilerKnown(given, known), cancellationToken);
         var builds = bound.Builds;
 
         if (binding.ToldByBinding == true && !binding.Moved.All(file => ShowsAlike(file.Was!, bound.Files.GetValueOrDefault(file.Path))))
@@ -1757,7 +1787,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// it names. A file projects of two compilers compile is the two readings joined (<see cref="FileExtract.Joined"/>); a
     /// project is compiled by one.
     /// </summary>
-    private static CompilerBound BoundBy(CSharpCompiling compiling, IReadOnlyList<CSharpCompiled> compiled, string root, Held state, HashSet<string> again, IReadOnlySet<string> files, CompilerKnown given)
+    private static CompilerBound BoundBy(CSharpCompiling compiling, IReadOnlyList<CSharpCompiled> compiled, string root, Held state, HashSet<string> again, IReadOnlySet<string> files, CompilerKnown given, CancellationToken cancellationToken)
     {
         var declared = new CompilerIds(CSharpIds.AssemblyOf);
         var shares = compiling.Elsewhere(again);
@@ -1765,7 +1795,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
         var built = new Dictionary<string, ExtractBuilt>(state.Paths);
         var builds = new Dictionary<string, IReadOnlyList<CompilerBuild>>(state.Paths);
 
-        Take(CSharpBinder.Bind(compiled, root, state.Repository, state.Assemblies, compiling.Own(again), given, declared, () => Next(0), files));
+        Take(CSharpBinder.Bind(compiled, root, state.Repository, state.Assemblies, compiling.Own(again), given, declared, () => Next(0), files, cancellationToken));
         return new CompilerBound(bound, built, builds);
 
         // The share at that place reads its files, then has the one after it read its own, before it binds.
@@ -1774,7 +1804,7 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
             if (at < shares.Count)
             {
                 var (folder, projects) = shares[at];
-                Take(compiling.Share(folder).Bind(new CompilerBinding(root, state.Repository, state.Assemblies.Table, projects, declared, () => Next(at + 1))));
+                Take(compiling.Share(folder).Bind(new CompilerBinding(root, state.Repository, state.Assemblies.Table, projects, declared, () => Next(at + 1)) { Stop = cancellationToken }));
             }
         }
 
@@ -3311,12 +3341,12 @@ public sealed class CSharpResolver(IProcessRunner runner, IFileSystem fileSystem
     /// binding of the listed tree is, so the next sync binds it again though the source is put back. Nothing is held of
     /// <paramref name="place"/>, whose index stands for no tree (<see cref="WriteIndex"/>), so that sync judges every project.
     /// </summary>
-    private Dictionary<string, CodeGraphBoundFile> ReadOtherwise(string place, IReadOnlyDictionary<string, CodeGraphBoundFile> answer, Func<string, FileExtract?> held)
+    private Dictionary<string, CodeGraphBoundFile> ReadOtherwise(string place, IReadOnlyDictionary<string, CodeGraphBoundFile> answer, CodeGraphTree tree, Func<string, FileExtract?> held)
     {
         Dropped(place);
         return Work.Each(answer).ToDictionary(
             file => file.Key,
-            file => ReferenceEquals(file.Value.Extract, held(file.Key)) ? file.Value : file.Value with { Tag = Tag + Digest($"read otherwise than listed\n{file.Value.Tag}") },
+            file => !tree.IsLeft(file.Key) && ReferenceEquals(file.Value.Extract, held(file.Key)) ? file.Value : file.Value with { Tag = Tag + Digest($"read otherwise than listed\n{file.Value.Tag}") },
             StringComparer.Ordinal);
     }
 

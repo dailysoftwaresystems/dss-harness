@@ -70,6 +70,13 @@ internal static class Work
     }
 
     /// <summary>
+    /// Whether the steps of this flow are counted: read by what does one piece of work of many items on several threads
+    /// (<see cref="Walks.SideBySide"/>), which then does one after another, so what each step is taken for - which of them first
+    /// asks what is told once - is the same each time it is counted.
+    /// </summary>
+    public static bool Counts => Volatile.Read(ref _open) > 0 && Current.Value is not null;
+
+    /// <summary>
     /// Whether the count this flow adds to takes each node of a value copied whole as a step (<see cref="Counted"/>): read by
     /// what copies such a value, which counts its nodes only then.
     /// </summary>

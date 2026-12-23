@@ -385,10 +385,7 @@ internal sealed class DirectoryClaims(IFileSystem fileSystem, IHarnessOutput out
     /// </summary>
     /// <param name="file">The owner file.</param>
     public void Remove(string file)
-    {
-        _fileSystem.DeleteFile(file);
-        RecordedSystems.Remove(_fileSystem, file);
-    }
+        => RecordedSystems.RemoveWithRecord(_fileSystem, file);
 
     /// <summary>Does <paramref name="write"/>, and refuses, naming the owner file, when it could not be done.</summary>
     private void Written(string file, Action write) => MachineWideFile.Written($"{_terms.OwnerFile} '{file}'", _terms.Unwritten, write);

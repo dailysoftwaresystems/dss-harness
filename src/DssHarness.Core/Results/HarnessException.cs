@@ -50,6 +50,20 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     public bool Unreadable { get; internal init; }
 
     /// <summary>
+    /// Whether this refuses a start that stands where a worktree should, from which git finds only the main checkout around it: set by the one rule of a command's start
+    /// (<see cref="Repository.WorktreeStart"/>), and by the one start of a process where git could not be told to stop at the root
+    /// (<see cref="Git.GitCeilings.Sayable"/>), which git's client reads, and says as git would.
+    /// </summary>
+    public bool NoTreeOfItsOwn { get; internal init; }
+
+    /// <summary>
+    /// Whether what does not read is a view of a codebase graph left standing on a base that is gone, which a whole sync of it mends: set by the
+    /// graph's read alone (<see cref="Codebase.ICodebaseGraphService.ReadOnlyAsync"/>), so a reader that can tell the view's tree and shape asks that
+    /// sync and reads again, and a record that does not read as one is never taken for it.
+    /// </summary>
+    public bool OffItsBase { get; internal init; }
+
+    /// <summary>
     /// What this says is at a path a copy's or a tree's reading named where no file is - nothing, a directory, or a link at it
     /// or on its way (<see cref="NoFileReason"/>); <see cref="NoFileReason.None"/> where it says a file is there, or says
     /// nothing of it. Set by the reader that finds it alone (<see cref="Sync.LocalSyncTransport"/>), so whoever answers a file
@@ -93,6 +107,22 @@ public sealed class HarnessException(int exitCode, string message, Exception? in
     /// finding about the code, nor the <c>inputs-moved</c> whose exit code it shares.
     /// </summary>
     public bool Unmeasured { get; internal init; }
+
+    /// <summary>
+    /// Whether this says a question the harness asked git for itself failed - git gave no answer, or one that does not read -
+    /// set by its one maker (<see cref="Git.GitFailure"/>), so a reader that answers git's failure asks this, never the exit
+    /// code: whichever that is, a program that was asked about and failed is another thing. It says nothing of the work, so a
+    /// leg it stops is <c>unmeasured</c> (<see cref="Execution.Verdicts.ForFailure"/>) and never <c>failed</c>, and a step of
+    /// a run it ends before any leg ran is run again (<see cref="Unanswered"/>).
+    /// </summary>
+    public bool GitFailed { get; internal init; }
+
+    /// <summary>
+    /// Whether this is the unmeasured end of work the machine did not answer, made by its one maker
+    /// (<see cref="Unanswered.Ending"/>): said once however often it is read again, and read by whoever tries that work
+    /// again (<c>FlowStepResult.NotAnswered</c>). Whether anything of the work had begun is not said by it: its runner knows.
+    /// </summary>
+    public bool NotAnswered { get; internal init; }
 
     /// <summary>
     /// Whether this says a failure no place made met at what every run decides by - a file every run reads and writes to

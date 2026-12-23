@@ -42,6 +42,15 @@ public interface ICodeGraphExtractor
     bool Outlines { get; }
 
     /// <summary>
+    /// Whether the file at <paramref name="path"/> may be generated code (<see cref="FileExtract.Generated"/>), as its name and its text tell with no
+    /// reading of what it declares: never false of one whose extract would say it is. A file that may not, of a language whose resolver reads each
+    /// itself (<see cref="ICodeGraphResolver.ReadsEach"/>), is read once, by the resolver.
+    /// </summary>
+    /// <param name="path">The file's path, relative to the tree with forward separators.</param>
+    /// <param name="text">Its text.</param>
+    bool MayBeGenerated(string path, CodeText text) => true;
+
+    /// <summary>
     /// The implementations, by name, whose projects build its files by standing above them: of each, the nearest above a
     /// file is the file's. Empty where no implementation reads what builds its files, which are then of the projects that
     /// take them in alone; <see langword="null"/> where a file it reads may be any project's, as data may.

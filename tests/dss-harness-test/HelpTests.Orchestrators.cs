@@ -1292,7 +1292,7 @@ public sealed partial class HelpTests
             + "longer holds once the git checking out what the move writes first ends, having written it all or stopped part way). git leaves the "
             + "index and the disk alike after that checkout and after a `git rm` of the agent's session; a removal of the move's its record missed - a "
             + "move killed between git and its record - is refused so, costing a refusal, never a file. The main checkout keeps the commit the "
-            + "move goes to alive (`refs/harness/worktree-moving/<orchestrator>/<agent>`, exit 20 and nothing changed where it cannot) and the record "
+            + "move goes to alive (`refs/harness/worktree-moving/<orchestrator>/<agent>`, exit 16 and nothing changed where it cannot) and the record "
             + "names where the move goes (`Moving`) before anything is written; then each path the move takes is asked to hold what was measured there "
             + "(`RebasePlan.Held`, `AgentFold.RequireTakenAsync`), so a file the agent's session wrote since stops the move, exit 21, before git "
             + "writes anything, never written over;",

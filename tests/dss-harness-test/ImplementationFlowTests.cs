@@ -9639,28 +9639,41 @@ public sealed class ImplementationFlowTests
     /// </summary>
     public sealed class CrashesBesideAFile
     {
-        /// <summary>Each file the arc is cut at, by its name.</summary>
-        public static TheoryData<string> Files =>
+        /// <summary>Each file of the run itself the arc is cut at, by its name.</summary>
+        public static TheoryData<string> RunFiles =>
         [
             OrchestratorLayout.FlowFileName,
             OrchestratorLayout.WorkflowStatusFileName,
+            OrchestratorLayout.ReportFileName,
+            OrchestratorLayout.ReportJsonFileName,
+        ];
+
+        /// <summary>Each file of a step of it, of an advice, and of the conversation a step holds, by its name.</summary>
+        public static TheoryData<string> StepFiles =>
+        [
             OrchestratorLayout.StepRecordFileName,
             OrchestratorLayout.StepOutputFileName,
             OrchestratorLayout.PolicyFileName,
             AdvisorRunner.AskedFileName,
             ContinuedFrom,
             ContinuedFrom + TextPagesFreshness.Extension,
-            OrchestratorLayout.ReportFileName,
-            OrchestratorLayout.ReportJsonFileName,
         ];
 
         /// <summary>What a conversation begun anew is told of the one before it, kept as a result of a call is.</summary>
         private static string ContinuedFrom => Path.GetFileName(AgentCallRecords.ResultFile(string.Empty, KeptResults.ContinuationId));
 
-        /// <summary>A crash beside a file the run writes whole is gone on from as the run would have gone on.</summary>
+        /// <summary>
+        /// A crash beside a file of the run it writes whole is gone on from as the run would have gone on. Each row is a whole run of the flow,
+        /// some hundreds of processes of git, so the files are asked by two tests, which a runner's shards can share.
+        /// </summary>
         [Theory]
-        [MemberData(nameof(Files))]
-        public Task ACrashBesideAFileTheRunWrites_IsGoneOnFromAsTheRunWouldHaveGoneOn(string file) => GoneOnFromAsync(new RunWrite(file, Line: false), LastOf.FirstSession);
+        [MemberData(nameof(RunFiles))]
+        public Task ACrashBesideAFileOfTheRun_IsGoneOnFromAsTheRunWouldHaveGoneOn(string file) => GoneOnFromAsync(new RunWrite(file, Line: false), LastOf.FirstSession);
+
+        /// <summary>A crash beside a file of a step, or of an advice, it writes whole is gone on from as the run would have gone on.</summary>
+        [Theory]
+        [MemberData(nameof(StepFiles))]
+        public Task ACrashBesideAFileOfAStep_IsGoneOnFromAsTheRunWouldHaveGoneOn(string file) => GoneOnFromAsync(new RunWrite(file, Line: false), LastOf.FirstSession);
 
         /// <summary>
         /// Every file the arc is cut at has its row. The uncut run raised the mender for the red first verify - the redirect
@@ -9675,7 +9688,7 @@ public sealed class ImplementationFlowTests
             Assert.Contains(" answered approve", uncut.Standing, StringComparison.Ordinal);
             Assert.Contains("u1 amendment done", uncut.Standing, StringComparison.Ordinal);
 
-            await RowsAreWholeAsync(Files.Select(row => (row.Data, LastOf.FirstSession)), line: false);
+            await RowsAreWholeAsync(RunFiles.Concat(StepFiles).Select(row => (row.Data, LastOf.FirstSession)), line: false);
         }
     }
 

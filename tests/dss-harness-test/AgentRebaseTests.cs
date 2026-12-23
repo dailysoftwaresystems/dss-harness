@@ -859,7 +859,7 @@ public sealed class AgentRebaseTests
         await kit.GitAsync(worktree, "checkout", "--quiet", "--detach", to);
         var git = new InterceptingGitClient(kit.Harness.GitClient)
         {
-            MergeBaseFailure = new HarnessException(HarnessExit.CommandFailed, "Could not find where they part: fatal: bad object."),
+            MergeBaseFailure = DssHarness.Core.Git.GitFailure.Of("Could not find where they part: fatal: bad object."),
         };
         var agents = kit.Harness.Agents(kit.Harness.FileSystem, kit.Harness.AnchorRegistryService, git);
 
@@ -869,7 +869,7 @@ public sealed class AgentRebaseTests
             await agents.RebaseAsync(kit.Main, "o1", "ag", new RebaseRequest(), apply: true, Token),
         })
         {
-            Assert.Equal(HarnessExit.CommandFailed, outcome.ExitCode);
+            Assert.Equal(HarnessExit.FileFailed, outcome.ExitCode);
             Assert.Equal(
                 $"Agent 'ag' of 'o1''s HEAD is {ReportText.Commit(to)}, and its base is {ReportText.Commit(from)}, and how its HEAD came off its base - "
                 + "moved by hand, or a commit made inside it - cannot be told: Could not find where they part: fatal: bad object. Nothing was changed.",
